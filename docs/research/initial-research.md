@@ -1,0 +1,652 @@
+# Initial research — smarterterm
+
+Date: 2026-11-23. Scope: what Microsoft's Intelligent Terminal is, what a GTK4 + Rust equivalent for
+Ubuntu needs, and which building blocks are available under MIT-compatible licences.
+
+Claims are marked where they were not checked today: **(unverified)** means "from memory or from a
+project's own description, confirm before relying on it". Everything else was read from the upstream
+repository, crates.io, GitHub metadata or this machine on the date above.
+
+## 1. Summary and recommendations
+
+| Question | Recommendation | Main reason |
+|---|---|---|
+| Terminal emulation core | `wezterm-term` (MIT), as a git dependency | Only MIT Rust core with iTerm2 + sixel + kitty images built in |
+| Fallback core | `libghostty-vt` (MIT/Apache) | Excellent engine, but kitty images only, needs Zig 0.17 + Rust 1.96, pre-1.0 |
+| Rejected: VTE widget | Not used | Ubuntu 24.04 ships VTE 0.76: no iTerm2/kitty images; LGPL C widget limits what we can draw |
+| Rendering | Custom GTK4 widget drawing with GSK render nodes + Pango | Native text quality, HiDPI/fractional scaling for free; no own GL stack |
+| UI toolkit | GTK 4.14 + libadwaita 1.5, restyled with CSS to the Windows Terminal look | Baseline of Ubuntu 24.04; tab view, split view and dialogs come ready |
+| Agent protocol | ACP via `agent-client-protocol` (Apache-2.0) | Same protocol as upstream; Claude, Codex, Gemini, Copilot, OpenCode all reachable |
+| Agent pane UI | A TUI helper process running inside an ordinary pane, as upstream does | Looks the same as upstream; reuses the terminal renderer; works over SSH |
+| Process model | UI + one daemon (`smartertermd`) owning PTYs, the agent pool and the control socket | Gives detach/attach, "keep running" tabs and agent sharing in one design |
+| Control plane | JSON-RPC over a Unix socket + `stctl` CLI | Replaces upstream's COM server + `wtcli` |
+| tmux | Control mode (`tmux -CC`) mapped to native tabs and splits | The only integration that gives native UI over a tmux session |
+| GNU screen | Discovery and attach, plus `screen -X/-Q` for agent access | screen has no control mode |
+| Direct model access | A built-in ACP agent with per-provider back ends (Anthropic, OpenAI, Gemini, xAI, local) | The terminal then speaks one protocol; providers are plug-ins behind it |
+
+The emulator core and the agent-pane approach were accepted on 2026-11-23; the remaining open
+decisions are in section 17.
+
+## 2. What upstream is
+
+- Repository: [microsoft/intelligent-terminal](https://github.com/microsoft/intelligent-terminal). MIT.
+  Created 2026-05-18, 2,264 stars, latest release v0.3.3213 (2026-11-19).
+- "A fork of Windows Terminal with native agent integration". Windows 10 2004+ only. Ships as a
+  separate app next to Windows Terminal.
+- Everything Windows Terminal has (tabs, panes, profiles, themes, settings, command palette) plus the
+  agent features below.
+- Works with any agent CLI that speaks the [Agent Client Protocol](https://agentclientprotocol.com).
+  Built-in providers: GitHub Copilot (default), Claude, Codex, Gemini, OpenCode, Google Antigravity,
+  plus `custom:<name>` commands.
+- The terminal itself calls no cloud API. It is a local transport between the user, the shell context
+  and the chosen agent CLI.
+
+### 2.1 Agent features to match
+
+| Feature | Behaviour |
+|---|---|
+| Agent pane | Docked pane (bottom by default; top/left/right) with a chat UI. Has the shell output of the tab as context. Never runs a command without approval: each suggestion offers **Run command**, **Insert in Terminal**, or dismiss. One pre-warmed pane per tab; toggling hides it without ending the session. |
+| Slash commands | `/agent`, `/clear`, `/config`, `/fix [hint]`, `/help`, `/model`, `/move left\|right\|up\|down`, `/new`, `/restart`, `/sessions`, `/stop`. |
+| Error detection | Shell emits OSC 133;D with an exit code. Non-zero lights an indicator in the status bar. Modes: off / detect (default, local only) / detect and fix (sends ~30 lines of context to the agent). One shot per prompt, to avoid loops. |
+| Sidebar | Vertical tab list with per-tab metadata (cwd, git branch, agent status), an "Agents only" filter, search, and a collapsible "Recent agent sessions" section. Horizontal tabs remain available. |
+| Agent status bar | Bottom of the window: agent-pane toggle, error indicator, sessions button, remaining context and session cost. |
+| Agent management | List of live agents and past sessions; resume a conversation. |
+| Command palette | `?<prompt>` delegates a task to an agent in a background tab, with the active pane as context. |
+| Native agent profiles | Installed agent CLIs appear as profiles in the new-tab menu, with their own icons. |
+| "Agent" focus badge | A small pill on the pane the agent is currently attached to. |
+| Image paste | Alt+V pastes a clipboard image into the chat (sent as an ACP image block). |
+| BYOK | OpenAI-compatible endpoint (base URL, model id, optional key) for Copilot and OpenCode; keys in the OS credential store; keyless local Ollama works. |
+| Program status | OSC 7501 (`state=working\|blocked\|done\|error`) from any program updates the tab's status, including over SSH. |
+| Headless mode | Per-tab "keep running in the background after closing the tab or window". |
+| Restore | Window layout and scrollback restored after close or crash; agent conversations resumed. |
+| Markdown | Agent replies are formatted as Markdown once streaming stops. |
+
+Default shortcuts: Ctrl+Shift+. (toggle agent pane), Ctrl+Shift+I (focus agent pane), Ctrl+Alt+.
+(open with error context), Ctrl+Shift+/ (agent management), Ctrl+Shift+S (sidebar), Ctrl+Shift+G
+(agents-only filter), Alt+Shift+/ (palette in prompt mode), Alt+Shift+B (interactive agent tab),
+Alt+V (paste image).
+
+### 2.2 How it looks (from the README screenshots)
+
+- Dark, flat Windows-Terminal chrome. Tabs sit in the title bar: profile icon, title, close button,
+  then `+` and a `v` dropdown; window controls on the right.
+- Sidebar mode: a ~250 px left column, slightly translucent. Header row "Tabs" with search and
+  filter icons. Each row: icon, title, a status line ("Idle", "Working" in green with a spinner) and
+  the cwd in a smaller muted font. Selected row is a darker rounded rectangle with a close button.
+  "Recent agent sessions" is a collapsible row at the end.
+- Agent pane: a thin accent-blue rule on its top edge when focused; a one-line header
+  ("Copilot · Windows v1.0.105 · GPT-6.1 Sol": icon, agent, version, model); a monospace transcript
+  (`> prompt`, `✓ Run · description`, bulleted replies); a bordered single-line input with the
+  placeholder "> Ask anything, / for commands..".
+- Suggested command card: the command in a bordered box, then `[ Run command ]` (highlighted) and
+  `Insert in Terminal`, with a hint line listing the keys.
+- Status bar: ~28 px, darker than the terminal. Left: pane-toggle icon, warning triangle that turns
+  amber with "Error detected: Ctrl+Alt+. to fix". Right: "Context Window: 19%" or a sessions icon.
+- Command palette: a single text field floating at the top centre of the window.
+- "Agent" badge: small blue pill at the bottom-right corner of a pane.
+
+The agent pane is not built from native widgets. It is a terminal pane running a TUI. That is why its
+text looks like terminal text, and it is what makes "looks almost the same" cheap for us.
+
+### 2.3 How it is built
+
+```
+WindowsTerminal.exe (C++/WinUI)
+  ├─ TerminalProtocolComServer   COM IProtocolServer, discovered through $WT_COM_CLSID
+  ├─ SharedWta ─► wta --master   singleton; owns a pool of agent CLI processes (ACP over stdio)
+  └─ per tab ─► wta helper       ratatui TUI in a ConPTY pane; ACP to master over a named pipe
+
+agent or human ─► wta / wtcli ─► COM ─► Windows Terminal      (tmux-style control commands)
+agent ─► session MCP endpoint (HTTP on loopback, per-session bearer) ─► owning helper ─► user confirms
+```
+
+- **WTA** (`tools/wta`, Rust, about 8 MB of source including tests) is the orchestrator: master,
+  helper TUI, CLI, autofix, session tracking, hooks installer. Dependencies: tokio, clap, ratatui 0.30,
+  crossterm 0.29, `agent-client-protocol` 1.3.0, tui-markdown, image, notify, reqwest. Only 16 files
+  mention `cfg(windows)` and 21 mention `windows_sys`, so much of it is portable in principle.
+- **C++ does not speak ACP.** The terminal only hosts panes, publishes events and executes control
+  requests.
+- **Session MCP tools** exposed to the agent: `run_command_in_current_shell`, `create_workspace`,
+  `delegate_task_in_new_workspace`, `request_user_input`. They only present a confirmation card.
+- **`wtcli`** commands: `list-windows`, `list-tabs`, `list-panes`, `list-profiles`, `active-pane`,
+  `capture-pane [-l N] [--last-prompt]`, `pane-status`, `new-tab`, `split-pane`, `kill-pane`,
+  `focus-pane`, `wait-for`, `listen`, `send-event`, `publish`, `info`, `send-keys`.
+- **Agent hooks** (`tools/wta/wt-agent-hooks`): small plugin bundles for Claude, Codex, Copilot,
+  Gemini, OpenCode and Antigravity that report agent lifecycle events back to the terminal. This is
+  how sidebar status works for agents running as plain CLIs in a pane.
+- **Launch commands**: Copilot, Gemini and OpenCode speak ACP themselves; Claude goes through
+  `@agentclientprotocol/claude-agent-acp` and Codex through `@agentclientprotocol/codex-acp`
+  (upstream starts them with `npx -y`).
+- **Security model** (`doc/security-model.md`) is frank about gaps: any process in a pane can call
+  `SendInput` on any pane, events are broadcast to every subscriber, confirmation settings default to
+  `auto`, nothing is redacted. We can do better from the start (section 11.4).
+
+### 2.4 Windows pieces and their Linux replacements
+
+| Upstream (Windows) | smarterterm (Linux) |
+|---|---|
+| ConPTY | Unix PTY (`openpty` + `fork`/`exec`, e.g. `rustix` or `portable-pty`) |
+| COM `IProtocolServer` + `wtcli`, `$WT_COM_CLSID` | JSON-RPC on a Unix socket in `$XDG_RUNTIME_DIR/smarterterm/`, `stctl`, `$SMARTERTERM_SOCKET` |
+| Named pipe between helper and master | Unix domain socket |
+| WinUI/XAML chrome | GTK4 + libadwaita widgets, custom CSS |
+| Windows Credential Manager | Secret Service (GNOME Keyring) via `oo7` (MIT) |
+| WinGet auto-install of Copilot CLI | Detect agents on `PATH`, show install instructions; never install silently |
+| WSL profiles and distro-side agents | Dynamic profiles for SSH hosts, distrobox/toolbox, containers, tmux and screen sessions |
+| PowerShell / Git Bash integration scripts | bash, zsh, fish, nushell and Python integration (section 10) |
+| ETW telemetry | None |
+| MSIX / Store | `.deb` first; Flatpak later (the sandbox complicates spawning host shells) |
+| `settings.json`, `state.json` under LocalState | `~/.config/smarterterm/settings.json`, `~/.local/state/smarterterm/` |
+
+## 3. Target platform (this machine, checked today)
+
+| Item | Value |
+|---|---|
+| OS / desktop | Ubuntu 24.04.5 LTS, GNOME Shell 46, Wayland session |
+| GTK 4 / libadwaita runtime | 4.14.5 / 1.5.0 (dev packages not installed) |
+| VTE for GTK4 in apt | 0.76.0 (not installed) |
+| Rust | **Not installed.** apt offers 1.75 (default), `rustc-1.85`, `rustc-1.89`; current crates need rustup |
+| Zig | Not installed |
+| C toolchain | gcc, meson, ninja, pkg-config present |
+| Shells | bash 5.2.21, zsh 5.9. fish and nushell not installed |
+| Python | 3.15.2, uv 0.11.6. No IPython |
+| Multiplexers | tmux 3.6a, GNU screen 4.09.01 |
+| Agent CLIs on PATH | `claude`, `codex`, `gemini`. No `copilot`, `opencode` |
+| LaTeX / Markdown tools | pandoc 3.1.3. No LaTeX, typst or glow |
+
+Needed before any code: `rustup` (stable toolchain) and
+`sudo apt install libgtk-4-dev libadwaita-1-dev build-essential`.
+
+GTK 4.14 and libadwaita 1.5 are the API ceiling if 24.04 stays the baseline. That still includes
+`AdwTabView`/`AdwTabBar`, `AdwOverlaySplitView`, `AdwDialog`, `AdwToastOverlay`, and GTK's newer GL
+renderer.
+
+## 4. Terminal emulation core
+
+| Option | Licence | Images | Notes |
+|---|---|---|---|
+| **`wezterm-term`** | MIT | iTerm2 (OSC 1337), sixel, kitty | Pure Rust. Not on crates.io: use a pinned git dependency. Active (commits to `term/` on 2026-11-20). README: "sixel and iTerm2 image support, OSC 8 Hyperlinks"; tree has `iterm.rs`, `sixel.rs`, `kitty.rs`, `image.rs`. Semantic zones (OSC 133) **(unverified)**. No GUI, no PTY: we feed bytes and read cells. |
+| `libghostty-vt` 0.2.2 | MIT OR Apache-2.0 (Ghostty: MIT) | kitty only (`kitty_graphics.h`); no sixel image path found; iTerm2 OSC parser exists but image rendering unconfirmed | Very fast and correct. Build needs Zig 0.17 and Rust 1.96. Pre-1.0 API. Types are `!Send`. |
+| `alacritty_terminal` 0.26 | Apache-2.0 | None, by project policy | Solid and widely embedded (Zed, COSMIC Terminal, iced_term). We would write all image support. |
+| VTE via `vte4` 0.10 | bindings MIT; VTE itself LGPL **(unverified: LGPL-3.0-or-later)** | 0.76 on Ubuntu 24.04: no iTerm2/kitty; sixel is a build option | A finished GTK4 widget, the fastest route to a window with a shell. But it owns rendering, so inline rich blocks, agent badges and custom image protocols are out of reach, and its feature set is frozen to the distro version. |
+| `vt100` 0.18 | MIT | None | Too small for this. |
+
+**Recommendation: `wezterm-term`.** It is the only option that satisfies "inline images like iTerm2"
+without writing an image stack, and MIT lets us patch it. Put it behind our own `Emulator` trait so
+`libghostty-vt` can be swapped in later if it gains what we need.
+
+Risks: git dependency (pin a commit; vendor if upstream moves); custom escape sequences may need a
+small patch or a pre-parser (section 9.3); API stability is not promised.
+
+## 5. Rendering in GTK4
+
+A `gtk::Widget` subclass whose `snapshot()` emits render nodes:
+
+- **Text** through Pango: font discovery and fallback via Fontconfig, shaping, emoji, optional
+  ligatures. Lay out runs of cells with identical attributes, snap every cell to the grid, cache one
+  render node per row and rebuild only rows the emulator reports as changed.
+- **Box drawing, block elements, Powerline glyphs**: draw procedurally as rectangles and paths so
+  they join without seams at any font size.
+- **Backgrounds, cursor, selection, underline styles** (single, double, curly, dotted, coloured):
+  plain colour and path nodes.
+- **Images**: decoded pixels become `gdk::MemoryTexture`, placed with `append_scaled_texture`,
+  clipped to the cell rectangle they occupy; animated images via a frame clock.
+- GTK 4.14's GL renderer batches glyphs from an atlas, so this is GPU-accelerated without own GL code.
+
+This approach is proven: VTE's GTK4 port draws with GSK **(unverified)**, and Forgetty (section 14)
+states it pairs libghostty-vt with GTK4 + Pango rendering.
+
+Fallback if profiling shows it too slow for full-screen redraws at 4K: a `GtkGLArea` with our own
+glyph atlas, which is what Ghostty does on Linux. Keep the renderer behind a trait so this is a
+replacement, not a rewrite.
+
+Input: `GtkEventControllerKey` + `GtkIMMulticontext` for IME and dead keys; legacy and kitty keyboard
+protocol encoding (both cores provide encoders); mouse reporting modes 1000/1002/1003/1006/1016.
+
+## 6. Modern terminal feature checklist
+
+| Area | Items |
+|---|---|
+| Colour | 16/256 palette, 24-bit SGR (`38;2;r;g;b`, colon form too), OSC 4/10/11/12 set and query, `COLORTERM=truecolor`, light/dark notification (mode 2031) |
+| Unicode | Grapheme clusters (mode 2027), wide and zero-width characters, emoji with variation selectors and ZWJ sequences, combining marks, fallback fonts, bidirectional text as a later item |
+| Images | iTerm2 OSC 1337 `File=` (inline and multipart), kitty graphics (APC `G`, including Unicode placeholders so images survive tmux), sixel |
+| Keyboard | kitty keyboard protocol (fish 4 and nushell use it), modifyOtherKeys, bracketed paste (2004), focus events (1004) |
+| Links | OSC 8 hyperlinks, plus regex URL and file-path detection with Ctrl+click |
+| Shell integration | OSC 133 A/B/C/D prompt marks, OSC 7 and OSC 9;9 cwd, OSC 633 (VS Code) as an alias, OSC 2 title, OSC 9;4 progress, OSC 7501 program status |
+| Clipboard | OSC 52 read/write with a permission prompt for reads |
+| Notifications | OSC 9, OSC 99, OSC 777 mapped to desktop notifications |
+| Sync and reflow | Synchronized output (mode 2026), reflow on resize, in-band resize reports (2048) |
+| Identity | `TERM=xterm-256color` by default, `TERM_PROGRAM=smarterterm`, XTVERSION, XTGETTCAP, DA1/DA2 |
+| Scrollback | Large configurable history, search with regex, jump between prompts, select a command's output |
+
+## 7. Clipboard and drag and drop
+
+Copy and paste:
+
+- `gdk::Clipboard` for CLIPBOARD and `display.primary_clipboard()` for PRIMARY (select to copy,
+  middle click to paste). Both work on Wayland and X11 through GTK.
+- Paste goes through bracketed paste when the application enabled it. Multi-line or control-character
+  pastes into a bare shell prompt show a confirmation, as Windows Terminal does.
+- Copy as plain text and as HTML (colours kept). Optional trimming of trailing spaces and re-joining
+  of soft-wrapped lines. Block selection with Alt+drag.
+- Image on the clipboard: into the agent pane it becomes an ACP image block (Alt+V upstream). Into a
+  terminal pane, offer "paste as file path" (save to a temp file) because a PTY cannot carry pixels.
+- OSC 52 for remote programs; reads need consent per pane.
+
+Drag and drop (`gtk::DropTarget`, accepting `gdk::FileList`, `gdk::Texture`, text and URIs):
+
+- Files onto a terminal pane: insert shell-quoted paths, quoting chosen for the shell running in that
+  pane (POSIX, fish, nushell differ).
+- Files or images onto the agent pane: attach to the prompt.
+- Text: paste it. URLs: paste the URL.
+- Dragging out: selected text as a drag source; tabs reorder and tear off into new windows
+  (`AdwTabView` provides this); panes move between tabs as in upstream.
+- A drop overlay shows what will happen before the user releases.
+
+## 8. Sessions: tmux, screen, and a built-in equivalent
+
+Model this as **domains**, a concept WezTerm uses: a domain is anything that can provide panes.
+
+| Domain | What it is | Persistence |
+|---|---|---|
+| Local | PTYs owned by `smartertermd` on this machine | Survives closing or crashing the UI |
+| tmux | A `tmux -CC` control-mode client, local or over SSH | Whatever the tmux server gives |
+| screen | An attached `screen` in a pane | Whatever screen gives |
+| SSH (later) | Our daemon on a remote host, tunnelled over SSH | Survives disconnects |
+
+### 8.1 Built-in (the daemon)
+
+`smartertermd` owns the PTYs and a headless emulator per pane. The GTK process is a client: it
+receives screen state and deltas, sends input and resizes. Closing the window detaches; reopening
+attaches with full scrollback, images included. This one mechanism delivers:
+
+- upstream's **headless mode** ("keep this tab running in the background"),
+- **restore after close or crash**, with live processes rather than replayed scrollback,
+- detach/attach from another seat (`smarterterm attach` over SSH later),
+- one agent pool shared by all windows (upstream's `wta-master` role).
+
+Reference implementations with compatible licences: WezTerm's mux server (MIT), zmx (MIT), shpool
+(Apache-2.0), abduco (ISC), Zellij (MIT). Two small prior-art terminals already do the daemon split
+(cterm's `ctermd`, Forgetty).
+
+Sequencing: start with PTYs inside the UI process behind a `Domain` trait, then move them into the
+daemon. The trait boundary is what keeps that move cheap.
+
+### 8.2 tmux control mode
+
+`tmux -CC new -A -s name` turns the client into a text protocol instead of a drawn screen: commands
+go in, replies come back framed by `%begin`/`%end`, and asynchronous notifications
+(`%output %<pane> <data>`, `%window-add`, `%window-close`, `%layout-change`, `%session-changed`,
+`%exit`, with `%pause`/`%continue` flow control from tmux 3.2) describe everything that happens.
+Reference: [tmux wiki, Control Mode](https://github.com/tmux/tmux/wiki/Control-Mode).
+
+Mapping: tmux window ↔ native tab, tmux pane ↔ native split (layout strings parsed from
+`%layout-change`), `%output` ↔ bytes into that pane's emulator, keystrokes ↔ `send-keys -H`,
+resize ↔ `refresh-client -C`. History is fetched with `capture-pane`. Because each pane gets our own
+emulator, images, hyperlinks and shell-integration marks work inside tmux sessions.
+
+This is the model iTerm2 made popular. WezTerm has an MIT implementation
+(`mux/src/tmux_commands.rs`, 41 KB) to study and borrow from. tmux here is 3.6a, new enough for all
+of it. It also works through `ssh host tmux -CC attach`, which gives remote persistent sessions
+without installing anything of ours on the server.
+
+### 8.3 GNU screen
+
+screen has no control mode, so native tabs and splits over a screen session are not possible.
+What is possible:
+
+- **Discovery**: parse `screen -ls`, list sessions in the new-tab menu and sidebar ("Attach to …").
+- **Attach in a pane**: `screen -x <session>` as an ordinary full-screen program.
+- **Agent access without attaching**: `screen -S s -p w -X stuff …` to type, `-X hardcopy` to read,
+  `-Q info|windows|title` to query (needs screen ≥ 4.1; this machine has 4.09). This is the approach
+  already verified in the "Screen agent front end" idea in Szymon's knowledge base, and it lets the
+  agent see and drive a screen window that a human is attached to elsewhere.
+- Detect "this pane is inside screen/tmux" from the DCS passthrough and `$STY`/`$TMUX` hints, and wrap
+  our own escape sequences accordingly.
+
+## 9. Rich output: LaTeX and Markdown
+
+### 9.1 What LaTeRm does
+
+[Pan-Maciek/LaTeRm](https://github.com/Pan-Maciek/LaTeRm) (Scala, 2020, 14 stars) reserves a private
+sequence, `ESC [ Y`, and treats everything up to the next `ESC [ Y` as a LaTeX expression to typeset
+in place. Its README names the hard part: terminals assume every line has the same height, and
+formulas do not. **The repository has no licence file, so no code may be taken from it.** Only the
+idea is used here, and it is Scala anyway.
+
+### 9.2 Design for smarterterm
+
+Treat a rendered formula or document as an **inline image-like block**: it occupies a whole number of
+cell rows and columns, scrolls with the text, and is placed by the same machinery as iTerm2 and kitty
+images. That removes LaTeRm's variable-line-height problem.
+
+- **Protocol**: one private OSC for "rich blocks", e.g.
+  `OSC 7770 ; type=latex ; display=block ; <base64 source> ST` and `type=markdown`. Terminals that do
+  not know an OSC ignore it, so a fallback (plain source text) can follow. The source text stays
+  attached to the block, so copying a formula yields its LaTeX.
+- **Helper commands**: `stex '\int_0^1 x^2\,dx'` and `stmd README.md` (a `glow`-like viewer). In
+  smarterterm they emit the rich-block sequence. In another terminal they fall back to a kitty or
+  iTerm2 image, or to ANSI-styled text.
+- **Auto-detection** (optional, per profile): typeset `$…$` and `$$…$$` in command output, and render
+  agent replies as Markdown with math. Off by default in shells, on in the agent pane.
+
+Rendering engines, all MIT-compatible:
+
+| Engine | Licence | Trade-off |
+|---|---|---|
+| `mitex` (TeX → Typst) + `typst` | Apache-2.0 | Pure Rust, high quality, no system TeX. Large dependency and compile time. Coverage of exotic packages limited. |
+| `mathjax_svg` + `resvg` | Apache-2.0, MIT/Apache | MathJax fidelity, SVG output. Embeds a JavaScript engine **(unverified which one)**. |
+| `pulldown-latex` → MathML | MIT | Tiny, but GTK has no MathML renderer, so it needs a layout engine we do not have. |
+| System `latex` + `dvisvgm` | external process | Full LaTeX when the user has TeX Live. Optional back end only. Not installed here. |
+| `tectonic` | MIT | Complete embeddable TeX engine; heavy, downloads bundles at run time. |
+
+Recommendation: spike `mitex` + `typst` against `mathjax_svg` + `resvg` on a formula corpus, pick one
+as the built-in engine, and allow system LaTeX as an opt-in back end.
+
+Markdown: parse with `pulldown-cmark` (MIT) or `comrak` (BSD-2-Clause); highlight code with `syntect`
+(MIT); lay out headings, lists, tables, block quotes and code blocks with Pango into the block's cell
+rectangle. Inside the agent pane's TUI, `tui-markdown` (MIT/Apache) is what upstream uses.
+
+### 9.3 How custom sequences reach the renderer
+
+Two ways, to be decided in a spike:
+
+1. Patch `wezterm-term` to surface unknown OSCs to the host (MIT permits it).
+2. A small pre-parser in front of the emulator (the `vte` parser crate, MIT/Apache) that removes our
+   OSC from the stream, renders the block to pixels and injects an equivalent inline-image sequence.
+   This keeps the emulator untouched and works with any core.
+
+## 10. Shells and interpreters
+
+All integration is by escape sequences, so the pipeline is shell-agnostic. What differs is how each
+shell is made to emit them.
+
+| Shell | Prompt marks (OSC 133) and cwd (OSC 7) | Notes |
+|---|---|---|
+| bash | Script using `PROMPT_COMMAND` and `PS0`, sourced from a guarded block in `~/.bashrc` | Preserve an existing `PROMPT_COMMAND`; safe under `set -u`. Upstream's installer is the model. |
+| zsh | Script using `precmd` / `preexec` hooks | Works with prompt frameworks; mark prompt end inside `%{ %}`. |
+| fish | Built in since fish 4.0 **(unverified)**; older versions need a `fish_prompt` wrapper | fish also requests the kitty keyboard protocol. |
+| nushell | Config: `$env.config.shell_integration` with `osc133`, `osc7`, `osc633`, `osc2`, `osc8`, `osc9_9` **(unverified field names)** | Structured output; kitty keyboard optional. |
+| Python REPL | A `PYTHONSTARTUP` file: `sys.ps1`/`sys.ps2` objects that emit marks, `sys.excepthook` reporting failure as OSC 133;D;1 | Python 3.13+ has the new multi-line REPL. 3.15 is installed here. |
+| IPython | A startup file registering `pre_run_cell` / `post_run_cell` events | Rich display hooks map directly to our image and rich-block sequences. |
+
+Injection without touching dotfiles is preferable where the shell allows it (the way kitty, WezTerm
+and Ghostty do it: `ENV`/`--rcfile` for bash, `ZDOTDIR` for zsh, `XDG_DATA_DIRS` for fish). Fall back
+to an explicit, reversible "Install shell integration" action that writes a sentinel-bracketed block.
+
+**Python as a first-class profile.** A "Python" entry in the new-tab menu that starts `python3`,
+`ipython` or `uv run python` in a chosen virtualenv, with:
+
+- inline plots: a Matplotlib backend that writes figures with the kitty or iTerm2 protocol,
+- inline images for PIL objects and inline tables for DataFrames through a display hook,
+- SymPy and other objects with `_repr_latex_` typeset through the LaTeX rich block,
+- tracebacks treated as command failures, so error detection and `/fix` work in the REPL,
+- drag a `.py` file onto the pane to `%run` or `exec` it.
+
+Profile auto-discovery on Linux: shells from `/etc/shells` (bash, zsh, dash here), fish and nushell
+when present, Python/IPython, SSH hosts from `~/.ssh/config`, distrobox/toolbox containers, tmux and
+screen sessions, and installed agent CLIs.
+
+## 11. Agent integration
+
+### 11.1 Protocol
+
+ACP, client side, with the official Rust SDK `agent-client-protocol` (Apache-2.0, 5.5.1 today;
+upstream pins 1.3.0). Protocol v1 is stable; v2 is in preview. The SDK also ships HTTP/WebSocket
+transports, an `rmcp` (MCP) bridge and a conductor for proxy chains.
+
+Agent CLIs on this machine: `claude` (through `@agentclientprotocol/claude-agent-acp`), `codex`
+(through `@agentclientprotocol/codex-acp`), `gemini` (native ACP). Copilot and OpenCode are not
+installed.
+
+### 11.2 Model providers
+
+Szymon's requirement: work well with Google Gemini, OpenAI, Anthropic Claude and xAI Grok. Two layers
+cover it.
+
+**Layer 1: agent CLIs over ACP** (what upstream does). Full coding agents with their own tools and
+authentication.
+
+| Provider | Route |
+|---|---|
+| Anthropic | Claude Code through the ACP adapter |
+| OpenAI | Codex CLI through the ACP adapter |
+| Google | Gemini CLI, native ACP |
+| xAI | No first-party ACP agent confirmed **(unverified)**. Reach Grok through OpenCode (multi-provider) or through layer 2 |
+| Any | GitHub Copilot CLI, OpenCode, `custom:<command>` |
+
+**Layer 2: a built-in agent**, `smarterterm-agent`, that is itself an ACP *agent* and talks straight
+to provider APIs. It needs no CLI install, only an API key, and it is the answer for Grok, for local
+models and for users who want one consistent agent across providers. The terminal still speaks only
+ACP.
+
+| Provider | API | Notes |
+|---|---|---|
+| Anthropic | Messages API (`POST /v1/messages`), native | There is no official Anthropic Rust SDK, so this is raw HTTP + SSE streaming. Do not route Claude through an OpenAI-compatible shim. Default model `claude-opus-5-5`; adaptive thinking; streaming with tool use; handle `stop_reason: "refusal"`; prompt caching for the stable system prompt and tool list. |
+| OpenAI | Responses / Chat Completions | `async-openai` (MIT) or raw HTTP. |
+| Google | Gemini API, native | Also offers an OpenAI-compatible endpoint **(unverified)**. |
+| xAI | OpenAI-compatible at `https://api.x.ai/v1` **(unverified)** | Same client as OpenAI with a different base URL. |
+| Local | Ollama, llama.cpp, vLLM through OpenAI-compatible endpoints | Keyless. Szymon has an RTX 3090 with Ollama. |
+
+Multi-provider crates to evaluate rather than hand-write four clients: `genai` (MIT/Apache; lists
+OpenAI, Gemini, Anthropic, xAI, Ollama), `rig-core` (MIT), `llm` (MIT). A thin own trait over raw
+HTTP keeps provider-specific features (thinking, caching, refusals) reachable, which generic crates
+tend to flatten.
+
+Keys live in the Secret Service through `oo7` (MIT), never in `settings.json`; environment variables
+are honoured as a fallback. Model ids are fetched from each provider's models endpoint, not hard-coded.
+The built-in agent gets the same four session tools as any other agent, plus read-only terminal
+tools (`capture-pane`, `list-panes`).
+
+### 11.3 Process model
+
+```
+smarterterm (GTK4 UI) ──Unix socket──► smartertermd
+                                         ├─ panes: PTY + headless emulator each
+                                         ├─ agent pool: one process per agent identity, ACP over stdio
+                                         ├─ session MCP endpoint (per-session capability tokens)
+                                         └─ control socket ◄── stctl, hooks, agents
+
+agent pane = a pane whose child is `smarterterm-chat` (TUI), an ACP client of the daemon
+```
+
+### 11.4 Security choices to make early
+
+Upstream's own review lists what went wrong; avoid repeating it:
+
+- Control socket `0600`, peer checked with `SO_PEERCRED`.
+- Capabilities scoped per pane: a process inside a pane gets a token for *its* pane. Reading other
+  panes, sending input and creating panes are separate grants.
+- Agent-requested input always goes through a visible confirmation unless the user turned on
+  automatic approval for that session.
+- Events are delivered to the subscriber that owns the pane, not broadcast.
+- Auto-fix sends pane content to a model: off by default, with a clear indicator when on.
+- Redact obvious secrets from context sent to agents and from logs.
+- Escape sequences from pane output are untrusted: OSC 52 reads, rich-block file references and
+  OSC 133 marks must not be able to trigger data disclosure on their own.
+
+## 12. Windows Terminal baseline to reproduce
+
+Tabs (rename, colour, duplicate, reorder, tear off); panes (split, resize, zoom, swap, move to tab);
+profiles with defaults and per-profile appearance; colour schemes and themes; the command palette with
+all actions; a JSON `settings.json` with a settings UI on top; key bindings and chords; search;
+quake/drop-down mode; startup actions and command-line arguments (`new-tab`, `split-pane`,
+`focus-tab`); broadcast input; snippets and the suggestions UI; scroll marks; read-only panes; window
+restore.
+
+Keep the **`settings.json` schema compatible with Windows Terminal** (`profiles.defaults`,
+`profiles.list`, `schemes`, `themes`, `actions`, `keybindings`) plus upstream's agent keys
+(`acpAgent`, `acpModel`, `agentPanePosition`, `autoErrorDetectionEnabled`, `autoFixEnabled`, …).
+Existing schemes and documentation then apply directly.
+
+Linux differences to accept: Wayland does not let an app position its own windows or grab global
+hotkeys, so quake mode needs the GlobalShortcuts portal, which GNOME 46 lacks **(unverified)**; offer
+it on X11 and newer desktops.
+
+## 13. Licence policy and dependency table
+
+The rule is in `CLAUDE.md`. Summary: copy or adapt only from MIT, BSD, ISC, Apache-2.0, Zlib or public
+domain sources, keep their notices in `NOTICE.md`; GPL/AGPL/LGPL/MPL and unlicensed projects are
+behaviour references only. Apache-2.0 dependencies are fine in an MIT project; their licence and any
+NOTICE file ship with binaries.
+
+| Dependency | Version seen | Licence |
+|---|---|---|
+| gtk4 / gsk4 (gtk-rs) | 0.11.5 | MIT |
+| libadwaita (bindings) | 0.9.2 | MIT |
+| GTK, libadwaita, Pango (system libraries, dynamically linked) | 4.14.5 / 1.5.0 / 1.52.1 | LGPL |
+| wezterm-term, termwiz, portable-pty | git / 0.23.3 / 0.9.0 | MIT |
+| libghostty-vt | 0.2.2 | MIT OR Apache-2.0 |
+| alacritty_terminal | 0.26.0 | Apache-2.0 |
+| vte (parser crate) | 0.15.0 | Apache-2.0 OR MIT |
+| agent-client-protocol | 5.5.1 | Apache-2.0 |
+| rmcp | 3.11.0 | Apache-2.0 |
+| ratatui / crossterm / tui-markdown | 0.30 / 0.29 / 0.3.13 | MIT (ratatui, crossterm **unverified**), MIT OR Apache-2.0 |
+| image, icy_sixel, resvg | 0.25.10 / 0.7.0 / 0.50.0 | MIT OR Apache-2.0 |
+| pulldown-cmark / comrak / syntect | 0.13.6 / 1.2.0 / 5.3.0 | MIT / BSD-2-Clause / MIT |
+| typst / mitex / mathjax_svg | 0.15.1 / 0.2.4 / 3.2.0 | Apache-2.0 |
+| genai / rig-core / async-openai | 0.7.5 / 0.47.0 / 0.43.0 | MIT OR Apache-2.0 / MIT / MIT |
+| oo7 | 0.7.3 | MIT |
+| rustix-openpty | 0.2.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| unicode-width, unicode-segmentation | 0.2.3 / 1.13.3 | MIT OR Apache-2.0 |
+
+### 13.1 Licence check of the chosen stack (2026-11-23)
+
+Checked on crates.io: every direct dependency of `wezterm-term`, `termwiz`, `wezterm-cell`,
+`wezterm-escape-parser` and `wezterm-surface` (47 crates), plus `ratatui`, `crossterm`, `tokio`,
+`clap`, `serde_json` and `tracing` for the agent-pane TUI.
+
+| Licence | Crates |
+|---|---|
+| MIT | crossterm, fancy-regex, filedescriptor, lru, nix, ordered-float, phf, ratatui, tokio, tracing, vtparse, wezterm-blob-leases, wezterm-color-types, wezterm-dynamic, wezterm-input-types; and the in-repo wezterm crates (repository licence MIT) |
+| MIT OR Apache-2.0 | anyhow, base64, bitflags, cassowary, clap, csscolorparser, downcast-rs, fixedbitset, fnv, hex, humansize, image, lazy_static, libc, log, memmem, num-derive, num-traits, pest, pest_derive, serde, serde_json, sha2, siphasher, thiserror, ucd-trie, unicode-segmentation, url |
+| MIT OR Zlib OR Apache-2.0 | miniz_oxide |
+| MIT or Apache plus a Unicode data licence | wezterm-bidi, finl_unicode, unicode-normalization |
+| WTFPL | terminfo |
+
+All are permissive and compatible with shipping under MIT. Nothing copyleft appears in this subtree.
+
+WezTerm's own workspace-wide allow-list also contains LGPL-2.1 and MPL-2.0, which come from parts of
+WezTerm we do not use (its GUI); `deny.toml` in this repo rejects both, so `cargo deny check licenses`
+fails if one ever enters our tree.
+
+**Full transitive check (same day, after installing Rust 1.100).** With `st-core` depending on
+`wezterm-term` at commit `89e01990`, `cargo metadata` resolves 239 packages. Every one carries a
+permissive licence expression: MIT and/or Apache-2.0 (about 190), Unicode-3.0 / Unicode-DFS-2016 (ICU
+and Unicode data, 22), BSD-2/3-Clause (9, the AVIF/EXR image codecs), Zlib, 0BSD, Unlicense, CC0,
+WTFPL (`terminfo`), NCSA (`libfuzzer-sys`, alongside MIT/Apache). The only mention of a copyleft
+licence is `r-efi`, offered as `MIT OR Apache-2.0 OR LGPL-2.1-or-later`: an either-or choice, taken
+as MIT. No GPL, AGPL, MPL or LGPL-only package is present.
+
+`cargo deny check` (cargo-deny 0.22) then passed on the workspace with `st-core` and `st-pty`:
+advisories, bans, licences and sources all ok. It surfaced one thing the manual check missed:
+`wezterm-term` pulls `finl_unicode` from a second git repository, `wez/finl_unicode` (the WezTerm
+author's `no_std` branch; MIT OR Apache-2.0 plus the Unicode data licence). It is allowed explicitly
+in `deny.toml`; `Cargo.lock` pins its exact commit.
+
+Fonts: Cascadia Code (Windows Terminal's default) is under the SIL Open Font License **(unverified)**,
+which allows bundling. Microsoft's and agent vendors' logos and names are trademarks: draw our own
+icons.
+
+## 14. Prior art
+
+Compatible licences (code and design may be reused with attribution):
+
+| Project | Licence | Language | Why it matters |
+|---|---|---|---|
+| [microsoft/intelligent-terminal](https://github.com/microsoft/intelligent-terminal) | MIT | C++, Rust | The target. `tools/wta` (Rust), prompts, hook bundles, specs. |
+| [microsoft/terminal](https://github.com/microsoft/terminal) | MIT | C++ | Settings schema, actions, default schemes, behaviour reference. |
+| [wezterm/wezterm](https://github.com/wezterm/wezterm) | MIT | Rust | Emulator core, image protocols, mux server, tmux control mode, SSH domains. |
+| [ghostty-org/ghostty](https://github.com/ghostty-org/ghostty) | MIT | Zig | The best GTK4 terminal app to study: `src/apprt/gtk` has window, tab, split tree, command palette, search overlay, clipboard confirmation, global shortcuts, portal use. Also `libghostty-vt`. |
+| [raphamorim/rio](https://github.com/raphamorim/rio) | MIT | Rust | Rust terminal with its own renderer; kitty graphics module in `rio-backend`. |
+| [zellij-org/zellij](https://github.com/zellij-org/zellij) | MIT | Rust | Session persistence, layouts, plugin model. |
+| [neurosnap/zmx](https://github.com/neurosnap/zmx), [shell-pool/shpool](https://github.com/shell-pool/shpool) | MIT, Apache-2.0 | Zig, Rust | Minimal attach/detach daemons. |
+| [tmux/tmux](https://github.com/tmux/tmux) | ISC | C | Control-mode protocol. |
+| [foot](https://codeberg.org/dnkl/foot) | MIT | C | Fast Wayland terminal; sixel, kitty keyboard, OSC 133. |
+| [vikgmdev/forgetty](https://github.com/vikgmdev/forgetty) | MIT | Rust | Closest sibling: Rust + GTK4 + Pango on libghostty-vt, daemon, JSON-RPC socket, agent notifications. Beta, 8 stars. |
+| [karpeleslab/cterm](https://github.com/karpeleslab/cterm) | MIT | Rust | Rust + GTK4 on Linux, own emulator, sixel + iTerm2 images, `ctermd` daemon. 10 stars. |
+| Tabby, Hyper, xterm.js | MIT | TypeScript | Feature and UX reference only (Electron). |
+
+Incompatible licences (look at behaviour, never at code): kitty (GPL-3.0; it defines the graphics and
+keyboard protocols, whose *specifications* are free to implement), VTE, GNOME Terminal, Ptyxis,
+GNOME Console, COSMIC Terminal (GPL-3.0), Warp (AGPL-3.0), Zed's terminal (GPL), Tilix (MPL-2.0),
+Terminator (GPL-2.0), LaTeRm (no licence).
+
+Not found: an existing Linux terminal with an ACP agent pane. That is the gap smarterterm fills.
+
+## 15. Proposed workspace layout
+
+```
+crates/
+  st-core        emulator trait + wezterm-term adapter, grid snapshots, selection, search
+  st-pty         PTY spawning, process info (cwd, foreground process)
+  st-proto       types shared by UI, daemon and CLI (JSON-RPC)
+  st-daemon      smartertermd: panes, domains, agent pool, control socket, session MCP
+  st-tmux        tmux control-mode client
+  st-gtk         terminal widget (GSK renderer, input, DnD, clipboard)
+  st-app         smarterterm: windows, tabs, splits, sidebar, palette, status bar, settings UI
+  st-settings    settings.json model, profiles, schemes, key bindings, dynamic profile generators
+  st-chat        smarterterm-chat: agent-pane TUI (ratatui), slash commands, cards
+  st-agent       smarterterm-agent: built-in ACP agent with provider back ends
+  st-rich        LaTeX and Markdown rendering to textures
+  stctl          control CLI
+shell-integration/   bash, zsh, fish, nu, python
+hooks/               agent hook bundles (adapted from upstream, MIT)
+```
+
+## 16. Proposed milestones
+
+| # | Milestone | Proves |
+|---|---|---|
+| M0 | Toolchain, workspace, CI, `cargo deny`, empty GTK window | Build works on 24.04 |
+| M1 | One terminal: PTY + emulator + renderer, colour, Unicode, selection, copy/paste, scrollback, resize, IME | The core and rendering choices |
+| M2 | Windows Terminal shell: tabs, splits, profiles, schemes, `settings.json`, actions, palette, search | Day-to-day usable terminal |
+| M3 | Modern features: images, OSC 8/52/133/7, kitty keyboard, drag and drop, notifications, shell integration for bash/zsh/fish/nu/Python | Parity with current terminals |
+| M4 | Daemon: control socket, `stctl`, detach/attach, keep-running tabs, restore | Persistence and the agent control plane |
+| M5 | Agent pane: ACP, chat TUI, slash commands, command cards, session tools, error detection and `/fix`, status bar | The headline feature |
+| M6 | Sidebar, agent management, recent sessions, hooks, OSC 7501, native agent profiles, delegation | Upstream parity |
+| M7 | Built-in agent with Anthropic, OpenAI, Gemini, xAI and local back ends | Provider independence |
+| M8 | tmux control mode, screen discovery, SSH domain | Multiplexer integration |
+| M9 | Rich blocks: LaTeX, Markdown, Python display hooks | Rich output |
+| M10 | Settings UI, `.deb` packaging, accessibility, polish | Shippable |
+
+Three spikes should come before M1 because they can overturn a recommendation: (a) `wezterm-term`
+feeding a GSK renderer at 4K with `cat` of a large file and a full-screen TUI; (b) building upstream's
+`tools/wta` on Linux to see how much is reusable; (c) the two LaTeX engines on a formula corpus.
+
+## 17. Decisions
+
+Decided by Szymon on 2026-11-23 ("if MIT licence compatible then go ahead"; compatibility confirmed in
+section 13.1):
+
+1. **Emulator core**: `wezterm-term`.
+2. **Agent pane**: a TUI inside a pane, as upstream does (ratatui + crossterm, both MIT).
+
+Still open:
+
+3. **Reuse of upstream WTA**: port/fork `tools/wta` (MIT, large, Windows-shaped), or write a smaller
+   helper to the same design and borrow prompts, hooks and layouts? Spike (b) informs this.
+4. **Baseline**: Ubuntu 24.04 (GTK 4.14, libadwaita 1.5), or allow 26.04-only APIs?
+5. **libadwaita**: use it restyled (recommended), or plain GTK4 with fully custom chrome?
+6. **Rich-block protocol**: a private OSC as sketched, or adopt an existing convention if one exists?
+7. **Name and icon** for the binaries and the app id.
+
+## 18. Sources
+
+Read directly on 2026-11-23:
+
+- Upstream: `README.md`, `AGENTS.md`, `ARCHITECTURE.md`, `tools/wta/OVERVIEW.md`,
+  `tools/wta/Cargo.toml`, `tools/wta/prompts/terminal-agent.md`, `doc/security-model.md`,
+  `doc/wtcli-commands.md`, `doc/osc-7501-quickstart.md`, `doc/configuring-shell-integration-autofix.md`,
+  `doc/agent-profiles.md`, `doc/specs/tab-keep-running.md`, `doc/specs/restore-after-close.md`,
+  `doc/specs/hybrid-agent-session-tracking.md`, `src/cascadia/inc/AgentRegistry.h`, the seven
+  screenshots under `images/`, and the full git tree for sizes.
+- GitHub metadata (licence, activity) for every project named above; crates.io for every crate.
+- [uzaaft/libghostty-rs README](https://github.com/uzaaft/libghostty-rs), Ghostty's
+  `include/ghostty/vt/` headers and `src/apprt/gtk/` tree.
+- [wezterm `term/README.md`](https://github.com/wezterm/wezterm/tree/main/term), `term/Cargo.toml`,
+  `LICENSE.md`.
+- [agentclientprotocol/rust-sdk README](https://github.com/agentclientprotocol/rust-sdk).
+- [Pan-Maciek/LaTeRm README](https://github.com/Pan-Maciek/LaTeRm).
+- [tmux wiki: Control Mode](https://github.com/tmux/tmux/wiki/Control-Mode) (search summary).
+- Local machine: package versions and installed tools (section 3).
+- Szymon's knowledge base: "Screen agent front end", "Test a GUI program on a private Xvfb display".
