@@ -4,13 +4,22 @@ A terminal emulator for Linux (Ubuntu first) with native AI-agent integration: a
 counterpart of Microsoft's [Intelligent Terminal](https://github.com/microsoft/intelligent-terminal),
 which is a Windows-only fork of Windows Terminal.
 
-**Status: early.** The terminal-emulation core and the PTY layer exist and are tested headlessly;
-there is no window yet. Background and plan:
+**Status: early.** A single-window terminal runs your shell: colours, Unicode, keyboard input,
+scrollback, paste and resize work. Tabs, panes, images on screen, selection and all agent features
+are still to come. Background and plan:
 [docs/research/initial-research.md](docs/research/initial-research.md).
 
+![Test pattern rendered by smarterterm](docs/screenshots/m1-test-pattern.png)
+
 ```bash
+sudo apt install libgtk-4-dev libadwaita-1-dev build-essential
+cargo run --release -p st-app            # runs $SHELL
+cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
 ```
+
+Keys the terminal keeps for itself: Ctrl+Shift+V pastes, Shift+PageUp/PageDown and the mouse wheel
+scroll the history.
 
 Planned:
 

@@ -630,7 +630,42 @@ Still open:
 6. **Rich-block protocol**: a private OSC as sketched, or adopt an existing convention if one exists?
 7. **Name and icon** for the binaries and the app id.
 
-## 18. Sources
+## 18. Spike A result: emulator + GTK renderer (2026-11-23)
+
+Built as `st-core` + `st-pty` + `st-gtk` + `st-app` and run on a private Xvfb display with GTK's
+software (cairo) renderer. Screenshots: `docs/screenshots/`.
+
+What works, verified by screenshot and synthetic key input:
+
+- Styles (bold, italic, underline, strikethrough, dim, reverse), 16/256/24-bit colour.
+- Text stays on the cell grid across 80 columns (the letter-spacing correction in `st-gtk` works).
+- Polish, Greek, CJK, symbols and colour emoji through Pango's font fallback.
+- An interactive bash session: typing, shifted characters, history with arrow keys, backspace, Ctrl+C.
+- A full-screen program (`less`): alternate screen, paging, search highlighting.
+- Window resize: the shell sees the new size (24x80 to 33x111 after resizing to 1000x600).
+- Window title from OSC 2; the window closes when the program exits.
+
+Throughput, release build:
+
+| Measurement | Result |
+|---|---|
+| Emulator alone (`cargo run --release -p st-core --example throughput`) | 14 MB/s short lines, 19 MB/s long lines, 26 MB/s colour-heavy, 25 MB/s Unicode |
+| Whole app, 27 MB of base64 text, software renderer | 1.54 s, about 17 MB/s |
+| Memory after 50 MB of output with 10,000 rows of scrollback | 138 MB resident |
+
+Reading: painting costs little next to parsing, so the GSK + Pango approach holds at this window
+size. `wezterm-term` itself is the ceiling, at roughly 15-25 MB/s; engines such as Alacritty's are
+several times faster. That is enough for normal use (`seq 1 3000000` in under two seconds) but is the
+number to watch, and the reason the engine sits behind `st_core::Emulator`.
+
+Not measured: a 4K window and the GPU renderer. Xvfb has neither; this needs a run on the real desktop.
+
+Known gaps in the spike renderer: no per-row caching (every repaint rebuilds every row); characters
+drawn with a fallback font sit a few pixels low (seen on CJK); box-drawing characters come from the
+font rather than being drawn as geometry; images are decoded by the core but not painted; no text
+selection or copy; no IME; no mouse reporting; the cursor is always a block.
+
+## 19. Sources
 
 Read directly on 2026-11-23:
 

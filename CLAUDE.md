@@ -30,10 +30,15 @@ Rust comes from rustup (`~/.cargo/bin`; run `. ~/.cargo/env` in a shell that pre
 - `cargo test --workspace` — unit tests; `st-core` tests run headless (no display needed).
 - `cargo clippy --workspace --all-targets` — lints; keep it warning-free.
 - `cargo deny check` — licence allow-list, advisories, sources. Run after any dependency change.
+- `cargo run -p st-app [-- -e PROGRAM ARGS]` — the app. From an agent session, never run it bare: it
+  would open on the real desktop. Use `tools/xvfb-shot.sh <display> <seconds> <out.png> [program]`,
+  which runs it on a private Xvfb display and saves a screenshot.
+- `cargo run --release -p st-core --example throughput` — emulator speed without rendering.
 
 ## Conventions
 
 - Only `st-core` may depend on `wezterm-term`; everything else uses `st_core::Emulator` and its types.
+- Only `st-gtk` and `st-app` may depend on GTK; `st-core` and `st-pty` stay headless and testable without a display.
 
 - Target baseline: Ubuntu 24.04 LTS (GTK 4.14, libadwaita 1.5, GNOME 46, Wayland first, X11 working).
 - GUI tests and screenshots run on a private Xvfb/headless display, never on the real desktop (`DISPLAY=:0`).

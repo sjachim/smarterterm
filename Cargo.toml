@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/st-core", "crates/st-pty"]
+members = ["crates/st-core", "crates/st-pty", "crates/st-gtk", "crates/st-app"]
 
 [workspace.package]
 version = "0.0.1"
@@ -11,6 +11,9 @@ publish = false
 
 [workspace.dependencies]
 anyhow = "1"
+async-channel = "2"
+# GTK 4.14 is the newest API available on Ubuntu 24.04.
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 portable-pty = "0.9"
 # wezterm-term is not published on crates.io; pinned to a WezTerm commit (MIT).
 wezterm-term = { version = "0.1.0", git = "https://github.com/wezterm/wezterm", rev = "89e01990a5ad0b30e67d84d68b2fc4ad4eb71276" }

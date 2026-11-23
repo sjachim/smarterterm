@@ -7,8 +7,11 @@
 use std::io::Write;
 use std::sync::Arc;
 
-use wezterm_term::color::{ColorAttribute, ColorPalette};
-use wezterm_term::{Line, SemanticType, Terminal, TerminalConfiguration, TerminalSize};
+use wezterm_term::color::{ColorAttribute, ColorPalette, SrgbaTuple};
+use wezterm_term::{
+    Intensity, KeyCode, KeyModifiers, Line, SemanticType, Terminal, TerminalConfiguration,
+    TerminalSize, Underline,
+};
 
 /// Name reported to programs that ask which terminal they run in (XTVERSION).
 pub const TERM_PROGRAM: &str = "smarterterm";
@@ -66,6 +69,87 @@ pub enum ZoneKind {
 pub struct Cursor {
     pub x: usize,
     pub y: usize,
+}
+
+/// A resolved 24-bit colour, ready to draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rgb(pub u8, pub u8, pub u8);
+
+impl From<SrgbaTuple> for Rgb {
+    fn from(c: SrgbaTuple) -> Self {
+        let (r, g, b, _) = c.to_srgb_u8();
+        Rgb(r, g, b)
+    }
+}
+
+/// Text decoration of a cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Style {
+    pub bold: bool,
+    pub dim: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strikethrough: bool,
+}
+
+/// One cell as the renderer draws it: colours resolved against the palette, reverse video applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderCell {
+    /// Column where the cell starts.
+    pub col: usize,
+    /// Columns it occupies (2 for wide characters).
+    pub width: usize,
+    pub text: String,
+    pub fg: Rgb,
+    /// `None` means the default background, which the renderer has already painted.
+    pub bg: Option<Rgb>,
+    pub style: Style,
+}
+
+/// One visible row. Cells that would draw nothing (blank, default background) are left out.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RenderRow {
+    pub cells: Vec<RenderCell>,
+}
+
+/// Everything needed to paint the terminal once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Frame {
+    pub rows: Vec<RenderRow>,
+    /// Cursor cell, if it is visible in this view.
+    pub cursor: Option<Cursor>,
+    pub default_fg: Rgb,
+    pub default_bg: Rgb,
+    pub cursor_color: Rgb,
+}
+
+/// A key, independent of any GUI toolkit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Char(char),
+    Enter,
+    Tab,
+    Backspace,
+    Escape,
+    Delete,
+    Insert,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    /// F1 is `Function(1)`.
+    Function(u8),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Modifiers {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
 }
 
 #[derive(Debug)]
@@ -191,6 +275,116 @@ impl Emulator {
     /// Working directory reported by the shell (OSC 7), as a URL string.
     pub fn working_directory(&self) -> Option<String> {
         self.term.get_current_dir().map(|u| u.to_string())
+    }
+
+    /// Rows of history above the screen that can be scrolled back to.
+    pub fn scrollback_len(&self) -> usize {
+        let screen = self.term.screen();
+        screen.scrollback_rows().saturating_sub(screen.physical_rows)
+    }
+
+    /// Build what the renderer needs to paint the view that is `scrolled_back` rows above the
+    /// live screen (0 shows the live screen).
+    pub fn frame(&self, scrolled_back: usize) -> Frame {
+        let palette = self.term.palette();
+        let default_fg: Rgb = palette.foreground.into();
+        let default_bg: Rgb = palette.background.into();
+
+        let screen = self.term.screen();
+        let scrolled_back = scrolled_back.min(self.scrollback_len());
+        let live = screen.phys_range(&(0..screen.physical_rows as i64));
+        let range = (live.start - scrolled_back)..(live.end - scrolled_back);
+
+        let rows = screen
+            .lines_in_phys_range(range)
+            .iter()
+            .map(|line| {
+                let mut cells = Vec::new();
+                for cell in line.visible_cells() {
+                    let attrs = cell.attrs();
+                    let mut fg: Rgb = palette.resolve_fg(attrs.foreground()).into();
+                    let mut bg = match attrs.background() {
+                        ColorAttribute::Default => None,
+                        other => Some(Rgb::from(palette.resolve_bg(other))),
+                    };
+                    if attrs.reverse() {
+                        let old_fg = fg;
+                        fg = bg.unwrap_or(default_bg);
+                        bg = Some(old_fg);
+                    }
+                    let style = Style {
+                        bold: attrs.intensity() == Intensity::Bold,
+                        dim: attrs.intensity() == Intensity::Half,
+                        italic: attrs.italic(),
+                        underline: attrs.underline() != Underline::None,
+                        strikethrough: attrs.strikethrough(),
+                    };
+                    let text = if attrs.invisible() { " " } else { cell.str() };
+                    let draws_nothing = text.trim().is_empty()
+                        && bg.is_none()
+                        && !style.underline
+                        && !style.strikethrough;
+                    if draws_nothing {
+                        continue;
+                    }
+                    cells.push(RenderCell {
+                        col: cell.cell_index(),
+                        width: cell.width(),
+                        text: text.to_string(),
+                        fg,
+                        bg,
+                        style,
+                    });
+                }
+                RenderRow { cells }
+            })
+            .collect();
+
+        let pos = self.term.cursor_pos();
+        // wezterm-term does not re-export the visibility enum; its default value is "visible".
+        let visible = pos.visibility == Default::default();
+        let cursor = (scrolled_back == 0 && visible && pos.y >= 0)
+            .then_some(Cursor { x: pos.x, y: pos.y.max(0) as usize });
+
+        Frame { rows, cursor, default_fg, default_bg, cursor_color: palette.cursor_bg.into() }
+    }
+
+    /// Send a key press to the program, encoded for the modes it has enabled.
+    pub fn key_down(&mut self, key: Key, mods: Modifiers) {
+        let code = match key {
+            Key::Char(c) => KeyCode::Char(c),
+            Key::Enter => KeyCode::Char('\r'),
+            Key::Tab => KeyCode::Char('\t'),
+            Key::Backspace => KeyCode::Char('\u{8}'),
+            Key::Escape => KeyCode::Char('\u{1b}'),
+            Key::Delete => KeyCode::Char('\u{7f}'),
+            Key::Insert => KeyCode::Insert,
+            Key::Up => KeyCode::UpArrow,
+            Key::Down => KeyCode::DownArrow,
+            Key::Left => KeyCode::LeftArrow,
+            Key::Right => KeyCode::RightArrow,
+            Key::Home => KeyCode::Home,
+            Key::End => KeyCode::End,
+            Key::PageUp => KeyCode::PageUp,
+            Key::PageDown => KeyCode::PageDown,
+            Key::Function(n) => KeyCode::Function(n),
+        };
+        let mut flags = KeyModifiers::NONE;
+        flags.set(KeyModifiers::SHIFT, mods.shift);
+        flags.set(KeyModifiers::CTRL, mods.ctrl);
+        flags.set(KeyModifiers::ALT, mods.alt);
+        // The only failure is a closed PTY, which the reader side reports as the program exiting.
+        self.term.key_down(code, flags).ok();
+    }
+
+    /// Send pasted text, bracketed when the program asked for that.
+    pub fn paste(&mut self, text: &str) {
+        self.term.send_paste(text).ok();
+    }
+
+    /// Tell the program whether the terminal has keyboard focus (if it asked to know).
+    pub fn set_focused(&mut self, focused: bool) {
+        self.term.focus_changed(focused);
     }
 
     /// Kinds of the shell-integration zones currently in the buffer, in order.
@@ -356,5 +550,78 @@ mod tests {
         e.feed(b"hello");
         e.resize(GridSize::new(10, 40));
         assert_eq!(e.row_text(0), "hello");
+    }
+
+    fn emu_with_replies() -> (Emulator, std::sync::mpsc::Receiver<Vec<u8>>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        (Emulator::new(GridSize::new(24, 80), Box::new(ChannelWriter(tx))), rx)
+    }
+
+    /// Everything the terminal sent to the program, once it has gone quiet.
+    fn sent(rx: &std::sync::mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
+        let mut out = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("something is sent");
+        while let Ok(more) = rx.recv_timeout(std::time::Duration::from_millis(50)) {
+            out.extend(more);
+        }
+        out
+    }
+
+    #[test]
+    fn keys_are_encoded_for_the_current_mode() {
+        let (mut e, rx) = emu_with_replies();
+        e.key_down(Key::Up, Modifiers::default());
+        assert_eq!(sent(&rx), b"\x1b[A");
+        // Application cursor keys (DECCKM), as vim and less enable.
+        e.feed(b"\x1b[?1h");
+        e.key_down(Key::Up, Modifiers::default());
+        assert_eq!(sent(&rx), b"\x1bOA");
+        e.key_down(Key::Char('c'), Modifiers { ctrl: true, ..Default::default() });
+        assert_eq!(sent(&rx), b"\x03");
+        e.key_down(Key::Enter, Modifiers::default());
+        assert_eq!(sent(&rx), b"\r");
+        e.key_down(Key::Backspace, Modifiers::default());
+        assert_eq!(sent(&rx), b"\x7f");
+    }
+
+    #[test]
+    fn paste_is_bracketed_only_when_requested() {
+        let (mut e, rx) = emu_with_replies();
+        e.paste("ls");
+        assert_eq!(sent(&rx), b"ls");
+        e.feed(b"\x1b[?2004h");
+        e.paste("ls");
+        assert_eq!(sent(&rx), b"\x1b[200~ls\x1b[201~");
+    }
+
+    #[test]
+    fn frame_resolves_colours_and_reverse_video() {
+        let mut e = emu();
+        e.feed(b"\x1b[38;2;10;20;30ma\x1b[0m \x1b[7mb\x1b[0m\x1b[1mc");
+        let frame = e.frame(0);
+        let cells = &frame.rows[0].cells;
+        // The blank between "a" and "b" draws nothing and is left out.
+        assert_eq!(cells.iter().map(|c| c.col).collect::<Vec<_>>(), [0, 2, 3]);
+        assert_eq!((cells[0].fg, cells[0].bg), (Rgb(10, 20, 30), None));
+        assert_eq!((cells[1].fg, cells[1].bg), (frame.default_bg, Some(frame.default_fg)));
+        assert!(cells[2].style.bold && !cells[0].style.bold);
+        assert_eq!(frame.cursor, Some(Cursor { x: 4, y: 0 }));
+        assert_eq!(frame.rows.len(), 24);
+    }
+
+    #[test]
+    fn frame_can_show_scrollback() {
+        let mut e = emu();
+        for i in 1..=100 {
+            e.feed(format!("line {i}\r\n").as_bytes());
+        }
+        // 100 lines plus the empty prompt row: rows 78..=100 and a blank are on screen.
+        assert_eq!(e.scrollback_len(), 77);
+        let text = |f: &Frame, y: usize| f.rows[y].cells.iter().map(|c| c.text.as_str()).collect::<String>();
+        assert_eq!(text(&e.frame(0), 0), "line78");
+        let back = e.frame(10);
+        assert_eq!(text(&back, 0), "line68");
+        assert_eq!(back.cursor, None, "the cursor is below the scrolled view");
+        // Asking for more history than exists stops at the oldest row.
+        assert_eq!(text(&e.frame(10_000), 0), "line1");
     }
 }
