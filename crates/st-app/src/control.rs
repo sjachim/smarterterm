@@ -7,7 +7,8 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::glib;
@@ -23,7 +24,23 @@ use crate::window::{self, WindowHandle};
 /// Where this process listens, once [`start`] has succeeded.
 static SOCKET: OnceLock<PathBuf> = OnceLock::new();
 
+/// One sender per `subscribe` connection; each carries event lines to that client's thread.
+static SUBSCRIBERS: Mutex<Vec<std::sync::mpsc::Sender<String>>> = Mutex::new(Vec::new());
+
 type Outcome = Result<Value, String>;
+
+/// Send an event to every subscriber. Safe to call from any thread.
+pub fn publish(event: &Value) {
+    let Ok(mut line) = serde_json::to_string(event) else { return };
+    line.push('\n');
+    // A sender whose client has gone fails; drop it.
+    SUBSCRIBERS.lock().unwrap().retain(|subscriber| subscriber.send(line.clone()).is_ok());
+}
+
+/// Publish an event of the terminal itself.
+pub fn emit(method: &str, params: Value) {
+    publish(&st_proto::event(method, params));
+}
 
 /// The path of this smarterterm's control socket, if it has one.
 pub fn socket() -> Option<&'static Path> {
@@ -102,6 +119,25 @@ fn serve(stream: UnixStream, requests: async_channel::Sender<(Request, std::sync
             continue;
         }
         let response = match serde_json::from_str::<Request>(&line) {
+            // Events need no access to the windows: they are handled right here.
+            Ok(request) if request.method == "subscribe" => {
+                let ack = Response::from(request.id, Ok(json!({ "subscribed": true })));
+                let Ok(mut text) = serde_json::to_string(&ack) else { return };
+                text.push('\n');
+                if write_half.write_all(text.as_bytes()).is_ok() {
+                    stream_events(write_half);
+                }
+                return;
+            }
+            Ok(request) if request.method == "send_event" => {
+                let outcome = if request.params.is_object() {
+                    publish(&request.params);
+                    Ok(json!({ "ok": true }))
+                } else {
+                    Err("send_event needs the event as a JSON object".to_string())
+                };
+                Response::from(request.id, outcome)
+            }
             Ok(request) => {
                 let (reply, answer) = std::sync::mpsc::channel();
                 let id = request.id;
@@ -116,6 +152,33 @@ fn serve(stream: UnixStream, requests: async_channel::Sender<(Request, std::sync
         text.push('\n');
         if write_half.write_all(text.as_bytes()).is_err() {
             return;
+        }
+    }
+}
+
+/// Write events to a subscriber until it disconnects.
+fn stream_events(mut stream: UnixStream) {
+    let (sender, events) = std::sync::mpsc::channel();
+    SUBSCRIBERS.lock().unwrap().push(sender);
+    // With no events to write, a closed connection would go unnoticed; look for it now and then.
+    stream.set_nonblocking(true).ok();
+    loop {
+        match events.recv_timeout(Duration::from_millis(500)) {
+            Ok(line) => {
+                stream.set_nonblocking(false).ok();
+                if stream.write_all(line.as_bytes()).is_err() {
+                    return;
+                }
+                stream.set_nonblocking(true).ok();
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                // Reading zero bytes means the client closed its end.
+                let mut probe = [0u8; 1];
+                if matches!(std::io::Read::read(&mut stream, &mut probe), Ok(0)) {
+                    return;
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
         }
     }
 }

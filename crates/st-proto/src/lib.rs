@@ -8,6 +8,10 @@
 //! Intelligent Terminal (its `IProtocolServer` and `wtcli`), so that its agent tooling can talk
 //! to smarterterm with few changes. Windows have numeric ids, tabs have numeric ids, and a pane
 //! is identified by its `session_id`, a GUID string.
+//!
+//! Events: after a `subscribe` request the connection stays open and the terminal writes one
+//! event per line, `{"type": "event", "method": "vt_sequence", "params": {...}}`. `send_event`
+//! hands an event to every subscriber.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -39,6 +43,8 @@ pub const METHODS: &[&str] = &[
     "close_pane",
     "focus_pane",
     "send_input",
+    "subscribe",
+    "send_event",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -121,6 +127,40 @@ pub fn call(socket: &Path, method: &str, params: Value) -> Result<Value, String>
         (Some(result), None) => Ok(result),
         (None, None) => Ok(Value::Null),
     }
+}
+
+/// Build an event as subscribers receive it.
+pub fn event(method: &str, params: Value) -> Value {
+    serde_json::json!({ "type": "event", "method": method, "params": params })
+}
+
+/// Subscribe to the terminal's events and call `on_event` for each until it returns `false` or
+/// the terminal goes away. `on_ready` runs once the subscription is in place.
+pub fn subscribe(socket: &Path, on_ready: impl FnOnce(), mut on_event: impl FnMut(Value) -> bool) -> Result<(), String> {
+    let stream = UnixStream::connect(socket)
+        .map_err(|err| format!("cannot reach smarterterm at {}: {err}", socket.display()))?;
+    let request = Request { id: 1, method: "subscribe".into(), params: Value::Null };
+    let mut line = serde_json::to_string(&request).map_err(|err| err.to_string())?;
+    line.push('\n');
+    (&stream).write_all(line.as_bytes()).map_err(|err| err.to_string())?;
+
+    let mut lines = BufReader::new(&stream).lines();
+    let answer = lines.next().ok_or("smarterterm closed the connection without answering")?.map_err(|e| e.to_string())?;
+    let response: Response = serde_json::from_str(&answer).map_err(|err| format!("unreadable answer: {err}"))?;
+    if let Some(error) = response.error {
+        return Err(error);
+    }
+    on_ready();
+    for line in lines {
+        let Ok(line) = line else { break };
+        // A line that is not JSON would be a bug in the terminal; skip it rather than stop.
+        if let Ok(event) = serde_json::from_str::<Value>(&line)
+            && !on_event(event)
+        {
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// A new pane id: a random GUID in braces-free lower-case form, as upstream writes session ids.

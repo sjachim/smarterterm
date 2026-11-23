@@ -85,6 +85,14 @@ pub fn spawn(command: &Command, geometry: PtyGeometry) -> Result<Spawned> {
 
     let mut builder = CommandBuilder::new(&command.program);
     builder.args(&command.args);
+    // When the terminal itself was started with `cargo run`, cargo's and rustup's own variables
+    // are in our environment. They are about building smarterterm, not about the user's shell,
+    // where they would, for one, override the Rust toolchain of every project.
+    for (key, _) in std::env::vars_os() {
+        if key.to_str().is_some_and(is_build_tool_variable) {
+            builder.env_remove(&key);
+        }
+    }
     builder.env("TERM", "xterm-256color");
     builder.env("COLORTERM", "truecolor");
     builder.env("TERM_PROGRAM", "smarterterm");
@@ -106,6 +114,23 @@ pub fn spawn(command: &Command, geometry: PtyGeometry) -> Result<Spawned> {
     let output = pair.master.try_clone_reader().context("opening the PTY for reading")?;
     let input = pair.master.take_writer().context("opening the PTY for writing")?;
     Ok(Spawned { pty: Pty { master: pair.master, child }, output, input })
+}
+
+/// Variables cargo and rustup set for the programs they run. `CARGO_HOME` and other settings a
+/// user makes on purpose are not among them.
+fn is_build_tool_variable(key: &str) -> bool {
+    matches!(
+        key,
+        "CARGO"
+            | "CARGO_MANIFEST_DIR"
+            | "CARGO_MANIFEST_PATH"
+            | "CARGO_CRATE_NAME"
+            | "CARGO_BIN_NAME"
+            | "CARGO_PRIMARY_PACKAGE"
+            | "CARGO_SBOM_PATH"
+            | "RUSTUP_TOOLCHAIN"
+            | "RUST_RECURSION_COUNT"
+    ) || key.starts_with("CARGO_PKG_")
 }
 
 impl Pty {
@@ -198,5 +223,15 @@ mod tests {
         command.cwd = Some("/tmp".into());
         let (emulator, _) = run(&command, 24, 80, b"");
         assert_eq!(emulator.row_text(0), "yes /tmp");
+    }
+
+    #[test]
+    fn build_tool_variables_do_not_reach_the_program() {
+        // This test runs under cargo, which sets these for us; a user's own CARGO_HOME stays.
+        assert!(std::env::var_os("CARGO_PKG_NAME").is_some() && std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+        let mut command = sh(r#"printf '[%s|%s|%s|%s]' "$CARGO_PKG_NAME" "$CARGO_MANIFEST_DIR" "$RUSTUP_TOOLCHAIN" "$CARGO_HOME""#);
+        command.env.push(("CARGO_HOME".into(), "/custom".into()));
+        let (emulator, _) = run(&command, 24, 80, b"");
+        assert_eq!(emulator.row_text(0), "[|||/custom]");
     }
 }

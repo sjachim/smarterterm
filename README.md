@@ -56,7 +56,12 @@ stctl capture-pane -l 50                # read the last 50 lines of it
 stctl new-tab -c htop -n monitor        # open a tab running a command
 stctl split-pane -d down -p Zsh         # split with a profile
 stctl --json active-pane                # machine-readable
+stctl listen                            # print events as they happen, one JSON object per line
 ```
+
+Events include every shell-integration mark (`vt_sequence` with `osc:133;D;<exit code>` when a
+command ends, if your shell reports marks), panes starting and ending, and tabs changing. `stctl
+publish` and `stctl send-event` hand an event to everyone listening.
 
 Inside a pane, `$SMARTERTERM_SOCKET` and `$SMARTERTERM_PANE` tell programs which smarterterm and
 which pane they are in. Any program running as you can use the socket, including to type into

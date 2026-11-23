@@ -28,6 +28,9 @@ Usage: stctl [--json] <command> [options]
   focus-pane   -t PANE
   send-keys    [-t PANE] [--raw] [--] KEYS...   keys: text, Enter, Tab, Space, Escape, BSpace, C-c
   wait-for     -t PANE [--timeout SECONDS] [--interval MS]
+  listen       [-t PANE] [--event NAME|PREFIX*]   print events as they happen, one JSON per line
+  publish      JSON | --stdin           hand an event to everyone listening
+  send-event   -e NAME [-p PANE] [JSON] publish an agent event with extra fields
   info                                  connection and protocol
 
 PANE is a session id from list-panes; without -t a command acts on the active pane.
@@ -112,6 +115,35 @@ fn keys_to_text(keys: &[String]) -> String {
         }
     }
     text
+}
+
+/// Whether a name matches a pattern: equal, or with a prefix when the pattern ends in `*`.
+fn name_matches(name: &str, pattern: &str) -> bool {
+    match pattern.strip_suffix('*') {
+        Some(prefix) => name.starts_with(prefix),
+        None => name == pattern,
+    }
+}
+
+/// Whether `listen` should print an event: it is about the wanted pane (if one was given) and
+/// its name matches (if a pattern was given). An `agent_event` also matches by the name of the
+/// agent event it carries.
+fn event_matches(event: &Value, pane: Option<&str>, pattern: Option<&str>) -> bool {
+    let params = &event["params"];
+    if let Some(pane) = pane {
+        let about = params["pane_id"].as_str().or(params["session_id"].as_str()).unwrap_or("");
+        if !about.eq_ignore_ascii_case(pane) {
+            return false;
+        }
+    }
+    match pattern {
+        None => true,
+        Some(pattern) => {
+            let method = event["method"].as_str().unwrap_or("");
+            name_matches(method, pattern)
+                || (method == "agent_event" && params["event"].as_str().is_some_and(|name| name_matches(name, pattern)))
+        }
+    }
 }
 
 fn text(value: &Value, key: &str) -> String {
@@ -403,8 +435,81 @@ fn run(session: &Session, command: &str, args: &[String]) -> Result<(), String> 
             });
             methods?;
         }
-        "listen" | "publish" | "send-event" | "se" | "agent-hook" | "get-settings" => {
-            return Err(format!("\"{command}\" is not available yet: smarterterm has no event stream so far"));
+        "listen" => {
+            let spec = Spec {
+                values: &[
+                    (&["-t", "--target"], "target"),
+                    (&["--event"], "event"),
+                    (&["--parent-pid"], "parent-pid"),
+                    (&["--ready-token"], "ready-token"),
+                ],
+                // smarterterm is never started just to be listened to, so this changes nothing.
+                flags: &[(&["--existing-only"], "existing-only")],
+            };
+            let opts = parse(args, &spec)?;
+            if let Some(parent) = opts.number("parent-pid")? {
+                // Whoever started us may die without closing our output; do not outlive it.
+                std::thread::spawn(move || {
+                    while Path::new(&format!("/proc/{parent}")).exists() {
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                    }
+                    std::process::exit(0);
+                });
+            }
+            let print = |value: &Value| {
+                use std::io::Write;
+                println!("{value}");
+                // Output is usually a pipe, which would otherwise hold events back.
+                std::io::stdout().flush().ok();
+            };
+            st_proto::subscribe(
+                session.socket,
+                || {
+                    if let Some(token) = opts.value("ready-token") {
+                        print(&json!({ "_wtcli": "listener_ready", "token": token }));
+                    }
+                },
+                |event| {
+                    if event_matches(&event, opts.value("target"), opts.value("event")) {
+                        print(&event);
+                    }
+                    true
+                },
+            )?;
+        }
+        "publish" => {
+            let spec = Spec { values: &[], flags: &[(&["--existing-only"], "existing-only"), (&["--stdin"], "stdin")] };
+            let opts = parse(args, &spec)?;
+            let source = match (opts.flag("stdin"), opts.rest.as_slice()) {
+                (true, []) => std::io::read_to_string(std::io::stdin()).map_err(|err| err.to_string())?,
+                (false, [json]) => json.clone(),
+                _ => return Err("publish takes the event as one JSON argument, or --stdin".into()),
+            };
+            let event: Value = serde_json::from_str(&source).map_err(|err| format!("the event is not JSON: {err}"))?;
+            let done = session.call("send_event", event)?;
+            session.show(&done, |_| {});
+        }
+        "send-event" | "se" => {
+            let spec = Spec { values: &[(&["-e", "--event"], "event"), (&["-p", "--pane"], "pane")], flags: &[] };
+            let opts = parse(args, &spec)?;
+            let name = opts.value("event").ok_or("send-event needs -e EVENT")?;
+            let mut params = match opts.rest.as_slice() {
+                [] => json!({}),
+                [json] => serde_json::from_str(json).map_err(|err| format!("the extra fields are not JSON: {err}"))?,
+                _ => return Err("send-event takes at most one JSON argument".into()),
+            };
+            if !params.is_object() {
+                return Err("the extra fields must be a JSON object".into());
+            }
+            params["event"] = json!(name);
+            // No pane given means "not known", not "the focused one": guessing would attach the
+            // event to the wrong pane.
+            params["pane_id"] = json!(opts.value("pane").unwrap_or(""));
+            let done = session.call("send_event", st_proto::event("agent_event", params))?;
+            session.show(&done, |_| {});
+        }
+        "agent-hook" | "get-settings" => {
+            return Err(format!("\"{command}\" is not available yet"));
         }
         other => return Err(format!("unknown command \"{other}\"; run stctl --help")),
     }
@@ -475,5 +580,20 @@ mod tests {
         assert_eq!(parse(&strings(&["--target", "x", "hello"]), &spec).unwrap().rest, ["hello"]);
         assert!(parse(&strings(&["-t"]), &spec).unwrap_err().contains("needs a value"));
         assert!(parse(&strings(&["--bogus"]), &spec).unwrap_err().contains("unknown option"));
+    }
+
+    #[test]
+    fn listen_filters_by_pane_and_name() {
+        let mark = json!({ "type": "event", "method": "vt_sequence", "params": { "pane_id": "AB-1", "sequence": "osc:133;D;1" } });
+        let hook = json!({ "type": "event", "method": "agent_event", "params": { "session_id": "cd-2", "event": "agent.task.completed" } });
+        assert!(event_matches(&mark, None, None));
+        assert!(event_matches(&mark, Some("ab-1"), Some("vt_sequence")));
+        assert!(!event_matches(&mark, Some("cd-2"), None));
+        assert!(!event_matches(&mark, None, Some("agent.*")));
+        // An agent event matches by its envelope name or by the name it carries.
+        assert!(event_matches(&hook, Some("cd-2"), Some("agent.*")));
+        assert!(event_matches(&hook, None, Some("agent_event")));
+        assert!(!event_matches(&hook, None, Some("agent.session.*")));
+        assert!(event_matches(&hook, None, Some("*")));
     }
 }

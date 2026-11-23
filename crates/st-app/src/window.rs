@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
+use serde_json::json;
 
 use st_gtk::{CursorShape, EmulatorOptions, Palette, Rgb, TerminalOptions, TerminalView};
 use st_pty::Command;
@@ -225,9 +226,38 @@ pub(crate) fn new_terminal(tabs: &adw::TabView, command: &Command, options: &Ter
         tabs,
         #[weak]
         pane,
-        move |_code| close_pane(&tabs, &pane)
+        move |_code| {
+            crate::control::emit("connection_state", pane_event(&tabs, &pane, json!({ "state": "closed" })));
+            close_pane(&tabs, &pane);
+        }
+    ));
+    // Shell-integration marks go out as events: this is how tools learn that a command failed.
+    pane.connect_shell_mark(glib::clone!(
+        #[weak]
+        tabs,
+        #[weak]
+        pane,
+        move |mark| {
+            let sequence = format!("osc:133;{mark}");
+            crate::control::emit("vt_sequence", pane_event(&tabs, &pane, json!({ "sequence": sequence })));
+        }
     ));
     Some(pane)
+}
+
+/// The id of the window that holds these tabs, in the control protocol.
+fn window_id(tabs: &adw::TabView) -> u64 {
+    windows().iter().find(|w| &w.tabs == tabs).map_or(0, |w| w.id)
+}
+
+/// Parameters of an event about a pane: which pane, tab and window, plus `extra`. Ids are
+/// strings in events, as the tools that read them expect.
+fn pane_event(tabs: &adw::TabView, pane: &TerminalView, mut extra: serde_json::Value) -> serde_json::Value {
+    let tab = panes::root_of(pane).map_or(0, |root| tab_id(&root));
+    extra["pane_id"] = json!(pane.id());
+    extra["tab_id"] = json!(tab.to_string());
+    extra["window_id"] = json!(window_id(tabs).to_string());
+    extra
 }
 
 fn add_tab(tabs: &adw::TabView, command: &Command, options: &TerminalOptions) {
@@ -252,6 +282,7 @@ pub(crate) fn open_tab(
     let page = tabs.append(&root);
     page.set_title(&title_for(&pane));
     pane.add_css_class(ACTIVE);
+    crate::control::emit("connection_state", pane_event(tabs, &pane, json!({ "state": "connected" })));
     if !background {
         tabs.set_selected_page(&page);
         panes::focus_later(&pane);
@@ -560,7 +591,9 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
 
     // Closing a tab stops every program in it.
     tabs.connect_close_page(|tabs, page| {
-        GIVEN_TITLES.with_borrow_mut(|titles| titles.remove(&tab_id(&page.child())));
+        let closed = tab_id(&page.child());
+        crate::control::emit("tab_closed", json!({ "tab_id": closed.to_string(), "window_id": window_id(tabs).to_string() }));
+        GIVEN_TITLES.with_borrow_mut(|titles| titles.remove(&closed));
         for pane in panes::terminals(&page.child()) {
             pane.kill();
         }
@@ -584,6 +617,8 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         move |tabs| {
             let Some(page) = tabs.selected_page() else { return };
             window.set_title(Some(&page.title()));
+            let selected = tab_id(&page.child());
+            crate::control::emit("tab_changed", json!({ "tab_id": selected.to_string(), "window_id": window_id(tabs).to_string() }));
             let terminals = panes::terminals(&page.child());
             if !terminals.iter().any(|pane| pane.has_focus())
                 && let Some(pane) = active_pane(tabs)

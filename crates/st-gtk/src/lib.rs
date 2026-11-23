@@ -85,6 +85,7 @@ struct Press {
 type ExitCallback = Box<dyn Fn(u32)>;
 type TitleCallback = Box<dyn Fn(&str)>;
 type FocusCallback = Box<dyn Fn()>;
+type MarkCallback = Box<dyn Fn(&str)>;
 
 mod imp {
     use super::*;
@@ -126,6 +127,7 @@ mod imp {
         pub(super) on_exit: RefCell<Option<ExitCallback>>,
         pub(super) on_title: RefCell<Option<TitleCallback>>,
         pub(super) on_focus: RefCell<Option<FocusCallback>>,
+        pub(super) on_mark: RefCell<Option<MarkCallback>>,
     }
 
     impl Default for TerminalView {
@@ -156,6 +158,7 @@ mod imp {
                 on_exit: RefCell::new(None),
                 on_title: RefCell::new(None),
                 on_focus: RefCell::new(None),
+                on_mark: RefCell::new(None),
             }
         }
     }
@@ -281,6 +284,12 @@ impl TerminalView {
     /// Call `f` whenever the program changes the window title.
     pub fn connect_title_changed(&self, f: impl Fn(&str) + 'static) {
         self.imp().on_title.replace(Some(Box::new(f)));
+    }
+
+    /// Call `f` for each shell-integration mark (OSC 133) the program sends, as it arrives:
+    /// `"A"` prompt, `"B"` input, `"C"` command running, `"D;<exit code>"` command ended.
+    pub fn connect_shell_mark(&self, f: impl Fn(&str) + 'static) {
+        self.imp().on_mark.replace(Some(Box::new(f)));
     }
 
     /// Call `f` when the terminal receives keyboard focus.
@@ -490,7 +499,7 @@ impl TerminalView {
 
     fn feed(&self, first: &[u8], rx: &async_channel::Receiver<Vec<u8>>) {
         let imp = self.imp();
-        let new_title = {
+        let (new_title, marks) = {
             let mut session = imp.session.borrow_mut();
             let Some(session) = session.as_mut() else { return };
             session.emulator.feed(first);
@@ -504,8 +513,16 @@ impl TerminalView {
                 }
             }
             let title = session.emulator.title();
-            (title != imp.title.borrow().as_str()).then(|| title.to_string())
+            let new_title = (title != imp.title.borrow().as_str()).then(|| title.to_string());
+            (new_title, session.emulator.take_shell_marks())
         };
+        if !marks.is_empty()
+            && let Some(f) = imp.on_mark.borrow().as_ref()
+        {
+            for mark in &marks {
+                f(mark);
+            }
+        }
         if let Some(title) = new_title {
             // Store it first: the callback may ask for `title()`.
             imp.title.replace(title.clone());

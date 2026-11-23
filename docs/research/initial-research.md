@@ -807,9 +807,24 @@ The request half of the control plane that upstream's agent orchestrator needs (
 - **Ids**: windows and tabs are numbered; a pane's `session_id` is a random GUID, also given to its
   program as `$SMARTERTERM_PANE`, next to `$SMARTERTERM_SOCKET`.
 
-Still missing for WTA: the event half (`listen`, `publish`, `send-event`, `agent-hook`, and the
-`vt_sequence` events for OSC 133 marks), `get-settings`, `--last-prompt` capture by prompt marks,
-and agent panes as such. Security is by file permissions only for now: any process of the user can
+**Events** (added 2026-11-24). After `subscribe`, a connection receives one event per line, in
+upstream's envelope `{"type": "event", "method": …, "params": {…}}`:
+
+- `vt_sequence` with `sequence: "osc:133;A|B|C|D;<code>"`, `pane_id`, `tab_id`, `window_id`: every
+  shell-integration mark, at the moment it arrives. `st-core` finds the marks with a small scanner
+  beside the engine, because the engine keeps them as screen zones without their time or exit code.
+  Throughput is unchanged (14-27 MB/s).
+- `connection_state` (`connected`, `closed`) when a pane's program starts and ends; `tab_changed`,
+  `tab_closed`.
+- Anything a client publishes with `send_event` goes to every subscriber unchanged.
+
+`stctl listen` prints them, with `wtcli`'s options: `--ready-token` (prints `{"_wtcli":
+"listener_ready", "token": …}` once subscribed), `--parent-pid` (exits with that process),
+`--event NAME|PREFIX*`, `-t PANE`. `stctl publish JSON|--stdin` and `stctl send-event -e NAME
+[-p PANE] [JSON]` (wrapped as an `agent_event`) publish.
+
+Still missing for WTA: `agent-hook`, `get-settings`, `--last-prompt` capture by prompt marks, the
+terminal reacting to the events WTA publishes (agent status, the autofix bar), and agent panes as such. Security is by file permissions only for now: any process of the user can
 read panes and type into them. Per-pane capabilities and a peer-credential check are planned
 (section 11.4). Unix socket paths are limited to about 107 bytes; a longer `XDG_RUNTIME_DIR` leaves
 the terminal without a control socket, with a message on stderr.

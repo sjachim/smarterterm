@@ -375,9 +375,86 @@ impl GridSize {
     }
 }
 
+/// Watches the program's output for shell-integration marks (OSC 133) as they go by.
+///
+/// The engine records the marks as zones of the screen, but not the moment they arrive nor the
+/// exit code a command reports, and tools that react to "a command just failed" need both. So
+/// this reads the same bytes, looking only for `ESC ] 133 ; ... BEL` (or `ESC \`).
+#[derive(Debug, Default)]
+struct MarkScanner {
+    state: ScanState,
+    /// What follows `ESC ]` so far; only kept while it can still be a 133 sequence.
+    payload: Vec<u8>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+enum ScanState {
+    #[default]
+    Text,
+    /// Just saw ESC.
+    Escape,
+    /// Inside `ESC ] ...`.
+    Osc,
+    /// Inside an OSC, just saw ESC (expecting `\`).
+    OscEscape,
+}
+
+impl MarkScanner {
+    /// Longest payload worth keeping: "133;D;" and an exit code, with room to spare.
+    const MAX: usize = 64;
+
+    fn scan(&mut self, bytes: &[u8], found: &mut Vec<String>) {
+        let mut i = 0;
+        while i < bytes.len() {
+            if self.state == ScanState::Text {
+                // Skip ahead to the next ESC: most output has none.
+                match bytes[i..].iter().position(|&b| b == 0x1b) {
+                    Some(offset) => {
+                        i += offset + 1;
+                        self.state = ScanState::Escape;
+                    }
+                    None => return,
+                }
+                continue;
+            }
+            let byte = bytes[i];
+            i += 1;
+            match self.state {
+                ScanState::Escape => {
+                    self.state = if byte == b']' { ScanState::Osc } else { ScanState::Text };
+                    self.payload.clear();
+                }
+                ScanState::Osc => match byte {
+                    0x07 => self.finish(found),
+                    0x1b => self.state = ScanState::OscEscape,
+                    _ if self.payload.len() < Self::MAX => self.payload.push(byte),
+                    // Too long to be a mark: some other OSC (a title, an image). Let it pass.
+                    _ => {}
+                },
+                ScanState::OscEscape => self.finish(found),
+                ScanState::Text => unreachable!("handled above"),
+            }
+        }
+    }
+
+    fn finish(&mut self, found: &mut Vec<String>) {
+        if self.payload.len() < Self::MAX
+            && let Some(mark) = self.payload.strip_prefix(b"133;")
+            && let Ok(mark) = std::str::from_utf8(mark)
+        {
+            found.push(mark.to_string());
+        }
+        self.payload.clear();
+        self.state = ScanState::Text;
+    }
+}
+
 /// One terminal screen with scrollback: feed it the program's output, read back cells.
 pub struct Emulator {
     term: Terminal,
+    marks: MarkScanner,
+    /// Shell-integration marks seen since [`Emulator::take_shell_marks`] was last called.
+    pending_marks: Vec<String>,
     /// The title the engine starts with, before any program has set one.
     initial_title: String,
     default_cursor: (CursorShape, bool),
@@ -405,12 +482,26 @@ impl Emulator {
             to_program,
         );
         let initial_title = term.get_title().to_string();
-        Self { term, initial_title, default_cursor: options.cursor }
+        Self {
+            term,
+            marks: MarkScanner::default(),
+            pending_marks: Vec::new(),
+            initial_title,
+            default_cursor: options.cursor,
+        }
     }
 
     /// Feed bytes written by the program. Chunks may split escape sequences anywhere.
     pub fn feed(&mut self, bytes: &[u8]) {
+        self.marks.scan(bytes, &mut self.pending_marks);
         self.term.advance_bytes(bytes);
+    }
+
+    /// The shell-integration marks (OSC 133) that arrived since the last call, in order, without
+    /// the `133;` prefix: `"A"` (prompt starts), `"B"` (input starts), `"C"` (command runs),
+    /// `"D;1"` (command ended with exit code 1).
+    pub fn take_shell_marks(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.pending_marks)
     }
 
     pub fn resize(&mut self, size: GridSize) {
@@ -1162,5 +1253,28 @@ mod tests {
         assert_eq!(e.tail_text(100), "$ make\n0123456789abc\nerror: no rule\n$");
         assert_eq!(e.tail_text(2), "error: no rule\n$");
         assert_eq!(Emulator::new(GridSize::new(4, 10), Box::new(std::io::sink())).tail_text(10), "");
+    }
+
+    #[test]
+    fn shell_marks_are_reported_as_they_arrive() {
+        let mut e = emu();
+        e.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07ls /nope\r\n\x1b]133;C\x07ls: cannot access\r\n\x1b]133;D;2\x07");
+        assert_eq!(e.take_shell_marks(), ["A", "B", "C", "D;2"]);
+        assert!(e.take_shell_marks().is_empty(), "each mark is reported once");
+
+        // Split anywhere, ended by ESC \ instead of BEL, with other sequences around.
+        for chunk in [&b"\x1b[31mx\x1b]2;a title\x07\x1b"[..], b"]13", b"3;D", b";0\x1b", b"\\\x1b]133;A\x1b\\"] {
+            e.feed(chunk);
+        }
+        assert_eq!(e.take_shell_marks(), ["D;0", "A"]);
+
+        // A long OSC (an inline image) that happens to start like a mark is not one.
+        let mut long = b"\x1b]133;".to_vec();
+        long.extend(std::iter::repeat_n(b'x', 500));
+        long.push(0x07);
+        e.feed(&long);
+        assert!(e.take_shell_marks().is_empty());
+        // The engine still records the zones from the same bytes.
+        assert!(!e.zone_kinds().is_empty());
     }
 }
