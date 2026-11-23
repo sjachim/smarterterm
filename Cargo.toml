@@ -12,7 +12,8 @@ publish = false
 [workspace.dependencies]
 anyhow = "1"
 async-channel = "2"
-# GTK 4.14 is the newest API available on Ubuntu 24.04.
+# libadwaita 1.5 and GTK 4.14 are the newest APIs available on Ubuntu 24.04.
+adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 portable-pty = "0.9"
 # wezterm-term is not published on crates.io; pinned to a WezTerm commit (MIT).

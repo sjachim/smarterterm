@@ -9,31 +9,31 @@ features (24-bit colour, Unicode, inline images, clipboard, drag and drop), sess
 and good integration with Gemini, OpenAI, Claude and Grok. MIT-licensed.
 
 ## Status
-Milestone M1 (one working terminal) is functionally complete: `smarterterm` opens a window and runs a
-shell with colours, Unicode, inline images (iTerm2, kitty, sixel), keyboard input through an input
-method, mouse selection, copy and paste, mouse reporting to programs, cursor shapes, zoom, scrollback
-and resize. 32 tests pass, lints and `cargo deny` clean. Szymon ran the first build on the real desktop
-(GNOME 46, Wayland) on 2026-11-23 and reported that it worked; everything since (images, selection,
-mouse reporting, input method, zoom, row cache) has only been verified on a private Xvfb display.
-Branch `m1-gtk-window`, all committed; no `main` branch and no remote yet.
+M1 (one working terminal) is functionally complete and M2 has started: `smarterterm` now has tabs in a
+Windows-Terminal-style title bar and split panes, on libadwaita. 32 tests pass, lints and `cargo deny`
+clean. Szymon ran the first build on the real desktop (GNOME 46, Wayland) on 2026-11-23 and reported
+that it worked; everything since (images, selection, mouse reporting, input method, zoom, tabs, panes)
+has only been verified on a private Xvfb display. Branch `m2-tabs-panes` (off `m1-gtk-window`), all
+committed; no `main` branch and no remote yet.
 
 ## In progress
-- Nothing half-done.
+- Two background research spikes were started on 2026-11-23; their reports land in
+  `docs/research/spike-b-wta-on-linux.md` and `docs/research/spike-c-latex-engines.md`. If those files
+  are missing or look unfinished, the spikes did not complete and should be rerun.
 
 ## Next
-1. Szymon: run `cargo run --release -p st-app` on the desktop again and try vim/htop with the mouse,
-   dead keys or a CJK input method, touchpad scrolling, Ctrl+Plus/Minus.
-2. M2: tabs, splits, profiles, colour schemes, `settings.json`, actions, command palette (libadwaita).
-   `TerminalView` is the building block; the app needs a window shell around several of them.
-3. M1 leftovers, none blocking: procedural box-drawing glyphs, animated images, wide-glyph centring,
-   auto-scroll while dragging, right-click menu, font and colour settings (arrive with `settings.json`).
-4. Spike B: try building upstream `tools/wta` on Linux to measure how much is reusable.
-5. Spike C: LaTeX engines (`mitex`+`typst` vs `mathjax_svg`+`resvg`) on a formula corpus.
+1. Rest of M2, in this order: `settings.json` (Windows Terminal schema: profiles, colour schemes,
+   key bindings) with a new-tab dropdown listing profiles; colour schemes applied to `st-core`'s palette
+   (Campbell as default); actions as named commands; the command palette; search in scrollback.
+2. Szymon: run `cargo run --release -p st-app` on the desktop and try tabs, splits, vim/htop with the
+   mouse, dead keys or a CJK input method, touchpad scrolling, zoom.
+3. Then M3 leftovers (OSC 52, notifications, drag and drop, shell-integration scripts) and M4 (daemon).
+4. M1 leftovers, none blocking: procedural box-drawing glyphs, animated images, wide-glyph centring,
+   auto-scroll while dragging, right-click menu.
 
 ## Blockers & open questions
 - Port upstream WTA or write a smaller helper to the same design? (Spike B informs this.)
 - Baseline Ubuntu 24.04 (GTK 4.14, libadwaita 1.5) or newer? Assumed 24.04 until told otherwise.
-- libadwaita restyled (assumed) or plain GTK4? `st-app` uses plain GTK4 so far.
 - Name and icon; the application id `dev.smarterterm.Smarterterm` is a placeholder.
 - Is 15-25 MB/s parsing acceptable long-term, or should a faster engine be evaluated behind `st_core::Emulator`?
 
@@ -64,6 +64,12 @@ Branch `m1-gtk-window`, all committed; no `main` branch and no remote yet.
 - 2026-11-23 Row cache: one GSK render node per row, keyed by `RenderRow::fingerprint()`, dropped when the
   row leaves the screen; cleared on zoom. Selection and cursor are drawn on top, outside the cache.
 - 2026-11-23 `st-core` also depends on `wezterm-surface` (same repository and commit) for the cursor types.
+- 2026-11-23 Chrome: libadwaita (`AdwTabView`/`AdwTabBar`, `AdwToolbarView`) restyled with CSS, with our own
+  title-bar strip instead of `AdwHeaderBar` (which centres tabs). Panes are nested `GtkPaned`.
+- 2026-11-23 Key bindings follow Windows Terminal's defaults (list in README). Window shortcuts are read in
+  the capture phase, before the terminal's own key handling.
+- 2026-11-23 Szymon's working agreement: progress without asking, subagents welcome, commit locally at
+  checkpoints, no pushing (in `CLAUDE.md`).
 - 2026-11-23 Rust installed with rustup (stable 1.100) at Szymon's approval; apt's newest is 1.89.
 
 ## Gotchas
@@ -82,6 +88,12 @@ Branch `m1-gtk-window`, all committed; no `main` branch and no remote yet.
 - bash highlights pasted text in reverse video (readline's active region): that is bracketed paste working.
 - Xvfb's keymap has no compose key; `xmodmap -e "keycode 135 = Multi_key"` adds one for tests. The window
   seems to have focus from the start under Xvfb, so the unfocused cursor could not be captured.
+- `wezterm-term` starts with the title "wezterm"; `Emulator::title()` reports that as empty.
+- A `GtkPaned` logs "Error finding last focus widget" if a focused child is removed while the window's
+  focus points elsewhere; `panes::drop_focus` clears the window focus first. Calling
+  `paned.set_focus_child(None)` yourself triggers the same warning.
+- `adw::Bin::set_child` needs `adw::prelude::*` (it is `BinExt`), not just the GTK prelude.
+- For tests, point `SHELL` at a wrapper script that runs `bash --norc --noprofile`: new tabs and panes run `$SHELL`.
 - Clipboard checks on Xvfb: `xclip -o -selection primary|clipboard` with `DISPLAY=:<n>` while the app runs.
 - Image protocols need the pixel size of the grid in `TerminalSize`, or images get no cells.
 - On Linux, reading a PTY master returns EIO (not EOF) once the child has exited: treat it as end of output.
@@ -104,7 +116,8 @@ Branch `m1-gtk-window`, all committed; no `main` branch and no remote yet.
 - `crates/st-gtk/src/lib.rs` — `TerminalView` widget: PTY reading, keys and input method, mouse (selection and
   reporting), copy/paste, scroll, zoom, resize. `crates/st-gtk/src/render.rs` — painting: row cache, text, images,
   selection, cursor, preedit. No automated tests yet; checked by screenshots.
-- `crates/st-app/src/main.rs` — the `smarterterm` binary: `cargo run -p st-app [-- -e PROGRAM ARGS]`.
+- `crates/st-app/src/` — the `smarterterm` binary: `main.rs` (arguments), `window.rs` (window, title bar, tabs,
+  shortcuts), `panes.rs` (pane tree: split, remove, neighbour, resize). `cargo run -p st-app [-- -e PROGRAM ARGS]`.
 - `tools/xvfb-shot.sh <display> <seconds> <out.png> [program]` — run on a private Xvfb display and screenshot
   (verified 2026-11-23). Synthetic keys: `python3 -I ~/src/waypointz/tools/xdo.py` with `DISPLAY=:<n>` (XTest; xdotool is not installed).
 - `cargo test --workspace` (32 pass) · `cargo clippy --workspace --all-targets` (clean) · `cargo deny check` (all ok)
@@ -114,6 +127,8 @@ Branch `m1-gtk-window`, all committed; no `main` branch and no remote yet.
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-23 Tabs and split panes on libadwaita with Windows Terminal's key bindings; process lifetimes verified
+  by counting shells through a scenario (4, 3, 3, 2, 0).
 - 2026-11-23 Mouse reporting to programs (vim checked), input method with compose sequences, cursor shapes and
   blink, zoom, per-row render cache (pixel-identical output), selection dropped when its text changes.
 - 2026-11-23 Inline images painted (iTerm2, kitty, sixel); mouse selection (drag, word, line), Ctrl+Shift+C,

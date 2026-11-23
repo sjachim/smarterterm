@@ -4,14 +4,15 @@ A terminal emulator for Linux (Ubuntu first) with native AI-agent integration: a
 counterpart of Microsoft's [Intelligent Terminal](https://github.com/microsoft/intelligent-terminal),
 which is a Windows-only fork of Windows Terminal.
 
-**Status: early.** A single-window terminal runs your shell: colours, Unicode, inline images
-(iTerm2, kitty and sixel protocols), keyboard input with input methods and compose sequences, mouse
+**Status: early.** A terminal with tabs and split panes: colours, Unicode, inline images (iTerm2,
+kitty and sixel protocols), keyboard input with input methods and compose sequences, mouse
 selection, copy and paste, mouse support for programs such as vim, scrollback, zoom and resize work.
-Tabs, panes, settings and all agent features are still to come. Background and plan:
+Settings, profiles, the command palette and all agent features are still to come. Background and plan:
 [docs/research/initial-research.md](docs/research/initial-research.md).
 
 ![Test pattern rendered by smarterterm](docs/screenshots/m1-test-pattern.png)
 ![Inline images through three protocols](docs/screenshots/m1-inline-images.png)
+![Two tabs, the second split into three panes](docs/screenshots/m2-tabs-panes.png)
 
 ```bash
 sudo apt install libgtk-4-dev libadwaita-1-dev build-essential
@@ -20,7 +21,22 @@ cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
 ```
 
-Keys and mouse the terminal keeps for itself:
+Tabs and panes use Windows Terminal's default keys:
+
+| Keys | Action |
+|---|---|
+| Ctrl+Shift+T / Ctrl+Shift+N | New tab / new window |
+| Ctrl+Shift+W | Close the pane; the last pane closes its tab |
+| Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageDown/PageUp | Next / previous tab |
+| Ctrl+Alt+1 … 9 | Go to tab by number |
+| Alt+Shift+Plus / Alt+Shift+Minus | Split the pane to the right / downwards |
+| Alt+Arrow | Move focus to the pane on that side |
+| Alt+Shift+Arrow | Move the pane's edge |
+| F11 | Full screen |
+
+New tabs and panes start in the directory of the pane you were in. A pane closes when its program exits.
+
+Keys and mouse each terminal keeps for itself:
 
 - Ctrl+Shift+C copies the selection, Ctrl+Shift+V pastes.
 - Drag selects; double click selects a word, path or URL; triple click a line. Selecting also fills

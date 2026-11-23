@@ -689,7 +689,28 @@ cells; no auto-scroll while dragging past the edge; no right-click menu; no font
 Not verified: the hollow cursor of an unfocused window, a real CJK input method (only compose
 sequences were tried), touchpad scrolling, and all of this round on a real desktop.
 
-## 19. Sources
+## 19. M2 started: tabs and panes (2026-11-23)
+
+`st-app` is now a libadwaita application (`libadwaita` 0.9.2 bindings, MIT; API level 1.5).
+
+- **Window**: `AdwApplicationWindow` with an `AdwToolbarView`. The title bar is our own strip, laid out as
+  in Windows Terminal: an `AdwTabBar` with left-aligned tabs, "+" directly after the last tab, drag
+  space, then `GtkWindowControls`. `AdwHeaderBar` was dropped because it centres its title widget.
+- **Tabs**: `AdwTabView`; each page is an `AdwBin` holding a pane tree. Drag-reordering and tearing
+  tabs off come with the widget (not yet tested).
+- **Panes**: a tree of `GtkPaned`; splitting replaces a terminal with a `Paned` holding it and a new
+  one, closing replaces a `Paned` with the sibling left over. Focus moves geometrically (nearest pane
+  on that side that overlaps along the other axis).
+- **Shortcuts** are read in the capture phase of a window-level key controller, before the terminal.
+  Alt+Arrow is only taken when there is a pane on that side, so shells keep word movement otherwise.
+- **Lifetime**: a pane closes when its program exits; closing a pane, tab or window kills the programs
+  in it. Verified by counting shell processes through a scenario: 4, 3, 3, 2, 0, and the app exits
+  with the last tab.
+- A tab shows the title of its focused pane: the title the program set, else the name of its current
+  directory, read from `/proc/<pid>/cwd`. Without a title-setting prompt it is refreshed on focus
+  only, so it can lag behind a `cd`.
+
+## 20. Sources
 
 Read directly on 2026-11-23:
 

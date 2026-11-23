@@ -337,6 +337,8 @@ impl GridSize {
 /// One terminal screen with scrollback: feed it the program's output, read back cells.
 pub struct Emulator {
     term: Terminal,
+    /// The title the engine starts with, before any program has set one.
+    initial_title: String,
 }
 
 impl Emulator {
@@ -355,7 +357,8 @@ impl Emulator {
             env!("CARGO_PKG_VERSION"),
             to_program,
         );
-        Self { term }
+        let initial_title = term.get_title().to_string();
+        Self { term, initial_title }
     }
 
     /// Feed bytes written by the program. Chunks may split escape sequences anywhere.
@@ -401,9 +404,10 @@ impl Emulator {
         Cursor { x: pos.x, y: pos.y.max(0) as usize }
     }
 
-    /// Window title set by the program (OSC 0/2).
+    /// Window title set by the program (OSC 0/2); empty until it sets one.
     pub fn title(&self) -> &str {
-        self.term.get_title()
+        let title = self.term.get_title();
+        if title == self.initial_title { "" } else { title }
     }
 
     /// Working directory reported by the shell (OSC 7), as a URL string.
@@ -810,6 +814,7 @@ mod tests {
     #[test]
     fn title_and_working_directory() {
         let mut e = emu();
+        assert_eq!(e.title(), "", "no title until the program sets one");
         e.feed(b"\x1b]2;build log\x07\x1b]7;file://host/home/user/src\x07");
         assert_eq!(e.title(), "build log");
         assert_eq!(e.working_directory().as_deref(), Some("file://host/home/user/src"));

@@ -8,6 +8,7 @@ mod render;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::Read;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
@@ -65,6 +66,7 @@ struct Press {
 
 type ExitCallback = Box<dyn Fn(u32)>;
 type TitleCallback = Box<dyn Fn(&str)>;
+type FocusCallback = Box<dyn Fn()>;
 
 mod imp {
     use super::*;
@@ -98,6 +100,7 @@ mod imp {
         pub(super) title: RefCell<String>,
         pub(super) on_exit: RefCell<Option<ExitCallback>>,
         pub(super) on_title: RefCell<Option<TitleCallback>>,
+        pub(super) on_focus: RefCell<Option<FocusCallback>>,
     }
 
     impl Default for TerminalView {
@@ -123,6 +126,7 @@ mod imp {
                 title: RefCell::new(String::new()),
                 on_exit: RefCell::new(None),
                 on_title: RefCell::new(None),
+                on_focus: RefCell::new(None),
             }
         }
     }
@@ -143,6 +147,12 @@ mod imp {
             obj.set_vexpand(true);
             obj.install_controllers();
             obj.start_blinking();
+        }
+
+        fn dispose(&self) {
+            // The reader thread keeps the PTY open, so the program would outlive its pane
+            // unless it is stopped here.
+            self.obj().kill();
         }
     }
 
@@ -229,9 +239,34 @@ impl TerminalView {
         self.imp().on_title.replace(Some(Box::new(f)));
     }
 
+    /// Call `f` when the terminal receives keyboard focus.
+    pub fn connect_focused(&self, f: impl Fn() + 'static) {
+        self.imp().on_focus.replace(Some(Box::new(f)));
+    }
+
     /// Current grid size as (rows, columns).
     pub fn grid(&self) -> (usize, usize) {
         self.imp().grid.get()
+    }
+
+    /// The title the program set (OSC 0/2); empty if it never set one.
+    pub fn title(&self) -> String {
+        self.imp().title.borrow().clone()
+    }
+
+    /// The program's current directory, for opening a new pane in the same place. Read from the
+    /// kernel for the process we started; `None` once it has exited.
+    pub fn working_directory(&self) -> Option<PathBuf> {
+        let pid = self.imp().session.borrow().as_ref()?.pty.process_id()?;
+        std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+    }
+
+    /// Stop the program. Its exit is then reported through [`connect_exited`](Self::connect_exited).
+    pub fn kill(&self) {
+        if let Some(session) = self.imp().session.borrow_mut().as_mut() {
+            // Fails only if the program has already gone.
+            session.pty.kill().ok();
+        }
     }
 
     /// Run `f` on the emulator, if a program is attached.
@@ -511,6 +546,9 @@ impl TerminalView {
         imp.blink_visible.set(true);
         if focused {
             imp.im.focus_in();
+            if let Some(f) = imp.on_focus.borrow().as_ref() {
+                f();
+            }
         } else {
             imp.im.focus_out();
         }

@@ -12,6 +12,7 @@ name = "smarterterm"
 path = "src/main.rs"
 
 [dependencies]
+adw.workspace = true
 gtk.workspace = true
 st-gtk = { path = "../st-gtk" }
 st-pty = { path = "../st-pty" }
