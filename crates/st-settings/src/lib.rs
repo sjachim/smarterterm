@@ -1,0 +1,686 @@
+//! Settings for smarterterm.
+//!
+//! The file format is Windows Terminal's `settings.json` (JSON with comments), so its
+//! documentation, colour schemes and habits carry over. Only the keys smarterterm acts on are
+//! read; everything else in the file is ignored, not rejected.
+//!
+//! Nothing here touches GTK or the terminal engine: the app turns a [`Profile`] and a
+//! [`ColorScheme`] into what those need.
+
+mod jsonc;
+
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+/// The scheme used when a profile names none, as in Windows Terminal.
+pub const DEFAULT_SCHEME: &str = "Campbell";
+const DEFAULT_FONT_FACE: &str = "Monospace";
+const DEFAULT_FONT_SIZE: f64 = 11.0;
+const DEFAULT_HISTORY: usize = 9001;
+
+/// An sRGB colour from a `#RRGGBB` (or `#RGB`) string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Color(pub u8, pub u8, pub u8);
+
+impl Color {
+    /// Parse `#RRGGBB`, `#RGB` or `#RRGGBBAA` (the alpha is ignored).
+    pub fn parse(text: &str) -> Option<Self> {
+        let hex = text.strip_prefix('#')?;
+        if !hex.is_ascii() {
+            return None;
+        }
+        let byte = |s: &str| u8::from_str_radix(s, 16).ok();
+        match hex.len() {
+            3 => {
+                let digit = |i: usize| byte(&hex[i..=i]).map(|v| v * 17);
+                Some(Color(digit(0)?, digit(1)?, digit(2)?))
+            }
+            6 | 8 => Some(Color(byte(&hex[0..2])?, byte(&hex[2..4])?, byte(&hex[4..6])?)),
+            _ => None,
+        }
+    }
+}
+
+/// A named set of terminal colours.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColorScheme {
+    pub name: String,
+    pub foreground: Color,
+    pub background: Color,
+    pub cursor: Color,
+    pub selection_background: Color,
+    /// The 16 ANSI colours: black, red, green, yellow, blue, purple, cyan, white, then the
+    /// bright variants in the same order.
+    pub ansi: [Color; 16],
+}
+
+/// How the cursor looks until a program asks for something else. Names are Windows Terminal's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CursorShape {
+    Bar,
+    Vintage,
+    Underscore,
+    DoubleUnderscore,
+    FilledBox,
+    EmptyBox,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Font {
+    pub face: String,
+    /// Size in points.
+    pub size: f64,
+}
+
+/// One entry of the new-tab menu: what to run and how it looks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Profile {
+    pub name: String,
+    pub guid: Option<String>,
+    /// The command line to run; `None` means the user's login shell.
+    pub commandline: Option<String>,
+    pub starting_directory: Option<PathBuf>,
+    pub color_scheme: String,
+    pub font: Font,
+    pub cursor_shape: CursorShape,
+    /// Rows of scrollback to keep.
+    pub history_size: usize,
+    /// Where a generated profile came from (for example `smarterterm.shells`); `None` for
+    /// profiles written by the user.
+    pub source: Option<String>,
+}
+
+impl Profile {
+    /// The program and its arguments, split as a shell would split the command line.
+    /// `None` if there is no command line or it cannot be split (unbalanced quotes).
+    pub fn command(&self) -> Option<(String, Vec<String>)> {
+        let mut words = shell_words::split(self.commandline.as_deref()?).ok()?.into_iter();
+        let program = words.next()?;
+        Some((program, words.collect()))
+    }
+}
+
+/// What smarterterm needs to know about the machine to offer profiles without being told.
+#[derive(Debug, Clone, Default)]
+pub struct Machine {
+    /// Contents of `/etc/shells`.
+    pub etc_shells: String,
+    /// `$SHELL`.
+    pub login_shell: Option<String>,
+    /// `$HOME`.
+    pub home: Option<PathBuf>,
+    /// Directories of `$PATH`, searched for programs that are not login shells.
+    pub path: Vec<PathBuf>,
+}
+
+impl Machine {
+    /// Read the real machine.
+    pub fn detect() -> Self {
+        Self {
+            etc_shells: std::fs::read_to_string("/etc/shells").unwrap_or_default(),
+            login_shell: std::env::var("SHELL").ok(),
+            home: std::env::var_os("HOME").map(PathBuf::from),
+            path: std::env::var_os("PATH")
+                .map(|p| std::env::split_paths(&p).collect())
+                .unwrap_or_default(),
+        }
+    }
+
+    fn find(&self, program: &str) -> Option<PathBuf> {
+        self.path.iter().map(|dir| dir.join(program)).find(|p| p.is_file())
+    }
+}
+
+/// Shells offered as profiles when present, with the name shown for each.
+const KNOWN_SHELLS: [(&str, &str); 8] = [
+    ("bash", "Bash"),
+    ("zsh", "Zsh"),
+    ("fish", "fish"),
+    ("nu", "Nushell"),
+    ("pwsh", "PowerShell"),
+    ("xonsh", "Xonsh"),
+    ("elvish", "Elvish"),
+    ("ksh", "Ksh"),
+];
+
+/// Interpreters offered as profiles when found on `$PATH`.
+const KNOWN_INTERPRETERS: [(&str, &str); 2] = [("python3", "Python"), ("ipython3", "IPython")];
+
+/// Everything read from the settings file, merged with what was found on the machine.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    /// Profiles for the new-tab menu, in order. Never empty.
+    pub profiles: Vec<Profile>,
+    /// Index into `profiles` of the one new tabs use.
+    pub default_profile: usize,
+    pub schemes: Vec<ColorScheme>,
+    /// Problems found while loading, in plain words, for the user to see.
+    pub warnings: Vec<String>,
+    /// The file the settings were read from, if there was one.
+    pub file: Option<PathBuf>,
+}
+
+// ---- the file as written ----
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawSettings {
+    default_profile: Option<String>,
+    profiles: Option<RawProfiles>,
+    #[serde(default)]
+    schemes: Vec<serde_json::Value>,
+}
+
+/// `profiles` is an object with `defaults` and `list`; very old files have just the list.
+#[derive(Debug)]
+enum RawProfiles {
+    Split(Box<RawProfileGroups>),
+    List(Vec<RawProfile>),
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawProfileGroups {
+    #[serde(default)]
+    defaults: RawProfile,
+    #[serde(default)]
+    list: Vec<RawProfile>,
+}
+
+// Written by hand instead of `#[serde(untagged)]`, which would try each form on a buffered copy
+// and lose the line number of a mistake inside a profile.
+impl<'de> Deserialize<'de> for RawProfiles {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
+
+        struct Either;
+        impl<'de> serde::de::Visitor<'de> for Either {
+            type Value = RawProfiles;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an object with \"defaults\" and \"list\", or a list of profiles")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<RawProfiles, A::Error> {
+                RawProfileGroups::deserialize(MapAccessDeserializer::new(map)).map(|g| RawProfiles::Split(Box::new(g)))
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<RawProfiles, A::Error> {
+                Vec::deserialize(SeqAccessDeserializer::new(seq)).map(RawProfiles::List)
+            }
+        }
+        deserializer.deserialize_any(Either)
+    }
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawProfile {
+    name: Option<String>,
+    guid: Option<String>,
+    commandline: Option<String>,
+    starting_directory: Option<String>,
+    color_scheme: Option<RawSchemeRef>,
+    font: Option<RawFont>,
+    /// Older spelling of `font.face` and `font.size`.
+    font_face: Option<String>,
+    font_size: Option<f64>,
+    cursor_shape: Option<CursorShape>,
+    history_size: Option<usize>,
+    hidden: Option<bool>,
+    source: Option<String>,
+}
+
+/// A scheme name, or one name each for dark and light themes (smarterterm is dark for now).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum RawSchemeRef {
+    Name(String),
+    Pair { dark: String },
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+struct RawFont {
+    face: Option<String>,
+    size: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawScheme {
+    name: String,
+    foreground: String,
+    background: String,
+    cursor_color: Option<String>,
+    selection_background: Option<String>,
+    black: String,
+    red: String,
+    green: String,
+    yellow: String,
+    blue: String,
+    purple: String,
+    cyan: String,
+    white: String,
+    bright_black: String,
+    bright_red: String,
+    bright_green: String,
+    bright_yellow: String,
+    bright_blue: String,
+    bright_purple: String,
+    bright_cyan: String,
+    bright_white: String,
+}
+
+impl RawScheme {
+    fn resolve(self) -> Result<ColorScheme, String> {
+        let color = |text: &str| Color::parse(text).ok_or_else(|| format!("\"{text}\" is not a colour like #RRGGBB"));
+        let foreground = color(&self.foreground)?;
+        let background = color(&self.background)?;
+        let ansi = [
+            &self.black,
+            &self.red,
+            &self.green,
+            &self.yellow,
+            &self.blue,
+            &self.purple,
+            &self.cyan,
+            &self.white,
+            &self.bright_black,
+            &self.bright_red,
+            &self.bright_green,
+            &self.bright_yellow,
+            &self.bright_blue,
+            &self.bright_purple,
+            &self.bright_cyan,
+            &self.bright_white,
+        ];
+        let mut resolved = [Color(0, 0, 0); 16];
+        for (slot, text) in resolved.iter_mut().zip(ansi) {
+            *slot = color(text)?;
+        }
+        Ok(ColorScheme {
+            cursor: self.cursor_color.as_deref().map(color).transpose()?.unwrap_or(foreground),
+            selection_background: self
+                .selection_background
+                .as_deref()
+                .map(color)
+                .transpose()?
+                .unwrap_or(foreground),
+            name: self.name,
+            foreground,
+            background,
+            ansi: resolved,
+        })
+    }
+}
+
+impl RawProfile {
+    /// Fill what this profile leaves unset from `base`.
+    fn over(self, base: &RawProfile) -> RawProfile {
+        RawProfile {
+            name: self.name.or_else(|| base.name.clone()),
+            guid: self.guid.or_else(|| base.guid.clone()),
+            commandline: self.commandline.or_else(|| base.commandline.clone()),
+            starting_directory: self.starting_directory.or_else(|| base.starting_directory.clone()),
+            color_scheme: self.color_scheme.or_else(|| base.color_scheme.clone()),
+            font: match (self.font, &base.font) {
+                (Some(font), Some(base)) => Some(RawFont {
+                    face: font.face.or_else(|| base.face.clone()),
+                    size: font.size.or(base.size),
+                }),
+                (font, base) => font.or_else(|| base.clone()),
+            },
+            font_face: self.font_face.or_else(|| base.font_face.clone()),
+            font_size: self.font_size.or(base.font_size),
+            cursor_shape: self.cursor_shape.or(base.cursor_shape),
+            history_size: self.history_size.or(base.history_size),
+            hidden: self.hidden.or(base.hidden),
+            source: self.source.or_else(|| base.source.clone()),
+        }
+    }
+
+    fn resolve(self, machine: &Machine) -> Profile {
+        let font = self.font.unwrap_or_default();
+        Profile {
+            name: self.name.unwrap_or_else(|| "Profile".into()),
+            guid: self.guid,
+            commandline: self.commandline,
+            starting_directory: self
+                .starting_directory
+                .as_deref()
+                .map(|dir| expand_home(dir, machine.home.as_deref())),
+            color_scheme: match self.color_scheme {
+                Some(RawSchemeRef::Name(name)) | Some(RawSchemeRef::Pair { dark: name }) => name,
+                None => DEFAULT_SCHEME.into(),
+            },
+            font: Font {
+                face: font.face.or(self.font_face).unwrap_or_else(|| DEFAULT_FONT_FACE.into()),
+                size: font.size.or(self.font_size).unwrap_or(DEFAULT_FONT_SIZE),
+            },
+            cursor_shape: self.cursor_shape.unwrap_or(CursorShape::Bar),
+            history_size: self.history_size.unwrap_or(DEFAULT_HISTORY),
+            source: self.source,
+        }
+    }
+}
+
+/// `~` and `~/x` mean the home directory, as in a shell.
+fn expand_home(dir: &str, home: Option<&Path>) -> PathBuf {
+    match (dir.strip_prefix('~'), home) {
+        (Some(""), Some(home)) => home.to_path_buf(),
+        (Some(rest), Some(home)) if rest.starts_with('/') => home.join(&rest[1..]),
+        _ => PathBuf::from(dir),
+    }
+}
+
+/// The colour schemes that ship with smarterterm (Windows Terminal's set).
+pub fn built_in_schemes() -> Vec<ColorScheme> {
+    let raw: Vec<RawScheme> = serde_json::from_str(include_str!("default-schemes.json"))
+        .expect("the bundled colour schemes are valid");
+    raw.into_iter()
+        .map(|scheme| scheme.resolve().expect("the bundled colour schemes use valid colours"))
+        .collect()
+}
+
+/// Profiles for the shells and interpreters found on the machine.
+fn generated_profiles(machine: &Machine) -> Vec<RawProfile> {
+    let listed: Vec<&Path> = machine
+        .etc_shells
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(Path::new)
+        .collect();
+    let mut profiles = Vec::new();
+
+    for (program, name) in KNOWN_SHELLS {
+        // `/etc/shells` lists /bin/bash and /usr/bin/bash; one profile per shell is enough.
+        let path = listed
+            .iter()
+            .rev()
+            .find(|path| path.file_name().is_some_and(|f| f == program))
+            .map(|path| path.to_path_buf())
+            .or_else(|| machine.find(program));
+        if let Some(path) = path {
+            profiles.push(RawProfile {
+                name: Some(name.into()),
+                commandline: Some(path.to_string_lossy().into_owned()),
+                source: Some("smarterterm.shells".into()),
+                ..Default::default()
+            });
+        }
+    }
+    for (program, name) in KNOWN_INTERPRETERS {
+        if let Some(path) = machine.find(program) {
+            profiles.push(RawProfile {
+                name: Some(name.into()),
+                commandline: Some(path.to_string_lossy().into_owned()),
+                source: Some("smarterterm.interpreters".into()),
+                ..Default::default()
+            });
+        }
+    }
+    profiles
+}
+
+impl Settings {
+    /// Where the settings file lives: `$XDG_CONFIG_HOME/smarterterm/settings.json`, or under
+    /// `~/.config`.
+    pub fn path() -> Option<PathBuf> {
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+        Some(config.join("smarterterm").join("settings.json"))
+    }
+
+    /// Load the user's settings for this machine. A missing file is not an error: the result is
+    /// then the generated profiles and the built-in schemes. A file that cannot be read or
+    /// parsed gives the same, plus a warning saying what is wrong.
+    pub fn load() -> Self {
+        let machine = Machine::detect();
+        let Some(path) = Self::path() else { return Self::parse("", &machine) };
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Settings { file: Some(path), ..Self::parse(&text, &machine) },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Self::parse("", &machine),
+            Err(err) => {
+                let mut settings = Self::parse("", &machine);
+                settings.warnings.push(format!("the settings file could not be read: {err}"));
+                settings.file = Some(path);
+                settings
+            }
+        }
+    }
+
+    /// Build settings from the text of a settings file (empty text means "no file").
+    pub fn parse(text: &str, machine: &Machine) -> Self {
+        let mut warnings = Vec::new();
+        let raw: RawSettings = if text.trim().is_empty() {
+            RawSettings::default()
+        } else {
+            serde_json::from_str(&jsonc::to_json(text)).unwrap_or_else(|err| {
+                warnings.push(format!("the settings file is not used: error at line {}: {err}", err.line()));
+                RawSettings::default()
+            })
+        };
+
+        // Schemes: the user's replace built-in ones of the same name.
+        let mut schemes = built_in_schemes();
+        for value in raw.schemes {
+            let name = value.get("name").and_then(|n| n.as_str()).unwrap_or("?").to_string();
+            let scheme = serde_json::from_value::<RawScheme>(value)
+                .map_err(|err| err.to_string())
+                .and_then(RawScheme::resolve);
+            match scheme {
+                Ok(scheme) => {
+                    schemes.retain(|s| s.name != scheme.name);
+                    schemes.push(scheme);
+                }
+                Err(err) => warnings.push(format!("colour scheme \"{name}\" is not used: {err}")),
+            }
+        }
+
+        // Profiles: the generated ones, each overridden by a user entry of the same name, then
+        // the user's own. `profiles.defaults` applies to all of them.
+        let (defaults, mut listed) = match raw.profiles {
+            Some(RawProfiles::Split(groups)) => (groups.defaults, groups.list),
+            Some(RawProfiles::List(list)) => (RawProfile::default(), list),
+            None => (RawProfile::default(), Vec::new()),
+        };
+        let mut merged: Vec<RawProfile> = Vec::new();
+        for generated in generated_profiles(machine) {
+            let same_name = listed.iter().position(|p| p.name == generated.name);
+            merged.push(match same_name {
+                Some(i) => listed.remove(i).over(&generated),
+                None => generated,
+            });
+        }
+        merged.extend(listed);
+
+        let mut profiles: Vec<Profile> = merged
+            .into_iter()
+            .map(|profile| profile.over(&defaults))
+            .filter(|profile| profile.hidden != Some(true))
+            .map(|profile| profile.resolve(machine))
+            .collect();
+        if profiles.is_empty() {
+            // No known shell on the machine and nothing configured: fall back to the login shell.
+            profiles.push(RawProfile { name: Some("Shell".into()), ..Default::default() }.over(&defaults).resolve(machine));
+        }
+        for profile in &mut profiles {
+            if !schemes.iter().any(|s| s.name == profile.color_scheme) {
+                warnings.push(format!(
+                    "profile \"{}\" names the colour scheme \"{}\", which does not exist; using {DEFAULT_SCHEME}",
+                    profile.name, profile.color_scheme
+                ));
+                profile.color_scheme = DEFAULT_SCHEME.into();
+            }
+        }
+
+        // The default: what the file says (by guid or name), else the login shell, else the first.
+        let by_setting = raw.default_profile.as_deref().and_then(|wanted| {
+            let found = profiles
+                .iter()
+                .position(|p| p.guid.as_deref() == Some(wanted) || p.name == wanted);
+            if found.is_none() {
+                warnings.push(format!("defaultProfile \"{wanted}\" matches no profile"));
+            }
+            found
+        });
+        let by_login_shell = || {
+            let login = machine.login_shell.as_deref()?;
+            let login_name = Path::new(login).file_name()?;
+            profiles.iter().position(|p| {
+                p.command().is_some_and(|(program, _)| Path::new(&program).file_name() == Some(login_name))
+            })
+        };
+        let default_profile = by_setting.or_else(by_login_shell).unwrap_or(0);
+
+        Settings { profiles, default_profile, schemes, warnings, file: None }
+    }
+
+    pub fn default_profile(&self) -> &Profile {
+        &self.profiles[self.default_profile]
+    }
+
+    /// The scheme a profile uses. Profile scheme names are checked while loading, so this only
+    /// falls back to the default scheme for a name that came from elsewhere.
+    pub fn scheme(&self, name: &str) -> &ColorScheme {
+        self.schemes
+            .iter()
+            .find(|s| s.name == name)
+            .or_else(|| self.schemes.iter().find(|s| s.name == DEFAULT_SCHEME))
+            .expect("the built-in schemes include the default one")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn machine() -> Machine {
+        Machine {
+            etc_shells: "# /etc/shells: valid login shells\n/bin/sh\n/bin/bash\n/usr/bin/bash\n/usr/bin/screen\n/bin/zsh\n/usr/bin/zsh\n".into(),
+            login_shell: Some("/usr/bin/zsh".into()),
+            home: Some("/home/user".into()),
+            path: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn colours_parse() {
+        assert_eq!(Color::parse("#0C0C0C"), Some(Color(12, 12, 12)));
+        assert_eq!(Color::parse("#fa0"), Some(Color(255, 170, 0)));
+        assert_eq!(Color::parse("#11223380"), Some(Color(0x11, 0x22, 0x33)));
+        for bad in ["0C0C0C", "#12", "#GGGGGG", "#ąąą", ""] {
+            assert_eq!(Color::parse(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn ships_windows_terminals_schemes() {
+        let schemes = built_in_schemes();
+        assert_eq!(schemes.len(), 16);
+        let campbell = schemes.iter().find(|s| s.name == "Campbell").unwrap();
+        assert_eq!(campbell.background, Color(0x0C, 0x0C, 0x0C));
+        assert_eq!(campbell.foreground, Color(0xCC, 0xCC, 0xCC));
+        assert_eq!(campbell.ansi[1], Color(0xC5, 0x0F, 0x1F), "red");
+        assert_eq!(campbell.ansi[15], Color(0xF2, 0xF2, 0xF2), "bright white");
+    }
+
+    #[test]
+    fn without_a_file_profiles_come_from_the_machine() {
+        let settings = Settings::parse("", &machine());
+        let names: Vec<_> = settings.profiles.iter().map(|p| p.name.as_str()).collect();
+        // sh and screen are in /etc/shells but are not offered; each shell appears once.
+        assert_eq!(names, ["Bash", "Zsh"]);
+        assert_eq!(settings.profiles[0].commandline.as_deref(), Some("/usr/bin/bash"));
+        assert_eq!(settings.default_profile().name, "Zsh", "the login shell is the default");
+        assert_eq!(settings.default_profile().color_scheme, "Campbell");
+        assert_eq!(settings.default_profile().cursor_shape, CursorShape::Bar);
+        assert!(settings.warnings.is_empty());
+    }
+
+    #[test]
+    fn reads_a_windows_terminal_style_file() {
+        let text = r##"
+        // my settings
+        {
+            "defaultProfile": "{2c4de342-38b7-51cf-b940-2309a097f518}",
+            "copyOnSelect": true, // a key smarterterm does not know is ignored
+            "profiles": {
+                "defaults": { "font": { "face": "JetBrains Mono", "size": 12 }, "colorScheme": "One Half Dark" },
+                "list": [
+                    { "name": "Zsh", "cursorShape": "filledBox", "font": { "size": 14 } },
+                    { "name": "Bash", "hidden": true },
+                    {
+                        "guid": "{2c4de342-38b7-51cf-b940-2309a097f518}",
+                        "name": "Build box",
+                        "commandline": "ssh -t build 'tmux new -A -s main'",
+                        "startingDirectory": "~/src",
+                        "colorScheme": { "dark": "Mine", "light": "One Half Light" },
+                        "historySize": 20000,
+                    },
+                ]
+            },
+            "schemes": [
+                { "name": "Mine", "foreground": "#FFFFFF", "background": "#101010",
+                  "black": "#000000", "red": "#FF0000", "green": "#00FF00", "yellow": "#FFFF00",
+                  "blue": "#0000FF", "purple": "#FF00FF", "cyan": "#00FFFF", "white": "#C0C0C0",
+                  "brightBlack": "#808080", "brightRed": "#FF8080", "brightGreen": "#80FF80",
+                  "brightYellow": "#FFFF80", "brightBlue": "#8080FF", "brightPurple": "#FF80FF",
+                  "brightCyan": "#80FFFF", "brightWhite": "#FFFFFF" },
+            ],
+        }"##;
+        let settings = Settings::parse(text, &machine());
+        assert_eq!(settings.warnings, Vec::<String>::new());
+
+        let names: Vec<_> = settings.profiles.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Zsh", "Build box"], "Bash is hidden; generated profiles come first");
+
+        // The user's "Zsh" entry adjusts the generated profile instead of replacing it.
+        let zsh = &settings.profiles[0];
+        assert_eq!(zsh.commandline.as_deref(), Some("/usr/bin/zsh"));
+        assert_eq!(zsh.cursor_shape, CursorShape::FilledBox);
+        assert_eq!(zsh.font, Font { face: "JetBrains Mono".into(), size: 14.0 });
+        assert_eq!(zsh.color_scheme, "One Half Dark");
+
+        let build = settings.default_profile();
+        assert_eq!(build.name, "Build box");
+        assert_eq!(
+            build.command(),
+            Some(("ssh".into(), vec!["-t".into(), "build".into(), "tmux new -A -s main".into()]))
+        );
+        assert_eq!(build.starting_directory.as_deref(), Some(Path::new("/home/user/src")));
+        assert_eq!(build.history_size, 20000);
+        assert_eq!(build.font.size, 12.0);
+        assert_eq!(settings.scheme(&build.color_scheme).background, Color(0x10, 0x10, 0x10));
+        assert_eq!(settings.schemes.len(), 17);
+    }
+
+    #[test]
+    fn a_broken_file_falls_back_and_says_why() {
+        let settings = Settings::parse("{\n  \"profiles\": {\n    \"list\": [ { \"name\": 3 } ]\n  }\n}", &machine());
+        assert_eq!(settings.profiles.len(), 2, "the generated profiles still work");
+        let [warning] = settings.warnings.as_slice() else { panic!("{:?}", settings.warnings) };
+        assert!(warning.contains("line 3"), "{warning}");
+    }
+
+    #[test]
+    fn unknown_names_are_reported_not_fatal() {
+        let text = r#"{ "defaultProfile": "Nope", "profiles": { "list": [ { "name": "Bash", "colorScheme": "Missing" } ] } }"#;
+        let settings = Settings::parse(text, &machine());
+        assert_eq!(settings.profiles[0].color_scheme, "Campbell");
+        assert_eq!(settings.warnings.len(), 2);
+        assert!(settings.warnings.iter().any(|w| w.contains("\"Missing\"")));
+        assert!(settings.warnings.iter().any(|w| w.contains("\"Nope\"")));
+    }
+
+    #[test]
+    fn a_machine_with_no_known_shell_still_gets_a_profile() {
+        let settings = Settings::parse("", &Machine::default());
+        assert_eq!(settings.profiles.len(), 1);
+        assert_eq!(settings.default_profile().commandline, None, "meaning: run the login shell");
+    }
+}

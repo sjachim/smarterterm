@@ -9,7 +9,7 @@ Add an entry in the same commit that brings the material in.
 
 | Material | Source | Licence | Copyright | Where it is used here |
 |---|---|---|---|---|
-| (none yet) | | | | |
+| The 16 built-in colour schemes (names and colour values) | `src/cascadia/TerminalSettingsModel/defaults.json` in [microsoft/terminal](https://github.com/microsoft/terminal), commit `6112babeee12` | MIT | Copyright (c) Microsoft Corporation. All rights reserved. | `crates/st-settings/src/default-schemes.json` |
 
 ## Design references (no code copied)
 

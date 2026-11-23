@@ -16,3 +16,4 @@ adw.workspace = true
 gtk.workspace = true
 st-gtk = { path = "../st-gtk" }
 st-pty = { path = "../st-pty" }
+st-settings = { path = "../st-settings" }

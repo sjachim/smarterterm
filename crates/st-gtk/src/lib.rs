@@ -16,6 +16,7 @@ use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, gsk, pango};
 
 use st_core::{Emulator, GridSize, Key, Modifiers, MouseAction, MouseButton, Point};
+pub use st_core::{CursorShape, Options as EmulatorOptions, Palette, Rgb};
 use st_pty::{Command, Pty, PtyGeometry, Spawned};
 
 const DEFAULT_FONT: &str = "Monospace 11";
@@ -49,6 +50,21 @@ struct Session {
     pty: Pty,
 }
 
+/// How a terminal looks and behaves: what a profile decides.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TerminalOptions {
+    /// A Pango font description, such as `"JetBrains Mono 12"`.
+    pub font: String,
+    /// Colours, history size and default cursor.
+    pub emulator: EmulatorOptions,
+}
+
+impl Default for TerminalOptions {
+    fn default() -> Self {
+        Self { font: DEFAULT_FONT.into(), emulator: EmulatorOptions::default() }
+    }
+}
+
 /// A mouse button held down inside the widget.
 #[derive(Debug, Clone, Copy)]
 struct Press {
@@ -74,6 +90,8 @@ mod imp {
     pub struct TerminalView {
         pub(super) session: RefCell<Option<Session>>,
         pub(super) font: RefCell<pango::FontDescription>,
+        /// The profile's font size in Pango units, which Ctrl+0 returns to.
+        pub(super) base_font_size: Cell<i32>,
         pub(super) metrics: Cell<Option<CellMetrics>>,
         pub(super) grid: Cell<(usize, usize)>,
         pub(super) scrolled_back: Cell<usize>,
@@ -108,6 +126,7 @@ mod imp {
             Self {
                 session: RefCell::new(None),
                 font: RefCell::new(pango::FontDescription::from_string(DEFAULT_FONT)),
+                base_font_size: Cell::new(0),
                 metrics: Cell::new(None),
                 grid: Cell::new((INITIAL_ROWS, INITIAL_COLS)),
                 scrolled_back: Cell::new(0),
@@ -216,14 +235,22 @@ fn modifiers(state: gdk::ModifierType) -> Modifiers {
 
 impl TerminalView {
     /// Start `command` on a new PTY and show it.
-    pub fn spawn(command: &Command) -> anyhow::Result<Self> {
+    pub fn spawn(command: &Command, options: &TerminalOptions) -> anyhow::Result<Self> {
         let view: Self = glib::Object::new();
         let imp = view.imp();
+        let mut font = pango::FontDescription::from_string(&options.font);
+        if font.size() == 0 {
+            // A description without a size, such as just a family name.
+            font.set_size(pango::FontDescription::from_string(DEFAULT_FONT).size());
+        }
+        imp.base_font_size.set(font.size());
+        imp.font.replace(font);
         let m = view.cell_metrics();
         let (rows, cols) = imp.grid.get();
 
         let Spawned { pty, output, input } = st_pty::spawn(command, pty_geometry(rows, cols, m))?;
-        let emulator = Emulator::new(grid_size(rows, cols, m), input);
+        let emulator =
+            Emulator::with_options(grid_size(rows, cols, m), input, options.emulator.clone());
         imp.session.replace(Some(Session { emulator, pty }));
         view.start_reading(output);
         Ok(view)
@@ -322,9 +349,8 @@ impl TerminalView {
         let imp = self.imp();
         {
             let mut font = imp.font.borrow_mut();
-            let default_size = pango::FontDescription::from_string(DEFAULT_FONT).size();
             let size = match points {
-                0 => default_size,
+                0 => imp.base_font_size.get(),
                 _ => (font.size() + points * pango::SCALE)
                     .clamp(MIN_FONT_PT * pango::SCALE, MAX_FONT_PT * pango::SCALE),
             };

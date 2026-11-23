@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/st-core", "crates/st-pty", "crates/st-gtk", "crates/st-app"]
+members = ["crates/st-core", "crates/st-pty", "crates/st-settings", "crates/st-gtk", "crates/st-app"]
 
 [workspace.package]
 version = "0.0.1"
@@ -16,6 +16,9 @@ async-channel = "2"
 adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 portable-pty = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+shell-words = "1"
 # wezterm-term is not published on crates.io; pinned to a WezTerm commit (MIT).
 wezterm-term = { version = "0.1.0", git = "https://github.com/wezterm/wezterm", rev = "89e01990a5ad0b30e67d84d68b2fc4ad4eb71276" }
 # Same repository and commit; wezterm-term does not re-export the cursor types it returns.

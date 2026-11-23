@@ -710,6 +710,29 @@ sequences were tried), touchpad scrolling, and all of this round on a real deskt
   directory, read from `/proc/<pid>/cwd`. Without a title-setting prompt it is refreshed on focus
   only, so it can lag behind a `cd`.
 
+### 19.1 Settings, profiles and colour schemes
+
+`st-settings` (headless, 9 tests) reads `~/.config/smarterterm/settings.json` in Windows Terminal's
+format: JSON with comments and trailing commas, unknown keys ignored. It is turned into plain JSON
+by blanking comments in place, so the JSON parser's line numbers still match the user's file.
+
+- **Profiles**: generated ones for the shells in `/etc/shells` and on `$PATH` (bash, zsh, fish,
+  nushell, PowerShell, xonsh, elvish, ksh) and for Python/IPython; a user entry with the same name
+  adjusts or hides a generated profile; `profiles.defaults` applies to all. The default is
+  `defaultProfile` (by guid or name), else the login shell.
+- **Colour schemes**: Windows Terminal's 16 are bundled (taken from its `defaults.json`, MIT, noted in
+  `NOTICE.md`); the user's `schemes` add to or replace them. A profile's scheme sets the 16 ANSI
+  colours, foreground, background and cursor colour of its terminals.
+- **Per profile**: command line (split like a shell would), starting directory (`~` expanded), font,
+  cursor shape (Windows Terminal's six names mapped to bar, underline and block), history size.
+- **Errors** never stop the app: the built-in defaults are used and each problem is shown as a toast
+  in the window and printed to stderr.
+- **In the window**: a menu next to "+" lists the profiles; Ctrl+Shift+1…9 opens one. The number keys
+  are matched through their US-layout symbols, so other layouts may need the menu for now.
+
+Not done yet: reloading the file while running, key bindings and actions from the file, themes,
+per-profile padding, opacity and background images, a settings UI.
+
 ## 20. Sources
 
 Read directly on 2026-11-23:

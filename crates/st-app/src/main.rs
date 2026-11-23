@@ -29,7 +29,9 @@ fn main() -> glib::ExitCode {
         // Every launch is its own process for now; one shared process comes with the daemon.
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    app.connect_activate(|app| window::open(app, command_from_args()));
+    // Read once at start; changes to the file apply to the next launch for now.
+    let settings = std::rc::Rc::new(st_settings::Settings::load());
+    app.connect_activate(move |app| window::open(app, &settings, command_from_args()));
     // We parse our own arguments; GTK gets none.
     app.run_with_args::<&str>(&[])
 }

@@ -7,7 +7,8 @@ which is a Windows-only fork of Windows Terminal.
 **Status: early.** A terminal with tabs and split panes: colours, Unicode, inline images (iTerm2,
 kitty and sixel protocols), keyboard input with input methods and compose sequences, mouse
 selection, copy and paste, mouse support for programs such as vim, scrollback, zoom and resize work.
-Settings, profiles, the command palette and all agent features are still to come. Background and plan:
+Profiles and colour schemes come from a Windows-Terminal-style `settings.json`. The command palette,
+a settings UI and all agent features are still to come. Background and plan:
 [docs/research/initial-research.md](docs/research/initial-research.md).
 
 ![Test pattern rendered by smarterterm](docs/screenshots/m1-test-pattern.png)
@@ -26,6 +27,7 @@ Tabs and panes use Windows Terminal's default keys:
 | Keys | Action |
 |---|---|
 | Ctrl+Shift+T / Ctrl+Shift+N | New tab / new window |
+| Ctrl+Shift+1 … 9 | New tab with that profile (also the menu next to "+") |
 | Ctrl+Shift+W | Close the pane; the last pane closes its tab |
 | Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageDown/PageUp | Next / previous tab |
 | Ctrl+Alt+1 … 9 | Go to tab by number |
@@ -35,6 +37,32 @@ Tabs and panes use Windows Terminal's default keys:
 | F11 | Full screen |
 
 New tabs and panes start in the directory of the pane you were in. A pane closes when its program exits.
+
+## Settings
+
+`~/.config/smarterterm/settings.json` uses Windows Terminal's format (JSON with comments). Without
+the file, smarterterm offers a profile for each shell it finds (bash, zsh, fish, nushell, …) and
+for Python, with your login shell as the default. A minimal file:
+
+```jsonc
+{
+    "defaultProfile": "Zsh",
+    "profiles": {
+        "defaults": { "font": { "face": "JetBrains Mono", "size": 12 }, "colorScheme": "One Half Dark" },
+        "list": [
+            { "name": "Bash", "hidden": true },          // adjusts or hides a detected profile
+            { "name": "Build box", "commandline": "ssh -t build 'tmux new -A -s main'",
+              "startingDirectory": "~/src", "cursorShape": "filledBox", "historySize": 20000 }
+        ]
+    },
+    "schemes": [ /* your own colour schemes, in Windows Terminal's format */ ]
+}
+```
+
+Keys read so far: `defaultProfile`; per profile `name`, `guid`, `commandline`, `startingDirectory`,
+`colorScheme`, `font.face`, `font.size`, `cursorShape`, `historySize`, `hidden`; and `schemes`.
+Windows Terminal's 16 colour schemes are built in (Campbell is the default). The file is read at
+start; a mistake in it is reported in the window and the built-in defaults are used.
 
 Keys and mouse each terminal keeps for itself:
 

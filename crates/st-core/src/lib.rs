@@ -286,9 +286,38 @@ pub enum MouseAction {
     Move,
 }
 
+/// The colours of a terminal: what a colour scheme sets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Palette {
+    pub foreground: Rgb,
+    pub background: Rgb,
+    pub cursor: Rgb,
+    /// The 16 ANSI colours: black, red, green, yellow, blue, magenta, cyan, white, then the
+    /// bright variants in the same order.
+    pub ansi: [Rgb; 16],
+}
+
+/// How a terminal is set up; the defaults suit tests and a terminal with no profile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Options {
+    /// `None` keeps the engine's built-in colours.
+    pub palette: Option<Palette>,
+    /// Rows of history kept above the screen.
+    pub scrollback: usize,
+    /// Cursor shape, and whether it blinks, until a program asks for something else.
+    pub cursor: (CursorShape, bool),
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self { palette: None, scrollback: 10_000, cursor: (CursorShape::Block, false) }
+    }
+}
+
 #[derive(Debug)]
 struct Config {
     scrollback: usize,
+    palette: Option<Palette>,
 }
 
 impl TerminalConfiguration for Config {
@@ -297,7 +326,19 @@ impl TerminalConfiguration for Config {
     }
 
     fn color_palette(&self) -> ColorPalette {
-        ColorPalette::default()
+        let mut colors = ColorPalette::default();
+        if let Some(palette) = &self.palette {
+            let srgb = |c: Rgb| SrgbaTuple(c.0 as f32 / 255.0, c.1 as f32 / 255.0, c.2 as f32 / 255.0, 1.0);
+            colors.foreground = srgb(palette.foreground);
+            colors.background = srgb(palette.background);
+            colors.cursor_bg = srgb(palette.cursor);
+            colors.cursor_border = srgb(palette.cursor);
+            colors.cursor_fg = srgb(palette.background);
+            for (slot, color) in colors.colors.0.iter_mut().zip(palette.ansi) {
+                *slot = srgb(color);
+            }
+        }
+        colors
     }
 
     fn enable_kitty_graphics(&self) -> bool {
@@ -339,6 +380,7 @@ pub struct Emulator {
     term: Terminal,
     /// The title the engine starts with, before any program has set one.
     initial_title: String,
+    default_cursor: (CursorShape, bool),
 }
 
 impl Emulator {
@@ -350,15 +392,20 @@ impl Emulator {
     ///
     /// [`feed`]: Emulator::feed
     pub fn new(size: GridSize, to_program: Box<dyn Write + Send>) -> Self {
+        Self::with_options(size, to_program, Options::default())
+    }
+
+    /// Like [`new`](Emulator::new), with a colour scheme, history size and default cursor.
+    pub fn with_options(size: GridSize, to_program: Box<dyn Write + Send>, options: Options) -> Self {
         let term = Terminal::new(
             size.to_terminal_size(),
-            Arc::new(Config { scrollback: 10_000 }),
+            Arc::new(Config { scrollback: options.scrollback, palette: options.palette }),
             TERM_PROGRAM,
             env!("CARGO_PKG_VERSION"),
             to_program,
         );
         let initial_title = term.get_title().to_string();
-        Self { term, initial_title }
+        Self { term, initial_title, default_cursor: options.cursor }
     }
 
     /// Feed bytes written by the program. Chunks may split escape sequences anywhere.
@@ -511,7 +558,8 @@ impl Emulator {
         let pos = self.term.cursor_pos();
         let visible = pos.visibility == CursorVisibility::Visible;
         let (cursor_shape, cursor_blinks) = match pos.shape {
-            EngineCursorShape::Default | EngineCursorShape::SteadyBlock => (CursorShape::Block, false),
+            EngineCursorShape::Default => self.default_cursor,
+            EngineCursorShape::SteadyBlock => (CursorShape::Block, false),
             EngineCursorShape::BlinkingBlock => (CursorShape::Block, true),
             EngineCursorShape::SteadyUnderline => (CursorShape::Underline, false),
             EngineCursorShape::BlinkingUnderline => (CursorShape::Underline, true),
@@ -1046,5 +1094,40 @@ mod tests {
         assert_eq!(print(0), print(1));
         assert_ne!(print(0), print(2), "colour is part of the look");
         assert_ne!(print(0), print(3));
+    }
+
+    #[test]
+    fn options_set_colours_history_and_cursor() {
+        let mut ansi = [Rgb(0, 0, 0); 16];
+        ansi[1] = Rgb(0xC5, 0x0F, 0x1F);
+        let options = Options {
+            palette: Some(Palette {
+                foreground: Rgb(0xCC, 0xCC, 0xCC),
+                background: Rgb(0x0C, 0x0C, 0x0C),
+                cursor: Rgb(0xFF, 0xFF, 0xFF),
+                ansi,
+            }),
+            scrollback: 5,
+            cursor: (CursorShape::Bar, true),
+        };
+        let mut e = Emulator::with_options(GridSize::new(3, 20), Box::new(std::io::sink()), options);
+        e.feed(b"\x1b[31mred\x1b[0m plain \x1b[38;5;196mcube");
+        let f = e.frame(0);
+        assert_eq!((f.default_fg, f.default_bg), (Rgb(0xCC, 0xCC, 0xCC), Rgb(0x0C, 0x0C, 0x0C)));
+        assert_eq!(f.cursor_color, Rgb(0xFF, 0xFF, 0xFF));
+        assert_eq!((f.cursor_shape, f.cursor_blinks), (CursorShape::Bar, true));
+        let cells = &f.rows[0].cells;
+        assert_eq!(cells[0].fg, Rgb(0xC5, 0x0F, 0x1F), "ANSI red comes from the scheme");
+        assert_eq!(cells[3].fg, Rgb(0xCC, 0xCC, 0xCC), "default text uses the scheme's foreground");
+        assert_eq!(cells.last().unwrap().fg, Rgb(255, 0, 0), "the 256-colour cube is not the scheme's");
+
+        // A program that asks for a steady block gets it, whatever the default is.
+        e.feed(b"\x1b[2 q");
+        assert_eq!(e.frame(0).cursor_shape, CursorShape::Block);
+
+        for i in 0..20 {
+            e.feed(format!("\r\nline {i}").as_bytes());
+        }
+        assert_eq!(e.scrollback_len(), 5);
     }
 }
