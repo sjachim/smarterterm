@@ -99,10 +99,16 @@ impl Profile {
     /// The program and its arguments, split as a shell would split the command line.
     /// `None` if there is no command line or it cannot be split (unbalanced quotes).
     pub fn command(&self) -> Option<(String, Vec<String>)> {
-        let mut words = shell_words::split(self.commandline.as_deref()?).ok()?.into_iter();
-        let program = words.next()?;
-        Some((program, words.collect()))
+        split_command_line(self.commandline.as_deref()?)
     }
+}
+
+/// Split a command line into the program and its arguments, as a shell would (quotes and
+/// backslashes). `None` if it is empty or its quotes do not balance.
+pub fn split_command_line(command_line: &str) -> Option<(String, Vec<String>)> {
+    let mut words = shell_words::split(command_line).ok()?.into_iter();
+    let program = words.next()?;
+    Some((program, words.collect()))
 }
 
 /// What smarterterm needs to know about the machine to offer profiles without being told.

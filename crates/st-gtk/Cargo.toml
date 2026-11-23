@@ -12,4 +12,5 @@ anyhow.workspace = true
 async-channel.workspace = true
 gtk.workspace = true
 st-core = { path = "../st-core" }
+st-proto = { path = "../st-proto" }
 st-pty = { path = "../st-pty" }

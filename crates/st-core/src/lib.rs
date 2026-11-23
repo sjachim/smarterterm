@@ -615,6 +615,30 @@ impl Emulator {
         out
     }
 
+    /// The last `max_lines` lines of output, history included, as plain text: what a tool or an
+    /// agent reads to see what happened in the terminal. A line the terminal had to wrap counts
+    /// as one line and comes back unbroken. Blank lines at the end are left out.
+    pub fn tail_text(&self, max_lines: usize) -> String {
+        let screen = self.term.screen();
+        let mut lines: Vec<String> = Vec::new();
+        let mut continues = false;
+        for row in screen.lines_in_phys_range(0..screen.scrollback_rows()) {
+            let text = row.as_str();
+            match lines.last_mut() {
+                Some(last) if continues => last.push_str(&text),
+                _ => lines.push(text.into_owned()),
+            }
+            continues = row.last_cell_was_wrapped();
+        }
+        for line in &mut lines {
+            line.truncate(line.trim_end().len());
+        }
+        while lines.last().is_some_and(|line| line.is_empty()) {
+            lines.pop();
+        }
+        lines[lines.len().saturating_sub(max_lines)..].join("\n")
+    }
+
     /// First and last cell of the word under `at`, for double-click selection. A word is a run
     /// of letters, digits and the punctuation found in paths, URLs and e-mail addresses; any
     /// other character is a word of its own.
@@ -1129,5 +1153,14 @@ mod tests {
             e.feed(format!("\r\nline {i}").as_bytes());
         }
         assert_eq!(e.scrollback_len(), 5);
+    }
+
+    #[test]
+    fn tail_text_is_what_a_tool_reads() {
+        let mut e = Emulator::new(GridSize::new(4, 10), Box::new(std::io::sink()));
+        e.feed(b"$ make\r\n0123456789abc\r\nerror: no rule   \r\n$ ");
+        assert_eq!(e.tail_text(100), "$ make\n0123456789abc\nerror: no rule\n$");
+        assert_eq!(e.tail_text(2), "error: no rule\n$");
+        assert_eq!(Emulator::new(GridSize::new(4, 10), Box::new(std::io::sink())).tail_text(10), "");
     }
 }

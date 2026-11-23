@@ -1,0 +1,12 @@
+[package]
+name = "st-proto"
+description = "smarterterm's control protocol: what tools and agents use to inspect and drive the terminal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

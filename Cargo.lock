@@ -2156,9 +2156,12 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 name = "st-app"
 version = "0.0.1"
 dependencies = [
+ "async-channel",
  "gtk4",
  "libadwaita",
+ "serde_json",
  "st-gtk",
+ "st-proto",
  "st-pty",
  "st-settings",
 ]
@@ -2179,7 +2182,16 @@ dependencies = [
  "async-channel",
  "gtk4",
  "st-core",
+ "st-proto",
  "st-pty",
+]
+
+[[package]]
+name = "st-proto"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2217,6 +2229,14 @@ dependencies = [
  "libc",
  "psm",
  "windows-sys",
+]
+
+[[package]]
+name = "stctl"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "st-proto",
 ]
 
 [[package]]

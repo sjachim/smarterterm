@@ -1,5 +1,6 @@
 //! A terminal window: tabs in the title bar, each tab a tree of panes.
 
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -12,6 +13,48 @@ use st_settings::{Action, KeyChord, Profile, Settings, Side};
 
 use crate::palette::CommandPalette;
 use crate::panes::{self, Direction, Removed, Split};
+
+/// A window as the control socket sees it.
+#[derive(Clone)]
+pub(crate) struct WindowHandle {
+    /// The window's id in the control protocol.
+    pub id: u64,
+    pub window: adw::ApplicationWindow,
+    pub tabs: adw::TabView,
+    pub settings: Rc<Settings>,
+}
+
+/// A registered window: its id, weak references to it and its tabs, and its settings.
+type WindowEntry = (u64, glib::WeakRef<adw::ApplicationWindow>, glib::WeakRef<adw::TabView>, Rc<Settings>);
+
+thread_local! {
+    /// The open windows, oldest first. Entries hold weak references and are dropped once their
+    /// window is gone.
+    static WINDOWS: RefCell<Vec<WindowEntry>> = const { RefCell::new(Vec::new()) };
+    static NEXT_WINDOW_ID: Cell<u64> = const { Cell::new(1) };
+    static NEXT_TAB_ID: Cell<u32> = const { Cell::new(1) };
+    /// Titles given to tabs when they were opened (`stctl new-tab -n`), by tab id. Such a title
+    /// stays until a program in the tab sets one.
+    static GIVEN_TITLES: RefCell<std::collections::HashMap<u32, String>> = RefCell::new(std::collections::HashMap::new());
+}
+
+/// The windows that are open now.
+pub(crate) fn windows() -> Vec<WindowHandle> {
+    WINDOWS.with_borrow_mut(|windows| {
+        windows.retain(|(_, window, tabs, _)| window.upgrade().is_some() && tabs.upgrade().is_some());
+        windows
+            .iter()
+            .filter_map(|(id, window, tabs, settings)| {
+                Some(WindowHandle { id: *id, window: window.upgrade()?, tabs: tabs.upgrade()?, settings: settings.clone() })
+            })
+            .collect()
+    })
+}
+
+/// A tab's id in the control protocol. It is kept in the widget name of the tab's content.
+pub(crate) fn tab_id(root: &impl IsA<gtk::Widget>) -> u32 {
+    root.widget_name().strip_prefix("tab-").and_then(|n| n.parse().ok()).unwrap_or(0)
+}
 
 /// Pixels a pane edge moves per resize key press.
 const RESIZE_STEP: i32 = 24;
@@ -64,17 +107,26 @@ const SETTINGS_TEMPLATE: &str = r#"// smarterterm settings. The format is Window
 
 /// What a profile runs. `cwd` is where the pane it is opened from currently is; without one the
 /// profile's own starting directory applies.
-fn command_for(profile: &Profile, cwd: Option<PathBuf>) -> Command {
+pub(crate) fn command_for(profile: &Profile, cwd: Option<PathBuf>) -> Command {
     let (program, args) = profile.command().unwrap_or_else(|| {
         (std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()), Vec::new())
     });
     let mut command = Command::new(program).args(args);
     command.cwd = cwd.or_else(|| profile.starting_directory.clone());
+    with_control_socket(command)
+}
+
+/// Tell the program where this smarterterm's control socket is, so `stctl` and agents started
+/// in the pane talk to the right one.
+pub(crate) fn with_control_socket(mut command: Command) -> Command {
+    if let Some(socket) = crate::control::socket() {
+        command.env.push((st_proto::SOCKET_ENV.into(), socket.to_string_lossy().into_owned()));
+    }
     command
 }
 
 /// How a profile's terminals look: its font, colour scheme, history size and cursor.
-fn options_for(settings: &Settings, profile: &Profile) -> TerminalOptions {
+pub(crate) fn options_for(settings: &Settings, profile: &Profile) -> TerminalOptions {
     let scheme = settings.scheme(&profile.color_scheme);
     let rgb = |c: st_settings::Color| Rgb(c.0, c.1, c.2);
     // Windows Terminal's cursor names, mapped to the three shapes terminals have in common.
@@ -88,6 +140,7 @@ fn options_for(settings: &Settings, profile: &Profile) -> TerminalOptions {
         }
     };
     TerminalOptions {
+        profile: profile.name.clone(),
         font: format!("{} {}", profile.font.face, profile.font.size),
         emulator: EmulatorOptions {
             palette: Some(Palette {
@@ -108,6 +161,10 @@ fn title_for(pane: &TerminalView) -> String {
     if !title.is_empty() {
         return title;
     }
+    let given = panes::root_of(pane).and_then(|root| GIVEN_TITLES.with_borrow(|titles| titles.get(&tab_id(&root)).cloned()));
+    if let Some(given) = given {
+        return given;
+    }
     pane.working_directory()
         .and_then(|dir| dir.file_name().map(|name| name.to_string_lossy().into_owned()))
         .unwrap_or_else(|| "Terminal".into())
@@ -127,7 +184,7 @@ fn show_title(tabs: &adw::TabView, pane: &TerminalView) {
 }
 
 /// Start `command` in a new terminal wired to this window's tabs.
-fn new_terminal(tabs: &adw::TabView, command: &Command, options: &TerminalOptions) -> Option<TerminalView> {
+pub(crate) fn new_terminal(tabs: &adw::TabView, command: &Command, options: &TerminalOptions) -> Option<TerminalView> {
     let pane = match TerminalView::spawn(command, options) {
         Ok(pane) => pane,
         Err(err) => {
@@ -174,12 +231,32 @@ fn new_terminal(tabs: &adw::TabView, command: &Command, options: &TerminalOption
 }
 
 fn add_tab(tabs: &adw::TabView, command: &Command, options: &TerminalOptions) {
-    let Some(pane) = new_terminal(tabs, command, options) else { return };
-    let root = adw::Bin::builder().child(&pane).build();
+    open_tab(tabs, command, options, None, false);
+}
+
+/// Open a tab and return its terminal. `title` names the tab until its program sets a title;
+/// a `background` tab opens without being switched to.
+pub(crate) fn open_tab(
+    tabs: &adw::TabView,
+    command: &Command,
+    options: &TerminalOptions,
+    title: Option<&str>,
+    background: bool,
+) -> Option<TerminalView> {
+    let pane = new_terminal(tabs, command, options)?;
+    let id = NEXT_TAB_ID.replace(NEXT_TAB_ID.get() + 1);
+    let root = adw::Bin::builder().child(&pane).name(format!("tab-{id}")).build();
+    if let Some(title) = title {
+        GIVEN_TITLES.with_borrow_mut(|titles| titles.insert(id, title.to_string()));
+    }
     let page = tabs.append(&root);
     page.set_title(&title_for(&pane));
-    tabs.set_selected_page(&page);
-    panes::focus_later(&pane);
+    pane.add_css_class(ACTIVE);
+    if !background {
+        tabs.set_selected_page(&page);
+        panes::focus_later(&pane);
+    }
+    Some(pane)
 }
 
 /// Open a tab running a profile, in the directory of the pane the user is in.
@@ -190,7 +267,7 @@ fn add_profile_tab(tabs: &adw::TabView, settings: &Settings, profile: &Profile) 
 
 /// The pane with the keyboard focus; while the focus is outside the terminals, the pane of the
 /// selected tab that had it last.
-fn active_pane(tabs: &adw::TabView) -> Option<TerminalView> {
+pub(crate) fn active_pane(tabs: &adw::TabView) -> Option<TerminalView> {
     let focused = tabs
         .root()
         .and_downcast::<gtk::Window>()
@@ -220,7 +297,7 @@ fn split_active(tabs: &adw::TabView, settings: &Settings, how: Split) {
 }
 
 /// Remove a pane and stop its program; a tab left without panes is closed.
-fn close_pane(tabs: &adw::TabView, pane: &TerminalView) {
+pub(crate) fn close_pane(tabs: &adw::TabView, pane: &TerminalView) {
     // Already taken out of the tree: this is the program's exit arriving after the pane closed.
     let Some(root) = panes::root_of(pane) else { return };
     let page = tabs.page(&root);
@@ -483,6 +560,7 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
 
     // Closing a tab stops every program in it.
     tabs.connect_close_page(|tabs, page| {
+        GIVEN_TITLES.with_borrow_mut(|titles| titles.remove(&tab_id(&page.child())));
         for pane in panes::terminals(&page.child()) {
             pane.kill();
         }
@@ -569,8 +647,13 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
     });
     window.add_controller(keys);
 
+    let id = NEXT_WINDOW_ID.replace(NEXT_WINDOW_ID.get() + 1);
+    WINDOWS.with_borrow_mut(|windows| {
+        windows.push((id, window.downgrade(), tabs.downgrade(), settings.clone()));
+    });
+
     let profile = settings.default_profile();
-    let command = command.unwrap_or_else(|| command_for(profile, None));
+    let command = command.map(with_control_socket).unwrap_or_else(|| command_for(profile, None));
     add_tab(&tabs, &command, &options_for(settings, profile));
 
     // Problems in the settings file are shown, not just logged: the user may never see stderr.

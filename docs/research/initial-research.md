@@ -786,6 +786,34 @@ background images, a settings UI.
 Missing actions worth adding next: find in scrollback, select all, clear buffer, duplicate pane with
 its profile, rename tab, the `?` prompt mode of the palette (needs the agent pane).
 
+### 19.3 Control socket and `stctl` (start of M4)
+
+The request half of the control plane that upstream's agent orchestrator needs (spike B, section 5).
+
+- **Socket**: `$XDG_RUNTIME_DIR/smarterterm/<pid>.sock`, mode 0600 in a 0700 directory, one JSON
+  object per line each way (`st-proto`). Requests run on the GTK main loop; connections are served
+  by threads that only pass lines. Dead sockets of killed processes are removed at start.
+- **Shapes** follow upstream's `IProtocolServer` and `wtcli --json`, read from its sources at the
+  pinned commit: windows `{window_id, title, is_focused, tab_count}`, tabs `{tab_id, window_id,
+  title, is_active, pane_count}`, panes `{session_id, tab_id, window_id, title, profile, is_active,
+  pid, rows, columns, cwd, shell, …}`, and the results of reading, creating, closing and typing.
+- **Methods**: `get_capabilities`, `get_active_pane`, `list_windows`, `list_tabs`, `list_panes`,
+  `list_profiles`, `read_pane_output`, `get_pane_context`, `get_process_status`, `create_tab`,
+  `split_pane`, `close_pane`, `focus_pane`, `send_input`: 14 of the 16 requests WTA makes.
+- **`stctl`** accepts `wtcli`'s subcommands and options (`list-windows`, `list-tabs`, `list-panes`,
+  `list-profiles`, `active-pane`, `capture-pane`, `get-pane-context`, `pane-status`, `new-tab`,
+  `split-pane`, `kill-pane`, `focus-pane`, `send-keys [--raw]`, `wait-for`, `info`) and prints the
+  same JSON with `--json`, so WTA's `CliChannel` can run it in place of `wtcli.exe`.
+- **Ids**: windows and tabs are numbered; a pane's `session_id` is a random GUID, also given to its
+  program as `$SMARTERTERM_PANE`, next to `$SMARTERTERM_SOCKET`.
+
+Still missing for WTA: the event half (`listen`, `publish`, `send-event`, `agent-hook`, and the
+`vt_sequence` events for OSC 133 marks), `get-settings`, `--last-prompt` capture by prompt marks,
+and agent panes as such. Security is by file permissions only for now: any process of the user can
+read panes and type into them. Per-pane capabilities and a peer-credential check are planned
+(section 11.4). Unix socket paths are limited to about 107 bytes; a longer `XDG_RUNTIME_DIR` leaves
+the terminal without a control socket, with a message on stderr.
+
 ## 20. Sources
 
 Read directly on 2026-11-23:

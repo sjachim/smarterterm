@@ -2,6 +2,7 @@
 //!
 //! Usage: `smarterterm [-e PROGRAM [ARGS...]]`. Without `-e` the first tab runs `$SHELL`.
 
+mod control;
 mod palette;
 mod panes;
 mod window;
@@ -32,6 +33,9 @@ fn main() -> glib::ExitCode {
         .build();
     // Read once at start; changes to the file apply to the next launch for now.
     let settings = std::rc::Rc::new(st_settings::Settings::load());
+    // The control socket must exist before the first pane starts, so its program is told of it.
+    app.connect_startup(|_| control::start());
+    app.connect_shutdown(|_| control::stop());
     app.connect_activate(move |app| window::open(app, &settings, command_from_args()));
     // We parse our own arguments; GTK gets none.
     app.run_with_args::<&str>(&[])

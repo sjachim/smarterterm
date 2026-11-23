@@ -53,6 +53,8 @@ struct Session {
 /// How a terminal looks and behaves: what a profile decides.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TerminalOptions {
+    /// Name of the profile the terminal was opened with, for tools that list panes.
+    pub profile: String,
     /// A Pango font description, such as `"JetBrains Mono 12"`.
     pub font: String,
     /// Colours, history size and default cursor.
@@ -61,7 +63,7 @@ pub struct TerminalOptions {
 
 impl Default for TerminalOptions {
     fn default() -> Self {
-        Self { font: DEFAULT_FONT.into(), emulator: EmulatorOptions::default() }
+        Self { profile: String::new(), font: DEFAULT_FONT.into(), emulator: EmulatorOptions::default() }
     }
 }
 
@@ -89,6 +91,11 @@ mod imp {
 
     pub struct TerminalView {
         pub(super) session: RefCell<Option<Session>>,
+        /// The pane's `session_id` in the control protocol.
+        pub(super) id: RefCell<String>,
+        pub(super) profile: RefCell<String>,
+        /// Set once the program has ended.
+        pub(super) exit_code: Cell<Option<u32>>,
         pub(super) font: RefCell<pango::FontDescription>,
         /// The profile's font size in Pango units, which Ctrl+0 returns to.
         pub(super) base_font_size: Cell<i32>,
@@ -125,6 +132,9 @@ mod imp {
         fn default() -> Self {
             Self {
                 session: RefCell::new(None),
+                id: RefCell::new(String::new()),
+                profile: RefCell::new(String::new()),
+                exit_code: Cell::new(None),
                 font: RefCell::new(pango::FontDescription::from_string(DEFAULT_FONT)),
                 base_font_size: Cell::new(0),
                 metrics: Cell::new(None),
@@ -248,7 +258,14 @@ impl TerminalView {
         let m = view.cell_metrics();
         let (rows, cols) = imp.grid.get();
 
-        let Spawned { pty, output, input } = st_pty::spawn(command, pty_geometry(rows, cols, m))?;
+        // The program can find out which pane it runs in, as tools driven by an agent need to.
+        let id = st_proto::new_session_id();
+        let mut command = command.clone();
+        command.env.push((st_proto::PANE_ENV.into(), id.clone()));
+        imp.id.replace(id);
+        imp.profile.replace(options.profile.clone());
+
+        let Spawned { pty, output, input } = st_pty::spawn(&command, pty_geometry(rows, cols, m))?;
         let emulator =
             Emulator::with_options(grid_size(rows, cols, m), input, options.emulator.clone());
         imp.session.replace(Some(Session { emulator, pty }));
@@ -286,6 +303,37 @@ impl TerminalView {
     pub fn working_directory(&self) -> Option<PathBuf> {
         let pid = self.imp().session.borrow().as_ref()?.pty.process_id()?;
         std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+    }
+
+    /// The pane's id in the control protocol (`session_id`): a GUID, also given to the program
+    /// as `$SMARTERTERM_PANE`.
+    pub fn id(&self) -> String {
+        self.imp().id.borrow().clone()
+    }
+
+    /// Name of the profile the terminal was opened with.
+    pub fn profile(&self) -> String {
+        self.imp().profile.borrow().clone()
+    }
+
+    /// Process id of the program that was started in the pane.
+    pub fn process_id(&self) -> Option<u32> {
+        self.imp().session.borrow().as_ref()?.pty.process_id()
+    }
+
+    /// The program's exit code, once it has ended.
+    pub fn exit_code(&self) -> Option<u32> {
+        self.imp().exit_code.get()
+    }
+
+    /// The last `max_lines` lines of output as plain text, history included.
+    pub fn tail_text(&self, max_lines: usize) -> String {
+        self.with_emulator(|e| e.tail_text(max_lines)).unwrap_or_default()
+    }
+
+    /// Send text to the program as if it had been typed (a carriage return is Enter).
+    pub fn send_text(&self, text: &str) {
+        self.text_typed(text);
     }
 
     /// Put the selected text on the clipboard. Does nothing without a selection.
@@ -459,10 +507,11 @@ impl TerminalView {
             (title != imp.title.borrow().as_str()).then(|| title.to_string())
         };
         if let Some(title) = new_title {
+            // Store it first: the callback may ask for `title()`.
+            imp.title.replace(title.clone());
             if let Some(f) = imp.on_title.borrow().as_ref() {
                 f(&title);
             }
-            imp.title.replace(title);
         }
         // A selection marks text, not cells: once the program has changed that text, drop it.
         if let Some((a, b)) = imp.selection.get() {
@@ -482,6 +531,7 @@ impl TerminalView {
             .as_mut()
             .and_then(|s| s.pty.wait().ok())
             .unwrap_or(1);
+        imp.exit_code.set(Some(code));
         if let Some(f) = imp.on_exit.borrow().as_ref() {
             f(code);
         }

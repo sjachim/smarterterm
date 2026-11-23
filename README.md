@@ -43,6 +43,25 @@ Keys are Windows Terminal's defaults, and can be changed in the settings file:
 
 New tabs and panes start in the directory of the pane you were in. A pane closes when its program exits.
 
+## Controlling it from the command line
+
+A running smarterterm listens on a per-user Unix socket, and `stctl` talks to it. Its commands,
+options and `--json` output follow `wtcli`, the control tool of Microsoft's Intelligent Terminal.
+
+```bash
+cargo build --release -p stctl          # target/release/stctl
+stctl list-panes                        # panes with their ids, sizes, programs, directories
+stctl send-keys 'make test' Enter       # type into the active pane
+stctl capture-pane -l 50                # read the last 50 lines of it
+stctl new-tab -c htop -n monitor        # open a tab running a command
+stctl split-pane -d down -p Zsh         # split with a profile
+stctl --json active-pane                # machine-readable
+```
+
+Inside a pane, `$SMARTERTERM_SOCKET` and `$SMARTERTERM_PANE` tell programs which smarterterm and
+which pane they are in. Any program running as you can use the socket, including to type into
+your shells; finer-grained permissions are planned.
+
 ## Settings
 
 `~/.config/smarterterm/settings.json` uses Windows Terminal's format (JSON with comments). Without

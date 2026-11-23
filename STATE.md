@@ -11,9 +11,11 @@ and good integration with Gemini, OpenAI, Claude and Grok. MIT-licensed.
 ## Status
 M1 (one working terminal) is functionally complete and M2 is well under way: `smarterterm` has tabs in
 a Windows-Terminal-style title bar, split panes, a command palette, and profiles, colour schemes and
-key bindings read from a Windows-Terminal-format `settings.json`. 50 tests pass, lints and `cargo deny` clean. Szymon ran the
-first build on the real desktop (GNOME 46, Wayland) on 2026-11-23 and reported that it worked;
-everything since has only been verified on a private Xvfb display. Upstream's agent orchestrator
+key bindings read from a Windows-Terminal-format `settings.json`, and a control socket with the
+`stctl` command-line tool. 55 tests pass, lints and `cargo deny` clean. Szymon ran the
+builds on the real desktop (GNOME 46, Wayland) twice on 2026-11-23, the second with tabs, panes,
+profiles and the palette, and reported that they work nicely; later work (WTA vendoring, control
+socket) has only been verified on a private Xvfb display. Upstream's agent orchestrator
 (WTA) is vendored in `vendor/intelligent-terminal/` and builds and runs on Linux (3,025 of its 3,121
 tests pass), but is not connected to smarterterm yet. Branch `m5-wta-vendor` (off `m2-tabs-panes`),
 all committed; no `main` branch and no remote yet.
@@ -22,16 +24,19 @@ all committed; no `main` branch and no remote yet.
 - Nothing half-done. Both research spikes have reported.
 
 ## Next
-1. Rest of M2: search in scrollback (Ctrl+Shift+F); reload settings when the file changes; a settings
-   UI; more actions (select all, clear buffer, rename tab); right-click menu.
-2. Szymon: run `cargo run --release -p st-app` on the desktop and try tabs, splits, profiles, vim/htop
-   with the mouse, dead keys or a CJK input method, touchpad scrolling, zoom.
-3. Then M3 leftovers (OSC 52, notifications, drag and drop, shell-integration scripts) and M4 (daemon and
-   control socket). M4 is what the WTA port needs from the terminal: its 16 control requests and event
-   stream (spike B, section 5). M5 then connects the vendored WTA
-   (`vendor/intelligent-terminal/`) to that socket in place of `wtcli`.
-4. M1 leftovers, none blocking: procedural box-drawing glyphs, animated images, wide-glyph centring,
-   auto-scroll while dragging, right-click menu.
+1. Event half of the control plane: `stctl listen` / `publish` / `send-event` / `agent-hook`, and the
+   terminal publishing `vt_sequence` events for OSC 133 marks plus tab and pane lifecycle events.
+   Shapes are in upstream's `wtcli` and WTA (`vendor/.../src/wt_protocol_events.rs`, `app_events.rs`).
+2. Point the vendored WTA at `stctl` (its `resolve_wtcli_path`), start `wta --master` from the app, and
+   show a helper (`wta --connect-master …`) in a docked pane: the agent pane. Test with
+   `docs/research/spike-b/mock_acp_agent.py` before a real agent.
+3. Rest of M2: search in scrollback (Ctrl+Shift+F); reload settings when the file changes; a settings
+   UI; more actions (select all, clear buffer, rename tab); right-click menu; keep a pane open with a
+   message when its program fails (Windows Terminal's `closeOnExit: automatic`).
+4. Then M3 leftovers (OSC 52, notifications, drag and drop, shell-integration scripts) and moving PTYs
+   into a daemon (detach/attach).
+5. M1 leftovers, none blocking: procedural box-drawing glyphs, animated images, wide-glyph centring,
+   auto-scroll while dragging.
 
 ## Blockers & open questions
 - Should the Linux layer of the WTA port be offered upstream?
@@ -90,6 +95,10 @@ all committed; no `main` branch and no remote yet.
 - 2026-11-23 LaTeX engine: RaTeX (`ratex-*` 0.1.16, MIT), per spike C; system LaTeX as an opt-in back end.
   (rejected: `mitex`+`typst`, broken as published and with two GPL traps; `mathjax_svg`, embeds V8 and
   downloads 151 MB at build time). Not yet a dependency.
+- 2026-11-24 Control plane: a JSON-lines Unix socket per process (`st-proto`), served from the app for now
+  (the daemon comes later), with `stctl` mirroring `wtcli`'s commands and JSON so the vendored WTA needs
+  only its helper path changed. (alternative kept open: a native `SocketChannel` inside WTA, one
+  connection instead of a process per request)
 - 2026-11-23 Szymon's working agreement: progress without asking, subagents welcome, commit locally at
   checkpoints, no pushing (in `CLAUDE.md`).
 - 2026-11-23 Rust installed with rustup (stable 1.100) at Szymon's approval; apt's newest is 1.89.
@@ -126,6 +135,9 @@ all committed; no `main` branch and no remote yet.
 - Upstream WTA on Linux: its `rust-toolchain.toml` pinned a Microsoft-internal channel (use `cargo +stable`);
   `build.rs` reads `dep/telemetry/ProjectTelemetry.h` outside the crate; and it launches any program
   without `.exe` through `cmd /c`, a Windows assumption only visible at run time.
+- Unix socket paths are limited to about 107 bytes: tests must use a short `XDG_RUNTIME_DIR` (the session
+  scratch directory is too long; `/tmp/claude-1000/strt` works).
+- `TerminalView` must store a new title before calling the title callback, which reads `title()`.
 - Clipboard checks on Xvfb: `xclip -o -selection primary|clipboard` with `DISPLAY=:<n>` while the app runs.
 - Image protocols need the pixel size of the grid in `TerminalSize`, or images get no cells.
 - On Linux, reading a PTY master returns EIO (not EOF) once the child has exited: treat it as end of output.
@@ -150,11 +162,14 @@ all committed; no `main` branch and no remote yet.
   selection, cursor, preedit. No automated tests yet; checked by screenshots.
 - `crates/st-settings/src/` — `Settings::load()`/`parse()`, `Profile`, `ColorScheme`, generated profiles, `jsonc.rs`,
   `default-schemes.json`, `actions.rs` (`Action`, `KeyChord`, `KeyBindings`); 16 tests.
+- `crates/st-proto/src/lib.rs` — the control protocol: `Request`/`Response`, socket location, blocking `call()`.
+- `crates/stctl/src/main.rs` — the `stctl` command (wtcli-compatible).
+- `crates/st-app/src/control.rs` — the socket server and the 14 request handlers.
 - `crates/st-app/src/` — the `smarterterm` binary: `main.rs` (arguments, settings), `window.rs` (window, title bar,
   tabs, profile menu, `run()` for actions, key lookup), `palette.rs` (command palette), `panes.rs` (pane tree). `cargo run -p st-app [-- -e PROGRAM ARGS]`.
 - `tools/xvfb-shot.sh <display> <seconds> <out.png> [program]` — run on a private Xvfb display and screenshot
   (verified 2026-11-23). Synthetic keys: `python3 -I ~/src/waypointz/tools/xdo.py` with `DISPLAY=:<n>` (XTest; xdotool is not installed).
-- `cargo test --workspace` (50 pass) · `cargo clippy --workspace --all-targets` (clean) · `cargo deny check` (all ok)
+- `cargo test --workspace` (55 pass) · `cargo clippy --workspace --all-targets` (clean) · `cargo deny check` (all ok)
   · `cargo run --release -p st-core --example throughput` — all verified 2026-11-23.
 - `vendor/intelligent-terminal/` — upstream's WTA: `VENDORED.md` (source, local changes, how to build and test),
   `linux-failing-tests.txt` (the 90 tests still failing on Linux), `tools/wta/` (the crate).
@@ -166,6 +181,8 @@ all committed; no `main` branch and no remote yet.
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-24 Control socket and `stctl`: list, read, type, open, split, close, focus, wait; verified by driving a
+  running app on Xvfb, including from inside a pane.
 - 2026-11-23 Upstream WTA vendored (pristine import, then the Linux change set); builds, runs, 3,025/3,121 tests
   pass from inside this repository; its dependencies pass `deny.toml`.
 - 2026-11-23 Spike B: upstream WTA built, tested and run on Linux with a 600-line change set; port recommended.

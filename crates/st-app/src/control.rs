@@ -1,0 +1,460 @@
+//! The control socket: how `stctl` and agent tooling inspect and drive this smarterterm.
+//!
+//! Connections are served on their own threads, which only pass lines along; every request is
+//! carried out on the main loop, where the windows live. The protocol is in `st_proto`.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use adw::prelude::*;
+use gtk::glib;
+use serde_json::{Value, json};
+
+use st_gtk::TerminalView;
+use st_proto::{Request, Response};
+use st_settings::Profile;
+
+use crate::panes::{self, Split};
+use crate::window::{self, WindowHandle};
+
+/// Where this process listens, once [`start`] has succeeded.
+static SOCKET: OnceLock<PathBuf> = OnceLock::new();
+
+type Outcome = Result<Value, String>;
+
+/// The path of this smarterterm's control socket, if it has one.
+pub fn socket() -> Option<&'static Path> {
+    SOCKET.get().map(PathBuf::as_path)
+}
+
+/// Start listening. Without a per-user runtime directory there is no safe place for the socket,
+/// and the terminal simply runs without one.
+pub fn start() {
+    let Some(path) = st_proto::socket_path(std::process::id()) else { return };
+    let listener = match bind(&path) {
+        Ok(listener) => listener,
+        Err(err) => {
+            eprintln!("smarterterm: no control socket at {}: {err}", path.display());
+            return;
+        }
+    };
+    if SOCKET.set(path).is_err() {
+        return;
+    }
+
+    let (requests, incoming) = async_channel::unbounded::<(Request, std::sync::mpsc::Sender<Response>)>();
+    std::thread::Builder::new()
+        .name("control-accept".into())
+        .spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let requests = requests.clone();
+                // One thread per client: clients are few and short-lived (`stctl` runs).
+                let _ = std::thread::Builder::new().name("control-client".into()).spawn(move || serve(stream, requests));
+            }
+        })
+        .expect("spawning the control socket thread");
+
+    glib::spawn_future_local(async move {
+        while let Ok((request, reply)) = incoming.recv().await {
+            let outcome = handle(&request.method, &request.params);
+            // The client may have gone away; then nobody needs the answer.
+            reply.send(Response::from(request.id, outcome)).ok();
+        }
+    });
+}
+
+/// Remove the socket file; called when the application shuts down.
+pub fn stop() {
+    if let Some(path) = SOCKET.get() {
+        std::fs::remove_file(path).ok();
+    }
+}
+
+/// Bind the socket in a directory, and with a mode, that only this user can use.
+fn bind(path: &Path) -> std::io::Result<UnixListener> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        // Sockets of smarterterms that were killed are still lying around; nobody answers on
+        // them, so remove them. That includes one left by an earlier process with our pid.
+        for entry in std::fs::read_dir(dir)?.flatten() {
+            let old = entry.path();
+            if old.extension().is_some_and(|ext| ext == "sock") && UnixStream::connect(&old).is_err() {
+                std::fs::remove_file(&old).ok();
+            }
+        }
+    }
+    let listener = UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+/// Read requests from one client and write back the answers the main loop gives.
+fn serve(stream: UnixStream, requests: async_channel::Sender<(Request, std::sync::mpsc::Sender<Response>)>) {
+    let Ok(read_half) = stream.try_clone() else { return };
+    let mut write_half = stream;
+    for line in BufReader::new(read_half).lines() {
+        let Ok(line) = line else { return };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let response = match serde_json::from_str::<Request>(&line) {
+            Ok(request) => {
+                let (reply, answer) = std::sync::mpsc::channel();
+                let id = request.id;
+                if requests.send_blocking((request, reply)).is_err() {
+                    return;
+                }
+                answer.recv().unwrap_or_else(|_| Response::from(id, Err("smarterterm is shutting down".into())))
+            }
+            Err(err) => Response::from(0, Err(format!("not a request: {err}"))),
+        };
+        let Ok(mut text) = serde_json::to_string(&response) else { return };
+        text.push('\n');
+        if write_half.write_all(text.as_bytes()).is_err() {
+            return;
+        }
+    }
+}
+
+// ---- carrying out requests (main loop) ----
+
+/// A pane together with the window and tab it is in.
+struct Located {
+    window: WindowHandle,
+    root: adw::Bin,
+    pane: TerminalView,
+}
+
+fn all_panes() -> Vec<Located> {
+    let mut found = Vec::new();
+    for window in window::windows() {
+        for index in 0..window.tabs.n_pages() {
+            let Ok(root) = window.tabs.nth_page(index).child().downcast::<adw::Bin>() else { continue };
+            for pane in panes::terminals(&root) {
+                found.push(Located { window: window.clone(), root: root.clone(), pane });
+            }
+        }
+    }
+    found
+}
+
+/// The window the user is in: the one with the focus, else the newest.
+fn current_window() -> Result<WindowHandle, String> {
+    let windows = window::windows();
+    windows
+        .iter()
+        .find(|w| w.window.is_active())
+        .or(windows.last())
+        .cloned()
+        .ok_or_else(|| "there is no window".to_string())
+}
+
+fn window_by_id(params: &Value) -> Result<WindowHandle, String> {
+    match id_param(params, "window_id") {
+        Some(id) => window::windows()
+            .into_iter()
+            .find(|w| w.id.to_string() == id)
+            .ok_or_else(|| format!("there is no window {id}")),
+        None => current_window(),
+    }
+}
+
+/// An id parameter, which clients send as a number or as a string. Empty and zero mean "not given".
+fn id_param(params: &Value, key: &str) -> Option<String> {
+    let text = match params.get(key)? {
+        Value::String(s) => s.trim().to_string(),
+        Value::Number(n) => n.to_string(),
+        _ => return None,
+    };
+    (!text.is_empty() && text != "0").then_some(text)
+}
+
+fn text_param<'a>(params: &'a Value, key: &str) -> Option<&'a str> {
+    params.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
+}
+
+/// The pane a request is about: the one with the given `session_id`, else the active pane of
+/// the current window.
+fn target(params: &Value) -> Result<Located, String> {
+    match id_param(params, "session_id") {
+        Some(id) => all_panes()
+            .into_iter()
+            .find(|located| located.pane.id().eq_ignore_ascii_case(id.trim_matches(|c| c == '{' || c == '}')))
+            .ok_or_else(|| format!("there is no pane {id}")),
+        None => {
+            let window = current_window()?;
+            let pane = window::active_pane(&window.tabs).ok_or("the window has no pane")?;
+            let root = panes::root_of(&pane).ok_or("the pane is not in a tab")?;
+            Ok(Located { window, root, pane })
+        }
+    }
+}
+
+fn pane_json(located: &Located) -> Value {
+    let pane = &located.pane;
+    let (rows, columns) = pane.grid();
+    let pid = pane.process_id();
+    // The name of the program we started, as the kernel has it ("bash", "zsh", "python3").
+    let shell = pid
+        .and_then(|pid| std::fs::read_to_string(format!("/proc/{pid}/comm")).ok())
+        .map(|name| name.trim().to_string())
+        .unwrap_or_default();
+    let active_in_tab = window::active_pane(&located.window.tabs).as_ref() == Some(pane)
+        || (pane.has_css_class("active") && panes::terminals(&located.root).len() > 1)
+        || panes::terminals(&located.root).len() == 1;
+    json!({
+        "session_id": pane.id(),
+        "tab_id": window::tab_id(&located.root),
+        "window_id": located.window.id,
+        "title": pane.title(),
+        "profile": pane.profile(),
+        "is_active": active_in_tab,
+        "is_agent_pane": false,
+        "native_agent_provider_id": "",
+        "pid": pid.unwrap_or(0),
+        "rows": rows,
+        "columns": columns,
+        "cwd": pane.working_directory().map(|dir| dir.to_string_lossy().into_owned()).unwrap_or_default(),
+        "shell": shell,
+        "shell_version": "",
+    })
+}
+
+fn profile_for<'a>(window: &'a WindowHandle, params: &Value) -> Result<&'a Profile, String> {
+    match text_param(params, "profile") {
+        Some(wanted) => window
+            .settings
+            .profiles
+            .iter()
+            .find(|p| p.name == wanted || p.guid.as_deref() == Some(wanted))
+            .ok_or_else(|| format!("there is no profile \"{wanted}\"")),
+        None => Ok(window.settings.default_profile()),
+    }
+}
+
+/// The command a `create_tab` or `split_pane` request asks for: its own command line if given,
+/// else the profile's; in the requested directory, else that of `beside`.
+fn command_for(profile: &Profile, params: &Value, beside: Option<&TerminalView>) -> Result<st_pty::Command, String> {
+    let cwd = text_param(params, "cwd")
+        .map(std::path::PathBuf::from)
+        .or_else(|| beside.and_then(|pane| pane.working_directory()));
+    match text_param(params, "commandline") {
+        Some(line) => {
+            let (program, args) = st_settings::split_command_line(line)
+                .ok_or_else(|| format!("the command line cannot be split: {line}"))?;
+            let mut command = st_pty::Command::new(program).args(args);
+            command.cwd = cwd.or_else(|| profile.starting_directory.clone());
+            Ok(window::with_control_socket(command))
+        }
+        None => Ok(window::command_for(profile, cwd)),
+    }
+}
+
+fn created(window: &WindowHandle, pane: &TerminalView) -> Value {
+    json!({
+        "tab_id": panes::root_of(pane).map_or(0, |root| window::tab_id(&root)),
+        "session_id": pane.id(),
+        "window_id": window.id,
+        "pid": pane.process_id().unwrap_or(0),
+    })
+}
+
+fn handle(method: &str, params: &Value) -> Outcome {
+    match method {
+        "get_capabilities" => Ok(json!(st_proto::METHODS)),
+
+        "list_windows" => Ok(Value::Array(
+            window::windows()
+                .iter()
+                .map(|w| {
+                    json!({
+                        "window_id": w.id,
+                        "title": w.window.title().map(|t| t.to_string()).unwrap_or_default(),
+                        "is_focused": w.window.is_active(),
+                        "tab_count": w.tabs.n_pages(),
+                    })
+                })
+                .collect(),
+        )),
+
+        "list_tabs" => {
+            let only = id_param(params, "window_id");
+            let mut tabs = Vec::new();
+            for w in window::windows() {
+                if only.as_ref().is_some_and(|id| *id != w.id.to_string()) {
+                    continue;
+                }
+                let selected = w.tabs.selected_page();
+                for index in 0..w.tabs.n_pages() {
+                    let page = w.tabs.nth_page(index);
+                    let root = page.child();
+                    tabs.push(json!({
+                        "tab_id": window::tab_id(&root),
+                        "window_id": w.id,
+                        "title": page.title().to_string(),
+                        "is_active": selected.as_ref() == Some(&page),
+                        "pane_count": panes::terminals(&root).len(),
+                    }));
+                }
+            }
+            Ok(Value::Array(tabs))
+        }
+
+        "list_panes" => {
+            let window_id = id_param(params, "window_id");
+            let tab = id_param(params, "tab_id");
+            Ok(Value::Array(
+                all_panes()
+                    .iter()
+                    .filter(|l| window_id.as_ref().is_none_or(|id| *id == l.window.id.to_string()))
+                    .filter(|l| tab.as_ref().is_none_or(|id| *id == window::tab_id(&l.root).to_string()))
+                    .map(pane_json)
+                    .collect(),
+            ))
+        }
+
+        "get_active_pane" => Ok(pane_json(&target(&Value::Null)?)),
+
+        "list_profiles" => {
+            let window = current_window()?;
+            let default = window.settings.default_profile().name.clone();
+            Ok(Value::Array(
+                window
+                    .settings
+                    .profiles
+                    .iter()
+                    .map(|p| {
+                        json!({
+                            "id": p.guid.clone().unwrap_or_else(|| p.name.clone()),
+                            "name": p.name,
+                            "is_default": p.name == default,
+                        })
+                    })
+                    .collect(),
+            ))
+        }
+
+        "read_pane_output" => {
+            let located = target(params)?;
+            let max_lines = params.get("max_lines").and_then(Value::as_u64).unwrap_or(200) as usize;
+            // One more than asked for shows whether anything was cut off.
+            let text = located.pane.tail_text(max_lines.saturating_add(1));
+            let mut lines: Vec<&str> = text.lines().collect();
+            let truncated = lines.len() > max_lines;
+            if truncated {
+                lines.remove(0);
+            }
+            Ok(json!({
+                "session_id": located.pane.id(),
+                "content": lines.join("\n"),
+                "line_count": lines.len(),
+                "truncated": truncated,
+                // Prompt marks (OSC 133) are not exposed yet, so "last_prompt" also gets the tail.
+                "has_marks": false,
+            }))
+        }
+
+        "get_pane_context" => {
+            let located = target(params)?;
+            let max_lines = params.get("max_lines").and_then(Value::as_u64).unwrap_or(30) as usize;
+            let max_chars = params.get("max_chars").and_then(Value::as_u64).unwrap_or(4000) as usize;
+            let text = located.pane.tail_text(max_lines.saturating_add(1));
+            let mut lines: Vec<&str> = text.lines().collect();
+            let mut truncated = lines.len() > max_lines;
+            if truncated {
+                lines.remove(0);
+            }
+            // Keep the end of the text when it is too long: the newest output matters most.
+            while lines.len() > 1 && lines.iter().map(|l| l.chars().count() + 1).sum::<usize>() > max_chars {
+                lines.remove(0);
+                truncated = true;
+            }
+            Ok(json!({
+                "pane": pane_json(&located),
+                "content": lines.join("\n"),
+                "output_source": "scrollback",
+                "fallback_reason": "",
+                "line_count": lines.len(),
+                "truncated": truncated,
+                "has_marks": false,
+            }))
+        }
+
+        "get_process_status" => {
+            let located = target(params)?;
+            let exit_code = located.pane.exit_code();
+            let mut status = json!({
+                "session_id": located.pane.id(),
+                "state": if exit_code.is_some() { "exited" } else { "running" },
+                "pid": located.pane.process_id().unwrap_or(0),
+                "has_exit_code": exit_code.is_some(),
+            });
+            if let Some(code) = exit_code {
+                status["exit_code"] = json!(code);
+            }
+            Ok(status)
+        }
+
+        "create_tab" => {
+            let window = window_by_id(params)?;
+            let profile = profile_for(&window, params)?;
+            let beside = window::active_pane(&window.tabs);
+            let command = command_for(profile, params, beside.as_ref())?;
+            let background = params.get("background").and_then(Value::as_bool).unwrap_or(false);
+            let options = window::options_for(&window.settings, profile);
+            let pane = window::open_tab(&window.tabs, &command, &options, text_param(params, "title"), background)
+                .ok_or("the program could not be started")?;
+            Ok(created(&window, &pane))
+        }
+
+        "split_pane" => {
+            let located = target(params)?;
+            let profile = profile_for(&located.window, params)?;
+            let command = command_for(profile, params, Some(&located.pane))?;
+            let how = match text_param(params, "direction").unwrap_or("auto") {
+                "down" | "up" | "horizontal" => Split::Down,
+                "right" | "left" | "vertical" => Split::Right,
+                // Automatic: split along the longer side, as Windows Terminal does.
+                _ if located.pane.height() > located.pane.width() => Split::Down,
+                _ => Split::Right,
+            };
+            let options = window::options_for(&located.window.settings, profile);
+            let pane = window::new_terminal(&located.window.tabs, &command, &options)
+                .ok_or("the program could not be started")?;
+            panes::split(&located.pane, &pane, how);
+            panes::focus_later(&pane);
+            Ok(created(&located.window, &pane))
+        }
+
+        "close_pane" => {
+            let located = target(params)?;
+            let id = located.pane.id();
+            window::close_pane(&located.window.tabs, &located.pane);
+            Ok(json!({ "ok": true, "session_id": id }))
+        }
+
+        "focus_pane" => {
+            let located = target(params)?;
+            let page = located.window.tabs.page(&located.root);
+            located.window.tabs.set_selected_page(&page);
+            located.window.window.present();
+            panes::focus_later(&located.pane);
+            Ok(json!({ "ok": true, "session_id": located.pane.id() }))
+        }
+
+        "send_input" => {
+            let text = params.get("text").and_then(Value::as_str).ok_or("send_input needs a \"text\" string")?;
+            let located = target(params)?;
+            if !text.is_empty() {
+                located.pane.send_text(text);
+            }
+            Ok(json!({ "ok": true, "session_id": located.pane.id() }))
+        }
+
+        other => Err(format!("smarterterm has no method \"{other}\"")),
+    }
+}
