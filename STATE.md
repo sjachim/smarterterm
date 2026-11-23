@@ -13,8 +13,10 @@ M1 (one working terminal) is functionally complete and M2 is well under way: `sm
 a Windows-Terminal-style title bar, split panes, a command palette, and profiles, colour schemes and
 key bindings read from a Windows-Terminal-format `settings.json`. 50 tests pass, lints and `cargo deny` clean. Szymon ran the
 first build on the real desktop (GNOME 46, Wayland) on 2026-11-23 and reported that it worked;
-everything since has only been verified on a private Xvfb display. Branch `m2-tabs-panes` (off
-`m1-gtk-window`), all committed; no `main` branch and no remote yet.
+everything since has only been verified on a private Xvfb display. Upstream's agent orchestrator
+(WTA) is vendored in `vendor/intelligent-terminal/` and builds and runs on Linux (3,025 of its 3,121
+tests pass), but is not connected to smarterterm yet. Branch `m5-wta-vendor` (off `m2-tabs-panes`),
+all committed; no `main` branch and no remote yet.
 
 ## In progress
 - Nothing half-done. Both research spikes have reported.
@@ -26,13 +28,13 @@ everything since has only been verified on a private Xvfb display. Branch `m2-ta
    with the mouse, dead keys or a CJK input method, touchpad scrolling, zoom.
 3. Then M3 leftovers (OSC 52, notifications, drag and drop, shell-integration scripts) and M4 (daemon and
    control socket). M4 is what the WTA port needs from the terminal: its 16 control requests and event
-   stream (spike B, section 5). M5 then starts from the port patch in `docs/research/spike-b/`.
+   stream (spike B, section 5). M5 then connects the vendored WTA
+   (`vendor/intelligent-terminal/`) to that socket in place of `wtcli`.
 4. M1 leftovers, none blocking: procedural box-drawing glyphs, animated images, wide-glyph centring,
    auto-scroll while dragging, right-click menu.
 
 ## Blockers & open questions
-- How to carry the WTA fork: vendored into this repository (about 211,000 lines with its tests) or a separate
-  repository this one builds from? Should the Linux layer be offered upstream?
+- Should the Linux layer of the WTA port be offered upstream?
 - Baseline Ubuntu 24.04 (GTK 4.14, libadwaita 1.5) or newer? Assumed 24.04 until told otherwise.
 - Name and icon; the application id `dev.smarterterm.Smarterterm` is a placeholder.
 - LaTeX: may the KaTeX fonts (SIL OFL 1.1) be bundled in the binary? RaTeX needs them (spike C).
@@ -82,6 +84,9 @@ everything since has only been verified on a private Xvfb display. Branch `m2-ta
   platform layer — taken under the working agreement on spike B's evidence (about 600 changed lines build
   and run it; 3,025 of 3,121 tests pass; a chat turn worked against a mock agent). Szymon can overrule.
   (rejected: rewriting to the same design, estimated 20,000-27,000 lines and no test suite)
+- 2026-11-23 The WTA fork is vendored in this repository — Szymon's choice. It sits in upstream's layout under
+  `vendor/intelligent-terminal/`, outside the Cargo workspace, imported unmodified in one commit with local
+  changes as later commits.
 - 2026-11-23 LaTeX engine: RaTeX (`ratex-*` 0.1.16, MIT), per spike C; system LaTeX as an opt-in back end.
   (rejected: `mitex`+`typst`, broken as published and with two GPL traps; `mathjax_svg`, embeds V8 and
   downloads 151 MB at build time). Not yet a dependency.
@@ -115,7 +120,10 @@ everything since has only been verified on a private Xvfb display. Branch `m2-ta
   real `~/.config` and runs the real shell start-up files.
 - `#[serde(untagged)]` loses the line number of an error inside the value; `RawProfiles` has a hand-written
   `Deserialize` for that reason.
-- Upstream WTA on Linux: its `rust-toolchain.toml` pins a Microsoft-internal channel (use `cargo +stable`);
+- WTA's tests must run with a scratch `HOME` and no `XDG_CONFIG_HOME`/`XDG_*` overrides: its hook-installer
+  tests expect the default locations under the home directory (19 extra failures otherwise).
+- The vendored crate's `target/` grows to about 7 GB after a test build; it is git-ignored.
+- Upstream WTA on Linux: its `rust-toolchain.toml` pinned a Microsoft-internal channel (use `cargo +stable`);
   `build.rs` reads `dep/telemetry/ProjectTelemetry.h` outside the crate; and it launches any program
   without `.exe` through `cmd /c`, a Windows assumption only visible at run time.
 - Clipboard checks on Xvfb: `xclip -o -selection primary|clipboard` with `DISPLAY=:<n>` while the app runs.
@@ -148,6 +156,8 @@ everything since has only been verified on a private Xvfb display. Branch `m2-ta
   (verified 2026-11-23). Synthetic keys: `python3 -I ~/src/waypointz/tools/xdo.py` with `DISPLAY=:<n>` (XTest; xdotool is not installed).
 - `cargo test --workspace` (50 pass) · `cargo clippy --workspace --all-targets` (clean) · `cargo deny check` (all ok)
   · `cargo run --release -p st-core --example throughput` — all verified 2026-11-23.
+- `vendor/intelligent-terminal/` — upstream's WTA: `VENDORED.md` (source, local changes, how to build and test),
+  `linux-failing-tests.txt` (the 90 tests still failing on Linux), `tools/wta/` (the crate).
 - `docs/research/spike-b-wta-on-linux.md` (+ `spike-b/`: the port patch, a mock ACP agent for tests, the TUI
   capture, the failing-test list) — reuse of upstream's agent orchestrator.
 - `docs/research/spike-c-latex-engines.md` (+ `spike-c/` sample images) — the LaTeX engine comparison.
@@ -156,6 +166,8 @@ everything since has only been verified on a private Xvfb display. Branch `m2-ta
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-23 Upstream WTA vendored (pristine import, then the Linux change set); builds, runs, 3,025/3,121 tests
+  pass from inside this repository; its dependencies pass `deny.toml`.
 - 2026-11-23 Spike B: upstream WTA built, tested and run on Linux with a 600-line change set; port recommended.
 - 2026-11-23 Spike C: three LaTeX engines built and measured on a 59-formula corpus; RaTeX recommended.
 - 2026-11-23 Actions with Windows Terminal ids, rebindable keys from `settings.json`, command palette; the tab

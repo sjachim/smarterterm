@@ -62,7 +62,7 @@ pub(crate) async fn run_action_proposal(channel: String, payload: String) -> Res
     Ok(())
 }
 
-async fn open_pipe(pipe_name: &str) -> Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+async fn open_pipe(pipe_name: &str) -> Result<crate::named_pipe::NamedPipeClient> {
     super::open_named_pipe(pipe_name)
         .await
         .with_context(|| format!("open owning Helper pipe '{pipe_name}'"))

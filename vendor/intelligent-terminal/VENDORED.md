@@ -23,3 +23,35 @@ copied under its MIT licence (`LICENSE` here is upstream's, unchanged).
   continuously; upstream changes this crate by tens of thousands of lines a month.
 
 Why it is here, and what was measured before deciding: `docs/research/spike-b-wta-on-linux.md`.
+
+## Local changes so far
+
+1. **Linux build** (the spike's change set): `src/linux_compat.rs`, which maps Windows named pipes
+   to Unix sockets and stands in for the `std::os::windows` items the code uses, plus `cfg` gates
+   and small edits in 32 files. Thirty functions that call Win32 are stubbed and do nothing useful
+   yet; the credential read is `todo!()`.
+2. `rust-toolchain.toml`: the channel is `stable`; upstream pins a Microsoft-internal one.
+3. `Cargo.toml`: `license = "MIT"` added; upstream sets no licence field.
+
+## Building and testing
+
+```bash
+cd vendor/intelligent-terminal/tools/wta
+cargo build                      # target/debug/wta
+env -i HOME=/some/scratch/dir RUSTUP_HOME=$HOME/.rustup CARGO_HOME=$HOME/.cargo \
+    PATH=$HOME/.cargo/bin:/usr/bin:/bin TERM=dumb cargo test
+```
+
+Run the tests with a scratch `HOME` and **without** `XDG_CONFIG_HOME` and the other `XDG_*`
+variables: the tests install agent hook bundles under the home directory and expect the default
+locations (setting `XDG_CONFIG_HOME` made 19 more of them fail). The tests also leave
+`wta-resume-probe-*` directories in the crate directory; they are git-ignored and safe to delete.
+
+State on 2026-11-23, Rust 1.100: it builds with 91 warnings (unused Windows imports left by the
+stubs); **3,025 tests pass, 90 fail, 6 are ignored**. The failing ones are listed in
+`linux-failing-tests.txt`; nearly all need `cmd`, PowerShell or `wtcli` fixtures, Windows path
+rules, or a stubbed Win32 call. The licence and source checks pass against the repository's
+`deny.toml` (copy it next to `Cargo.toml` and run `cargo deny check licenses sources`).
+
+It does not talk to smarterterm yet. Upstream reaches its terminal by running `wtcli.exe`; the
+replacement is smarterterm's control socket, which does not exist yet.

@@ -248,6 +248,7 @@ unsafe extern "system" fn console_handler(event: u32) -> i32 {
     i32::from(matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT))
 }
 
+#[cfg(windows)]
 fn install_console_handler() -> Result<()> {
     use windows_sys::Win32::Foundation::ERROR_INVALID_HANDLE;
     use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
@@ -262,8 +263,14 @@ fn install_console_handler() -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(windows))]
+fn install_console_handler() -> Result<()> {
+    Ok(())
+}
+
+#[cfg(windows)]
 fn install_descendant_job() -> Result<()> {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use crate::os_ext::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
         SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -297,5 +304,10 @@ fn install_descendant_job() -> Result<()> {
         // and TerminateProcess. Closing it here would terminate the wrapper.
         std::mem::forget(job);
     }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn install_descendant_job() -> Result<()> {
     Ok(())
 }

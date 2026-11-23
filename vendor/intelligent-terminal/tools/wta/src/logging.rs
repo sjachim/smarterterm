@@ -322,6 +322,7 @@ pub fn init(process: &str) {
 /// via `GetCurrentPackageId` in `IntelligentTerminalPaths.h`, so the Rust
 /// processes and the C++ agent-pane logger resolve to the same
 /// `logs\<pkgver>\` folder.
+#[cfg(windows)]
 pub(crate) fn package_version() -> Option<String> {
     use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
     use windows_sys::Win32::Storage::Packaging::Appx::{GetCurrentPackageId, PACKAGE_ID};
@@ -351,6 +352,11 @@ pub(crate) fn package_version() -> Option<String> {
             v.Major, v.Minor, v.Build, v.Revision
         ))
     }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn package_version() -> Option<String> {
+    None
 }
 
 /// Flush and release the file appender. Must be called once before any
@@ -409,6 +415,7 @@ pub fn shutdown_flush() {
 ///   * While the Ratatui TUI holds the console in raw mode, Ctrl+C arrives as
 ///     a key event (not `CTRL_C_EVENT`), so this handler doesn't normally see
 ///     it and doesn't alter the TUI's Ctrl+C behavior.
+#[cfg(windows)]
 pub fn install_ctrl_handler() {
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_INVALID_HANDLE};
     use windows_sys::Win32::System::Console::{
@@ -473,6 +480,10 @@ pub fn install_ctrl_handler() {
             }
         }
     }
+}
+
+#[cfg(not(windows))]
+pub fn install_ctrl_handler() {
 }
 
 /// Install a panic hook that records the panic to disk, then chains to the

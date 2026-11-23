@@ -55,7 +55,7 @@ const HISTORY_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_
 
 use agent_client_protocol as acp;
 use anyhow::{anyhow, Context, Result};
-use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+use crate::named_pipe::{NamedPipeServer, ServerOptions};
 use tokio::sync::{mpsc, watch, Mutex, OnceCell};
 use tokio::task::LocalSet;
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
@@ -5175,11 +5175,14 @@ impl PipeSecurity {
 
 impl Drop for PipeSecurity {
     fn drop(&mut self) {
-        if !self.psd.is_null() {
-            // LocalFree takes/returns HLOCAL (= *mut c_void); ignore the
-            // (null on success) return.
-            unsafe {
-                windows_sys::Win32::Foundation::LocalFree(self.psd);
+        #[cfg(windows)]
+        {
+            if !self.psd.is_null() {
+                // LocalFree takes/returns HLOCAL (= *mut c_void); ignore the
+                // (null on success) return.
+                unsafe {
+                    windows_sys::Win32::Foundation::LocalFree(self.psd);
+                }
             }
         }
     }
@@ -5254,6 +5257,7 @@ fn current_user_sid_string() -> Option<String> {
 ///
 /// Returns `None` (caller falls back to the default ACL) on any failure;
 /// hardening should never be the reason the master can't start.
+#[cfg(windows)]
 fn build_pipe_security_attributes() -> Option<PipeSecurity> {
     use windows_sys::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -5291,6 +5295,11 @@ fn build_pipe_security_attributes() -> Option<PipeSecurity> {
         bInheritHandle: 0,
     };
     Some(PipeSecurity { sa, psd })
+}
+
+#[cfg(not(windows))]
+fn build_pipe_security_attributes() -> Option<PipeSecurity> {
+    None
 }
 
 /// Create one named-pipe server instance, applying `security` when

@@ -3092,7 +3092,7 @@ pub async fn run_acp_client_over_pipe(
             MASTER_PIPE_BACKOFF_MS
         };
         loop {
-            match tokio::net::windows::named_pipe::ClientOptions::new().open(&pipe_name) {
+            match crate::named_pipe::ClientOptions::new().open(&pipe_name) {
                 Ok(pipe) => {
                     // Always log the connect milestone at info (not just on
                     // retry) so a clean helper→master connect is visible in

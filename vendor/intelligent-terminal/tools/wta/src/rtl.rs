@@ -44,6 +44,7 @@ const LOCALE_RETURN_NUMBER: u32 = 0x20000000;
 /// `qps-plocm` -> RTL, `qps-ploc` / `qps-ploca` -> LTR. No list of
 /// "RTL languages" is hardcoded here; the Windows locale database is
 /// the source of truth.
+#[cfg(windows)]
 pub fn is_rtl_locale(locale: &str) -> bool {
     if locale.is_empty() {
         return false;
@@ -66,6 +67,13 @@ pub fn is_rtl_locale(locale: &str) -> bool {
     };
 
     chars_written > 0 && value == 1
+}
+
+#[cfg(not(windows))]
+pub fn is_rtl_locale(locale: &str) -> bool {
+    let lang = locale.split('-').next().unwrap_or("");
+    locale.eq_ignore_ascii_case("qps-plocm")
+        || matches!(lang, "ar" | "he" | "fa" | "ur" | "ug")
 }
 
 /// Returns `Alignment::Right` when `locale` is RTL (per the OS),

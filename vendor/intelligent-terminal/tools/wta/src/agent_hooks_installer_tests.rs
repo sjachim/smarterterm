@@ -498,7 +498,7 @@ fn antigravity_staging_cleanup_removes_successful_and_partial_copies() {
 #[test]
 #[cfg(windows)]
 fn antigravity_staging_cleanup_reports_errors_without_hiding_install_failure() {
-    use std::os::windows::fs::OpenOptionsExt;
+    use crate::os_ext::fs::OpenOptionsExt;
 
     for install_failed in [false, true] {
         let home = antigravity_test_home("staging-cleanup-error");
@@ -1498,7 +1498,7 @@ fn hook_bridge_on_path() -> bool {
 /// Runs a command line the way a CLI would dispatch it. Returns `None` when the
 /// shell is unavailable on this machine.
 fn run_hook_command(shell: HookShell, command: &str) -> Option<std::process::Output> {
-    use std::os::windows::process::CommandExt;
+    use crate::os_ext::process::CommandExt;
 
     let mut spawned = match shell {
         HookShell::PowerShell => {

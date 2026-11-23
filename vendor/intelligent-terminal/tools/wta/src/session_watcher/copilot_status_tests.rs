@@ -1,5 +1,5 @@
 use super::*;
-use std::os::windows::fs::OpenOptionsExt;
+use crate::os_ext::fs::OpenOptionsExt;
 
 struct Fixture {
     root: PathBuf,

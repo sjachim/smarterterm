@@ -44,6 +44,11 @@ Rust comes from rustup (`~/.cargo/bin`; run `. ~/.cargo/env` in a shell that pre
   which runs it on a private Xvfb display and saves a screenshot.
 - `cargo run --release -p st-core --example throughput` — emulator speed without rendering.
 
+`vendor/intelligent-terminal/` is upstream's agent orchestrator, vendored and being ported to Linux.
+It is outside the Cargo workspace: build and test it from `vendor/intelligent-terminal/tools/wta`
+as `VENDORED.md` there describes. Keep local changes small and `cfg`-gated so upstream can be
+re-synced; never reformat or reorganise upstream files.
+
 ## Conventions
 
 - Only `st-core` may depend on `wezterm-term`; everything else uses `st_core::Emulator` and its types.

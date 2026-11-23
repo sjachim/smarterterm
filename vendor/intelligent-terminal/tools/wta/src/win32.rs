@@ -174,7 +174,7 @@ pub(crate) fn read_paste_string_from_clipboard() -> std::io::Result<String> {
 /// Must be called while the clipboard is already open.
 #[cfg(windows)]
 pub(crate) unsafe fn clipboard_file_path_from_open_clipboard() -> Option<std::path::PathBuf> {
-    use std::os::windows::ffi::OsStringExt;
+    use crate::os_ext::ffi::OsStringExt;
     use windows_sys::Win32::System::DataExchange::{GetClipboardData, IsClipboardFormatAvailable};
     use windows_sys::Win32::UI::Shell::DragQueryFileW;
 

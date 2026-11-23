@@ -33,6 +33,7 @@ fn session_root() -> Option<PathBuf> {
     home.is_absolute().then(|| home.join("session-state"))
 }
 
+#[cfg(windows)]
 fn native_process(pid: u32) -> Result<Option<Process>, ProbeError> {
     use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
     use windows_sys::Win32::System::Threading::{
@@ -92,6 +93,12 @@ fn native_process(pid: u32) -> Result<Option<Process>, ProbeError> {
     }
 }
 
+#[cfg(not(windows))]
+fn native_process(pid: u32) -> Result<Option<Process>, ProbeError> {
+    let _ = pid;
+    Err(ProbeError::Unavailable)
+}
+
 fn marker_process(
     name: &str,
     bytes: &[u8],
@@ -144,7 +151,7 @@ fn optional_io<T>(result: std::io::Result<T>) -> Result<Option<T>, ProbeError> {
 }
 
 fn held_lease(path: &Path, created: SystemTime) -> Result<Option<SystemTime>, ProbeError> {
-    use std::os::windows::fs::OpenOptionsExt;
+    use crate::os_ext::fs::OpenOptionsExt;
     let Some(metadata) = optional_io(std::fs::metadata(path))? else {
         return Ok(None);
     };

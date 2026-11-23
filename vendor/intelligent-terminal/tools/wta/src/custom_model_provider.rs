@@ -345,6 +345,7 @@ fn clear_sensitive_bytes(bytes: &mut [u8]) {
     compiler_fence(Ordering::SeqCst);
 }
 
+#[cfg(windows)]
 fn read_api_key(credential_resource: &str, credential_id: &str) -> Result<Option<SensitiveString>> {
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_NOT_FOUND};
     use windows_sys::Win32::Security::Credentials::{
@@ -385,6 +386,12 @@ fn read_api_key(credential_resource: &str, credential_id: &str) -> Result<Option
         bail!("model provider credential is empty");
     }
     Ok(Some(api_key))
+}
+
+#[cfg(not(windows))]
+fn read_api_key(credential_resource: &str, credential_id: &str) -> Result<Option<SensitiveString>> {
+    let _ = (credential_resource, credential_id);
+    todo!("spike: Secret Service lookup")
 }
 
 #[cfg(test)]

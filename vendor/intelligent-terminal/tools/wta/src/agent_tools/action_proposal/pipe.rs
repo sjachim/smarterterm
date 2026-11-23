@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::windows::named_pipe::NamedPipeServer;
+use crate::named_pipe::NamedPipeServer;
 use tokio::sync::{mpsc, oneshot};
 
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -553,7 +553,7 @@ mod tests {
             assert!(event_manager.resolve_final(&proposal_id, ProposalFinalStatus::Confirmed));
         };
         let client_future = async move {
-            let client = tokio::net::windows::named_pipe::ClientOptions::new()
+            let client = crate::named_pipe::ClientOptions::new()
                 .open(&pipe_name)
                 .unwrap();
             let (read_half, mut write_half) = tokio::io::split(client);

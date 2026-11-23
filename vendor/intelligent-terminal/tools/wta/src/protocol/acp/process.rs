@@ -1,6 +1,8 @@
 //! Ownership and confirmed cleanup of ACP launchers and their descendants.
 
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use crate::os_ext::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+#[cfg(not(windows))]
+use crate::os_ext::process::{ChildExt as _, CommandExt as _};
 use std::process::ExitStatus;
 use std::time::Duration;
 
@@ -20,6 +22,10 @@ use windows_sys::Win32::System::Threading::{
     OpenThread, ResumeThread, CREATE_NO_WINDOW, CREATE_SUSPENDED, THREAD_SUSPEND_RESUME,
 };
 
+#[cfg(not(windows))]
+pub(crate) fn configure_child_error_reporting() {}
+
+#[cfg(windows)]
 pub(crate) fn configure_child_error_reporting() {
     #[link(name = "kernel32")]
     extern "system" {
@@ -35,6 +41,31 @@ pub(crate) fn configure_child_error_reporting() {
 
 pub(crate) struct ProcessJob(OwnedHandle);
 
+#[cfg(not(windows))]
+impl ProcessJob {
+    /// SPIKE: a process group stands in for the Job object; the shim handle holds its id.
+    pub(crate) fn spawn(
+        command: &mut tokio::process::Command,
+    ) -> Result<(tokio::process::Child, Self)> {
+        command.process_group(0);
+        let child = command.spawn().context("spawn contained ACP server")?;
+        let pid = child.id().ok_or_else(|| anyhow!("ACP child has no PID"))?;
+        let job = Self(unsafe { OwnedHandle::from_raw_handle(pid as usize as *mut _) });
+        Ok((child, job))
+    }
+
+    pub(crate) async fn terminate(&self) -> Result<()> {
+        let group = format!("-{}", self.0.as_raw_handle() as usize);
+        let _ = tokio::process::Command::new("kill")
+            .args(["-KILL", "--", &group])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await;
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
 impl ProcessJob {
     pub(crate) fn spawn(
         command: &mut tokio::process::Command,
@@ -153,7 +184,7 @@ impl AgentProcess {
     }
 
     #[cfg(test)]
-    pub(crate) fn raw_handle(&self) -> Option<std::os::windows::io::RawHandle> {
+    pub(crate) fn raw_handle(&self) -> Option<crate::os_ext::io::RawHandle> {
         self.child.raw_handle()
     }
 
@@ -234,6 +265,7 @@ impl AgentProcess {
     }
 }
 
+#[cfg(windows)]
 fn resume_suspended_child(pid: u32) -> Result<()> {
     // SAFETY: snapshots and thread handles are owned; only a thread belonging
     // to the exact still-suspended child is resumed.
@@ -265,6 +297,12 @@ fn resume_suspended_child(pid: u32) -> Result<()> {
         }
     }
     Err(anyhow!("suspended ACP child has no primary thread"))
+}
+
+#[cfg(not(windows))]
+fn resume_suspended_child(pid: u32) -> Result<()> {
+    let _ = pid;
+    Ok(())
 }
 
 pub(crate) fn wsl_process_script(script: &str, marker: &str) -> String {

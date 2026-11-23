@@ -86,7 +86,7 @@ fn probe_version(executable: &str) -> Result<String, String> {
 }
 
 fn probe_version_with_timeout(executable: &str, timeout: Duration) -> Result<String, String> {
-    use std::os::windows::process::CommandExt;
+    use crate::os_ext::process::CommandExt;
     use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
 
     let job = ProbeJob::new()?;
@@ -108,7 +108,7 @@ fn probe_version_with_timeout(executable: &str, timeout: Duration) -> Result<Str
     #[cfg(test)]
     tests::PROBE_PROCESS_OBSERVER.with(|observer| {
         if let Some(sender) = observer.take() {
-            use std::os::windows::io::AsHandle;
+            use crate::os_ext::io::AsHandle;
             let handle = child
                 .as_handle()
                 .try_clone_to_owned()
@@ -168,6 +168,7 @@ fn probe_version_with_timeout(executable: &str, timeout: Duration) -> Result<Str
 struct ProbeJob(windows_sys::Win32::Foundation::HANDLE);
 
 impl ProbeJob {
+    #[cfg(windows)]
     fn new() -> Result<Self, String> {
         use windows_sys::Win32::System::JobObjects::*;
         // SAFETY: the handle is immediately owned and never inherited; limits
@@ -199,8 +200,14 @@ impl ProbeJob {
         }
     }
 
+    #[cfg(not(windows))]
+    fn new() -> Result<Self, String> {
+        Ok(Self(std::ptr::null_mut()))
+    }
+
+    #[cfg(windows)]
     fn assign(&self, child: &std::process::Child) -> Result<(), String> {
-        use std::os::windows::io::AsRawHandle;
+        use crate::os_ext::io::AsRawHandle;
         // SAFETY: both handles remain live, and the exact child is suspended
         // until assignment, so all shim descendants inherit the private job.
         if unsafe {
@@ -217,10 +224,17 @@ impl ProbeJob {
         }
         Ok(())
     }
+
+    #[cfg(not(windows))]
+    fn assign(&self, child: &std::process::Child) -> Result<(), String> {
+        let _ = child;
+        Ok(())
+    }
 }
 
+#[cfg(windows)]
 fn resume_probe_child(pid: u32) -> Result<(), String> {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use crate::os_ext::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
@@ -278,11 +292,20 @@ fn resume_probe_child(pid: u32) -> Result<(), String> {
     Err("OpenCode suspended probe has no primary thread".into())
 }
 
+#[cfg(not(windows))]
+fn resume_probe_child(pid: u32) -> Result<(), String> {
+    let _ = pid;
+    Ok(())
+}
+
 impl Drop for ProbeJob {
     fn drop(&mut self) {
-        // Closing this non-inherited handle terminates this probe's job only.
-        unsafe {
-            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        #[cfg(windows)]
+        {
+            // Closing this non-inherited handle terminates this probe's job only.
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(self.0);
+            }
         }
     }
 }
@@ -675,7 +698,7 @@ mod tests {
     use super::*;
 
     thread_local! {
-        pub(super) static PROBE_PROCESS_OBSERVER: std::cell::Cell<Option<std::sync::mpsc::Sender<std::os::windows::io::OwnedHandle>>> =
+        pub(super) static PROBE_PROCESS_OBSERVER: std::cell::Cell<Option<std::sync::mpsc::Sender<crate::os_ext::io::OwnedHandle>>> =
             const { std::cell::Cell::new(None) };
     }
 
@@ -879,7 +902,7 @@ mod tests {
 
     #[test]
     fn version_probe_runs_the_resolved_shim_and_bounds_its_descendants() {
-        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use crate::os_ext::io::{AsRawHandle, FromRawHandle, OwnedHandle};
         use windows_sys::Win32::Foundation::{
             ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
         };

@@ -2,8 +2,8 @@
 // Licensed under the MIT license.
 
 use std::ffi::OsStr;
-use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use crate::os_ext::ffi::OsStrExt;
+use crate::os_ext::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
 use anyhow::{Context, Result};
 use tokio::sync::Notify;
@@ -31,6 +31,7 @@ impl ShutdownSignal {
         Self::open(&name).map(Some)
     }
 
+    #[cfg(windows)]
     fn open(name: &OsStr) -> Result<Self> {
         let name: Vec<u16> = name.encode_wide().chain(Some(0)).collect();
         // SAFETY: name is NUL-terminated and the successful handle is adopted once.
@@ -63,6 +64,12 @@ impl ShutdownSignal {
         })
     }
 
+    #[cfg(not(windows))]
+    fn open(name: &OsStr) -> Result<Self> {
+        let _ = name;
+        anyhow::bail!("spike: no shutdown event on this platform")
+    }
+
     pub(super) async fn requested(&self) {
         if let Some(notification) = &self.notification {
             notification.notified().await;
@@ -77,17 +84,20 @@ unsafe extern "system" fn on_shutdown(context: *mut std::ffi::c_void, _: bool) {
 
 impl Drop for ShutdownSignal {
     fn drop(&mut self) {
-        // SAFETY: wait is a successful registration; INVALID_HANDLE_VALUE
-        // waits for callbacks before the event and Notify are released.
-        if unsafe { UnregisterWaitEx(self.wait, INVALID_HANDLE_VALUE) } == 0 {
-            tracing::error!(
-                target: "master",
-                error = %std::io::Error::last_os_error(),
-                "failed to drain master shutdown wait"
-            );
-            // An undrained callback must never observe freed context.
-            if let Some(notification) = self.notification.take() {
-                std::mem::forget(notification);
+        #[cfg(windows)]
+        {
+            // SAFETY: wait is a successful registration; INVALID_HANDLE_VALUE
+            // waits for callbacks before the event and Notify are released.
+            if unsafe { UnregisterWaitEx(self.wait, INVALID_HANDLE_VALUE) } == 0 {
+                tracing::error!(
+                    target: "master",
+                    error = %std::io::Error::last_os_error(),
+                    "failed to drain master shutdown wait"
+                );
+                // An undrained callback must never observe freed context.
+                if let Some(notification) = self.notification.take() {
+                    std::mem::forget(notification);
+                }
             }
         }
     }

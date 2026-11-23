@@ -810,6 +810,7 @@ fn relative_age(t: SystemTime) -> String {
 /// `DATE_LONGDATE` (e.g. "Wednesday, May 22, 2026" en-US; the OS-correct
 /// long-date form for every other locale). Returns "—" for pre-epoch /
 /// unreadable timestamps and an ISO fallback if the OS call fails.
+#[cfg(windows)]
 fn format_calendar_date(t: SystemTime) -> String {
     let secs = match t.duration_since(UNIX_EPOCH) {
         Ok(d) => d.as_secs() as i64,
@@ -859,6 +860,16 @@ fn format_calendar_date(t: SystemTime) -> String {
         // ISO fallback if the OS call fails for any reason.
         format!("{:04}-{:02}-{:02}", y, m, d)
     }
+}
+
+#[cfg(not(windows))]
+fn format_calendar_date(t: SystemTime) -> String {
+    let secs = match t.duration_since(UNIX_EPOCH) {
+        Ok(d) => d.as_secs() as i64,
+        Err(_) => return "—".to_string(),
+    };
+    let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
+    format!("{:04}-{:02}-{:02}", y, m, d)
 }
 
 /// Civil date from days since the Unix epoch (1970-01-01).

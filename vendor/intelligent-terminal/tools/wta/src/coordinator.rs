@@ -1308,6 +1308,10 @@ fn resolve_delegate_runtime_commandline(
 /// .exe files and shells (cmd, powershell, pwsh) don't need wrapping.
 /// Bare names like "codex" need wrapping if they resolve to .cmd/.bat on PATH.
 fn needs_cmd_wrapper(command: &str) -> bool {
+    // SPIKE: there is no cmd.exe to wrap with; exec the program directly.
+    if cfg!(not(windows)) {
+        return false;
+    }
     let unquoted = command.trim_matches('"');
     let lower = unquoted.to_ascii_lowercase();
 
@@ -2024,7 +2028,7 @@ mod tests {
     use crate::shell::wt_channel::WtChannel;
     use crate::shell::ShellManager;
     use serde_json::json;
-    use std::os::windows::process::CommandExt;
+    use crate::os_ext::process::CommandExt;
     use std::sync::{Arc, Mutex};
     use tokio::sync::mpsc;
 

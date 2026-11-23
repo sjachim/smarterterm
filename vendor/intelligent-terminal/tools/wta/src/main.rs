@@ -52,6 +52,16 @@ mod usage;
 mod win32;
 mod wt_protocol_events;
 
+// SPIKE: platform switch for the two Windows-only std/tokio surfaces.
+#[cfg(not(windows))]
+mod linux_compat;
+#[cfg(not(windows))]
+pub(crate) use linux_compat::{named_pipe, os_ext};
+#[cfg(windows)]
+pub(crate) use std::os::windows as os_ext;
+#[cfg(windows)]
+pub(crate) use tokio::net::windows::named_pipe;
+
 use anyhow::Result;
 use clap::Parser;
 

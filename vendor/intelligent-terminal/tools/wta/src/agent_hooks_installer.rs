@@ -920,13 +920,17 @@ struct HookMutationMutex(windows_sys::Win32::Foundation::HANDLE);
 
 impl Drop for HookMutationMutex {
     fn drop(&mut self) {
-        unsafe {
-            windows_sys::Win32::System::Threading::ReleaseMutex(self.0);
-            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        #[cfg(windows)]
+        {
+            unsafe {
+                windows_sys::Win32::System::Threading::ReleaseMutex(self.0);
+                windows_sys::Win32::Foundation::CloseHandle(self.0);
+            }
         }
     }
 }
 
+#[cfg(windows)]
 fn acquire_hook_mutation_mutex() -> Result<HookMutationMutex, String> {
     use windows_sys::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
@@ -949,6 +953,11 @@ fn acquire_hook_mutation_mutex() -> Result<HookMutationMutex, String> {
         }
         Err("timed out waiting for another agent hook update".to_string())
     }
+}
+
+#[cfg(not(windows))]
+fn acquire_hook_mutation_mutex() -> Result<HookMutationMutex, String> {
+    Ok(HookMutationMutex(std::ptr::null_mut()))
 }
 
 /// Ensure every installed CLI in `scope` has a complete, current hook bridge.
@@ -3268,7 +3277,7 @@ fn run_plugin_cli_capture_with_env(
 
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
+        use crate::os_ext::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }

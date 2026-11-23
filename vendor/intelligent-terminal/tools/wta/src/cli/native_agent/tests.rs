@@ -606,7 +606,7 @@ fn wrapper_inherits_streams_environment_cwd_and_child_status() {
 
 #[test]
 fn ctrl_c_reaches_child_without_terminating_wrapper() {
-    use std::os::windows::process::CommandExt;
+    use crate::os_ext::process::CommandExt;
     use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
     let output = Command::new(std::env::current_exe().unwrap())
         .args(fixture_args())
@@ -621,7 +621,7 @@ fn ctrl_c_reaches_child_without_terminating_wrapper() {
 #[test]
 fn terminating_wrapper_reaps_only_owned_descendants() {
     use std::io::BufRead;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use crate::os_ext::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::System::Threading::{
         OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,

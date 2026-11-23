@@ -95,6 +95,7 @@ pub(super) fn read() -> Result<Policy> {
     resolve(read_value)
 }
 
+#[cfg(windows)]
 fn read_value(hive: Hive, name: &str, kind: u32) -> Result<Option<Vec<u8>>> {
     use windows_sys::Win32::Foundation::{
         ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
@@ -155,6 +156,12 @@ fn read_value(hive: Hive, name: &str, kind: u32) -> Result<Option<Vec<u8>>> {
     }
     bytes.truncate(size as usize);
     Ok(Some(bytes))
+}
+
+#[cfg(not(windows))]
+fn read_value(hive: Hive, name: &str, kind: u32) -> Result<Option<Vec<u8>>> {
+    let _ = (hive, name, kind);
+    Ok(None)
 }
 
 #[cfg(test)]

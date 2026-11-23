@@ -321,9 +321,9 @@ pub(crate) async fn register_launched(
 
 async fn connect_master_pipe(
     master: &str,
-) -> Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+) -> Result<crate::named_pipe::NamedPipeClient> {
     connect_master_pipe_with(master, |pipe| {
-        tokio::net::windows::named_pipe::ClientOptions::new().open(pipe)
+        crate::named_pipe::ClientOptions::new().open(pipe)
     })
     .await
 }

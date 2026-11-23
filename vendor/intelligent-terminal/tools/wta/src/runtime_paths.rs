@@ -71,8 +71,9 @@ fn resolve_root(package_subdir: &[&str]) -> Option<PathBuf> {
 /// `Microsoft.IntelligentTerminal_8wekyb3d8bbwe` for the store family), or
 /// `None` when the process has no package identity (unpackaged) or the OS
 /// call fails for any other reason.
+#[cfg(windows)]
 pub(crate) fn current_package_family_name() -> Option<std::ffi::OsString> {
-    use std::os::windows::ffi::OsStringExt;
+    use crate::os_ext::ffi::OsStringExt;
     use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
     use windows_sys::Win32::Storage::Packaging::Appx::GetCurrentPackageFamilyName;
 
@@ -98,6 +99,11 @@ pub(crate) fn current_package_family_name() -> Option<std::ffi::OsString> {
         return None;
     }
     Some(std::ffi::OsString::from_wide(&buf[..end]))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn current_package_family_name() -> Option<std::ffi::OsString> {
+    None
 }
 
 pub fn runtime_prompt_root() -> Option<PathBuf> {

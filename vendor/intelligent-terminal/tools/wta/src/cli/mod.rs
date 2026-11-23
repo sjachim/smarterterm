@@ -13,9 +13,9 @@ use args::{Command, HooksAction, SessionsAction};
 
 async fn open_named_pipe(
     pipe_name: &str,
-) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+) -> std::io::Result<crate::named_pipe::NamedPipeClient> {
     retry_named_pipe_open(pipe_name, || {
-        std::future::ready(tokio::net::windows::named_pipe::ClientOptions::new().open(pipe_name))
+        std::future::ready(crate::named_pipe::ClientOptions::new().open(pipe_name))
     })
     .await
 }
@@ -236,7 +236,7 @@ mod pipe_tests {
     #[tokio::test(start_paused = true)]
     async fn busy_pipe_retries_past_the_previous_session_connect_window() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::windows::named_pipe::{ClientOptions, ServerOptions};
+        use crate::named_pipe::{ClientOptions, ServerOptions};
 
         let name = format!(r"\\.\pipe\wta-retry-test-{}", uuid::Uuid::new_v4());
         let server = ServerOptions::new()

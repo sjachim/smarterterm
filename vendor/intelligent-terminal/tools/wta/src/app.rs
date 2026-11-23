@@ -7850,7 +7850,7 @@ impl App {
         // Fire-and-forget: spawn hidden, don't wait.
         #[cfg(windows)]
         {
-            use std::os::windows::process::CommandExt;
+            use crate::os_ext::process::CommandExt;
             cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
         }
         let _ = cmd.spawn();

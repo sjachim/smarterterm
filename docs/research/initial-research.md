@@ -655,9 +655,9 @@ section 13.1):
 
 Still open:
 
-3a. **How to carry the fork**: vendor `tools/wta` into this repository as a crate (about 95,000 lines
-   of product code and 116,000 of tests, with a `NOTICE.md` entry), or keep it in a separate
-   repository this one builds from? And should the Linux layer be offered upstream?
+3a. **Whether to offer the Linux layer upstream.** Where the fork lives is settled: Szymon chose on
+   2026-11-23 to vendor it, and it is in `vendor/intelligent-terminal/` (import commit, then the
+   Linux change set; `VENDORED.md` there).
 4. **Baseline**: Ubuntu 24.04 (GTK 4.14, libadwaita 1.5), or allow 26.04-only APIs?
 5. **libadwaita**: settled in practice, `st-app` uses it restyled (section 19).
 6. **Rich-block protocol**: a private OSC as sketched, or adopt an existing convention if one exists?

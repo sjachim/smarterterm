@@ -9372,7 +9372,7 @@ mod native_resume_transport_tests {
         classify_wtcli_output, native_profile_resume_result, request_outcome_unknown,
         WtcliOneShotError,
     };
-    use std::os::windows::process::ExitStatusExt;
+    use crate::os_ext::process::ExitStatusExt;
 
     fn process_result(code: u32, stdout: &str) -> anyhow::Result<serde_json::Value> {
         classify_wtcli_output(

@@ -11,6 +11,7 @@ Add an entry in the same commit that brings the material in.
 |---|---|---|---|---|
 | The 16 built-in colour schemes (names and colour values) | `src/cascadia/TerminalSettingsModel/defaults.json` in [microsoft/terminal](https://github.com/microsoft/terminal), commit `6112babeee12` | MIT | Copyright (c) Microsoft Corporation. All rights reserved. | `crates/st-settings/src/default-schemes.json` |
 | A patch against `tools/wta` (it quotes upstream source as context and changed lines) | [microsoft/intelligent-terminal](https://github.com/microsoft/intelligent-terminal), commit `0fe42594d656` | MIT | Copyright (c) Microsoft Corporation. All rights reserved. | `docs/research/spike-b/wta-linux-port.diff` (research record, not built) |
+| The Rust agent orchestrator `tools/wta` and `dep/telemetry/ProjectTelemetry.h`, about 252,000 lines, then modified for Linux | [microsoft/intelligent-terminal](https://github.com/microsoft/intelligent-terminal), commit `0fe42594d656` | MIT (`vendor/intelligent-terminal/LICENSE`) | Copyright (c) Microsoft Corporation. All rights reserved. | `vendor/intelligent-terminal/` (see `VENDORED.md` there) |
 
 ## Design references (no code copied)
 

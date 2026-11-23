@@ -1,4 +1,4 @@
-use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+use crate::named_pipe::{NamedPipeServer, ServerOptions};
 
 pub struct PipeSecurity {
     sa: windows_sys::Win32::Security::SECURITY_ATTRIBUTES,
@@ -13,14 +13,18 @@ impl PipeSecurity {
 
 impl Drop for PipeSecurity {
     fn drop(&mut self) {
-        if !self.psd.is_null() {
-            unsafe {
-                windows_sys::Win32::Foundation::LocalFree(self.psd);
+        #[cfg(windows)]
+        {
+            if !self.psd.is_null() {
+                unsafe {
+                    windows_sys::Win32::Foundation::LocalFree(self.psd);
+                }
             }
         }
     }
 }
 
+#[cfg(windows)]
 pub fn build() -> Option<PipeSecurity> {
     use windows_sys::Win32::Security::Authorization::{
         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -54,6 +58,15 @@ pub fn build() -> Option<PipeSecurity> {
             bInheritHandle: 0,
         },
         psd,
+    })
+}
+
+#[cfg(not(windows))]
+pub fn build() -> Option<PipeSecurity> {
+    // Socket mode 0600 in linux_compat stands in for the ACL.
+    Some(PipeSecurity {
+        sa: unsafe { std::mem::zeroed() },
+        psd: std::ptr::null_mut(),
     })
 }
 

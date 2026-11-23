@@ -175,7 +175,7 @@ fn publish_command(exe: &std::path::Path) -> std::process::Command {
     command.arg("publish").arg("--stdin").arg("--existing-only");
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
+        use crate::os_ext::process::CommandExt;
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
     command

@@ -948,7 +948,7 @@ mod tests {
 
     #[tokio::test]
     async fn failed_acp_startup_reclaims_the_owned_descendant_before_returning() {
-        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use crate::os_ext::io::{AsRawHandle, FromRawHandle, OwnedHandle};
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
         use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
         use windows_sys::Win32::System::JobObjects::{

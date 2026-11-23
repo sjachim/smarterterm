@@ -964,13 +964,17 @@ struct CopilotInstallMutex(windows_sys::Win32::Foundation::HANDLE);
 
 impl Drop for CopilotInstallMutex {
     fn drop(&mut self) {
-        unsafe {
-            windows_sys::Win32::System::Threading::ReleaseMutex(self.0);
-            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        #[cfg(windows)]
+        {
+            unsafe {
+                windows_sys::Win32::System::Threading::ReleaseMutex(self.0);
+                windows_sys::Win32::Foundation::CloseHandle(self.0);
+            }
         }
     }
 }
 
+#[cfg(windows)]
 async fn acquire_copilot_install_mutex() -> Result<CopilotInstallMutex, String> {
     use windows_sys::Win32::Foundation::{
         WAIT_ABANDONED, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
@@ -1008,6 +1012,11 @@ async fn acquire_copilot_install_mutex() -> Result<CopilotInstallMutex, String> 
     }
 }
 
+#[cfg(not(windows))]
+async fn acquire_copilot_install_mutex() -> Result<CopilotInstallMutex, String> {
+    Ok(CopilotInstallMutex(std::ptr::null_mut()))
+}
+
 fn install_uncertainty_path(agent_id: &str) -> Option<std::path::PathBuf> {
     crate::runtime_paths::intelligent_terminal_root()
         .map(|root| root.join(format!("{agent_id}-install-uncertain")))
@@ -1037,8 +1046,9 @@ fn clear_install_uncertainty(agent_id: &str) {
 
 /// Read PATH from the Windows registry (system + user), picking up programs
 /// installed after this process started.
+#[cfg(windows)]
 fn fresh_path() -> String {
-    use std::os::windows::ffi::OsStringExt;
+    use crate::os_ext::ffi::OsStringExt;
 
     fn read_reg_path(
         hkey: windows_sys::Win32::System::Registry::HKEY,
@@ -1101,9 +1111,15 @@ fn fresh_path() -> String {
     }
 }
 
+#[cfg(not(windows))]
+fn fresh_path() -> String {
+    std::env::var("PATH").unwrap_or_default()
+}
+
 /// Expand %VAR% references using Win32 ExpandEnvironmentStringsW.
+#[cfg(windows)]
 fn expand_env_vars(s: &str) -> Option<String> {
-    use std::os::windows::ffi::OsStringExt;
+    use crate::os_ext::ffi::OsStringExt;
 
     let wide: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
     let needed = unsafe {
@@ -1132,6 +1148,11 @@ fn expand_env_vars(s: &str) -> Option<String> {
     let len = (written as usize).saturating_sub(1);
     let os_str = std::ffi::OsString::from_wide(&out[..len]);
     Some(os_str.to_string_lossy().to_string())
+}
+
+#[cfg(not(windows))]
+fn expand_env_vars(s: &str) -> Option<String> {
+    Some(s.to_string())
 }
 
 #[cfg(test)]
@@ -1339,7 +1360,7 @@ mod tests {
     }
 
     fn probe_output(exit_code: u32, stdout: &str) -> std::process::Output {
-        use std::os::windows::process::ExitStatusExt;
+        use crate::os_ext::process::ExitStatusExt;
         std::process::Output {
             status: std::process::ExitStatus::from_raw(exit_code),
             stdout: stdout.as_bytes().to_vec(),
