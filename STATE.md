@@ -12,7 +12,7 @@ and good integration with Gemini, OpenAI, Claude and Grok. MIT-licensed.
 M1 (one working terminal) is functionally complete and M2 is well under way: `smarterterm` has tabs in
 a Windows-Terminal-style title bar, split panes, a command palette, and profiles, colour schemes and
 key bindings read from a Windows-Terminal-format `settings.json`, and a control socket with the
-`stctl` command-line tool, including an event stream. 58 tests pass, lints and `cargo deny` clean. Szymon ran the
+`stctl` command-line tool, including an event stream. 59 tests pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs, panes, profiles, the palette
 and `stctl` (list-panes from inside a pane) all worked for him; the event stream and the WTA vendoring
 have only been verified on a private Xvfb display. Upstream's agent orchestrator
@@ -138,8 +138,11 @@ all committed; no `main` branch and no remote yet.
   scratch directory is too long; `/tmp/claude-1000/strt` works).
 - `TerminalView` must store a new title before calling the title callback, which reads `title()`.
 - `stctl listen` must flush after every line: its output is a pipe, not a terminal.
-- A program started with `cargo run` passes cargo's variables on; `st-pty` strips them (`RUSTUP_TOOLCHAIN`,
-  `CARGO_PKG_*`, …) so they do not reach the user's shells. `LD_LIBRARY_PATH`, which cargo also extends, is left.
+- A program started with `cargo run` passes cargo's variables on; `st-pty` strips them (`RUSTUP_TOOLCHAIN*`,
+  `CARGO_PKG_*`, …) and removes cargo's entries (the `target` directory, rustup's toolchains) from
+  `LD_LIBRARY_PATH`, so neither reaches the user's shells. `CARGO_HOME` and `RUSTUP_HOME` are left alone.
+- With two smarterterms running, `stctl` outside a pane needs `SMARTERTERM_SOCKET`; inside a pane it is set.
+- `cargo install --path crates/stctl` copies the binary: after changing `stctl`, reinstall with `--force`.
 - Clipboard checks on Xvfb: `xclip -o -selection primary|clipboard` with `DISPLAY=:<n>` while the app runs.
 - Image protocols need the pixel size of the grid in `TerminalSize`, or images get no cells.
 - On Linux, reading a PTY master returns EIO (not EOF) once the child has exited: treat it as end of output.
@@ -171,7 +174,7 @@ all committed; no `main` branch and no remote yet.
   tabs, profile menu, `run()` for actions, key lookup), `palette.rs` (command palette), `panes.rs` (pane tree). `cargo run -p st-app [-- -e PROGRAM ARGS]`.
 - `tools/xvfb-shot.sh <display> <seconds> <out.png> [program]` — run on a private Xvfb display and screenshot
   (verified 2026-11-23). Synthetic keys: `python3 -I ~/src/waypointz/tools/xdo.py` with `DISPLAY=:<n>` (XTest; xdotool is not installed).
-- `cargo test --workspace` (58 pass) · `cargo clippy --workspace --all-targets` (clean) · `cargo deny check` (all ok)
+- `cargo test --workspace` (59 pass) · `cargo clippy --workspace --all-targets` (clean) · `cargo deny check` (all ok)
   · `cargo run --release -p st-core --example throughput` — all verified 2026-11-23.
 - `vendor/intelligent-terminal/` — upstream's WTA: `VENDORED.md` (source, local changes, how to build and test),
   `linux-failing-tests.txt` (the 90 tests still failing on Linux), `tools/wta/` (the crate).

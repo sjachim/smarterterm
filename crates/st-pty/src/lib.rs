@@ -4,8 +4,9 @@
 //! what the program prints (to feed the emulator) and what it should receive (keyboard input and
 //! the emulator's replies to queries).
 
+use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -93,6 +94,18 @@ pub fn spawn(command: &Command, geometry: PtyGeometry) -> Result<Spawned> {
             builder.env_remove(&key);
         }
     }
+    // cargo also puts its build directories and the toolchain's libraries on the library search
+    // path. Take those entries out again, and only those.
+    if std::env::var_os("CARGO").is_some()
+        && let Some(path) = std::env::var_os("LD_LIBRARY_PATH")
+    {
+        let exe = std::env::current_exe().ok();
+        let rustup_home = std::env::var_os("RUSTUP_HOME").map(PathBuf::from);
+        match library_path_without_build_dirs(&path, exe.as_deref(), rustup_home.as_deref()) {
+            Some(cleaned) => builder.env("LD_LIBRARY_PATH", cleaned),
+            None => builder.env_remove("LD_LIBRARY_PATH"),
+        }
+    }
     builder.env("TERM", "xterm-256color");
     builder.env("COLORTERM", "truecolor");
     builder.env("TERM_PROGRAM", "smarterterm");
@@ -128,9 +141,29 @@ fn is_build_tool_variable(key: &str) -> bool {
             | "CARGO_BIN_NAME"
             | "CARGO_PRIMARY_PACKAGE"
             | "CARGO_SBOM_PATH"
-            | "RUSTUP_TOOLCHAIN"
             | "RUST_RECURSION_COUNT"
     ) || key.starts_with("CARGO_PKG_")
+        // RUSTUP_TOOLCHAIN and what rustup sets beside it, such as RUSTUP_TOOLCHAIN_SOURCE.
+        || key.starts_with("RUSTUP_TOOLCHAIN")
+}
+
+/// `LD_LIBRARY_PATH` without the entries cargo adds when it runs a program: directories under
+/// the build's `target` directory (found from our own executable, `target/<profile>/<name>`)
+/// and under rustup's toolchains. `None` if nothing is left.
+fn library_path_without_build_dirs(path: &OsStr, exe: Option<&Path>, rustup_home: Option<&Path>) -> Option<OsString> {
+    let target_dir = exe.and_then(|exe| exe.parent()?.parent());
+    let toolchains = rustup_home.map(|home| home.join("toolchains"));
+    let kept: Vec<PathBuf> = std::env::split_paths(path)
+        .filter(|entry| {
+            let from_build = target_dir.is_some_and(|dir| entry.starts_with(dir));
+            let from_toolchain = toolchains.as_deref().is_some_and(|dir| entry.starts_with(dir));
+            !from_build && !from_toolchain
+        })
+        .collect();
+    if kept.is_empty() {
+        return None;
+    }
+    std::env::join_paths(kept).ok()
 }
 
 impl Pty {
@@ -223,6 +256,27 @@ mod tests {
         command.cwd = Some("/tmp".into());
         let (emulator, _) = run(&command, 24, 80, b"");
         assert_eq!(emulator.row_text(0), "yes /tmp");
+    }
+
+    #[test]
+    fn library_path_loses_only_cargos_entries() {
+        let clean = |path: &str| {
+            library_path_without_build_dirs(
+                OsStr::new(path),
+                Some(Path::new("/src/app/target/release/smarterterm")),
+                Some(Path::new("/home/u/.rustup")),
+            )
+        };
+        let cargo_added = "/src/app/target/release/build/psm/1a2b/out:/src/app/target/release/deps:/src/app/target/release:\
+/home/u/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib";
+        assert_eq!(clean(cargo_added), None, "nothing of the user's: the variable goes away");
+        assert_eq!(
+            clean(&format!("{cargo_added}:/opt/cuda/lib64:/usr/local/lib")),
+            Some("/opt/cuda/lib64:/usr/local/lib".into()),
+        );
+        // A directory that merely looks similar is the user's and stays.
+        assert_eq!(clean("/src/app/targets/lib:/src/other/target/release"), Some("/src/app/targets/lib:/src/other/target/release".into()));
+        assert!(is_build_tool_variable("RUSTUP_TOOLCHAIN_SOURCE") && !is_build_tool_variable("RUSTUP_HOME"));
     }
 
     #[test]
