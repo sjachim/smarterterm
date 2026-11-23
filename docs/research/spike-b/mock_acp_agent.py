@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""Minimal ACP v1 agent over stdio for spike B: initialize, session/new, session/prompt."""
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+n = 0
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        msg = json.loads(line)
+    except ValueError:
+        continue
+    sys.stderr.write("mock<- %s\n" % line[:300]); sys.stderr.flush()
+    mid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
+    if method is None or mid is None:
+        continue  # response or notification
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {
+            "protocolVersion": 1,
+            "agentCapabilities": {"loadSession": False, "promptCapabilities": {}},
+            "agentInfo": {"name": "mock-agent", "version": "0.0.1"},
+            "authMethods": []}})
+    elif method == "session/new":
+        n += 1
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "mock-session-%d" % n}})
+    elif method == "session/prompt":
+        sid = params.get("sessionId")
+        text = " ".join(b.get("text", "") for b in params.get("prompt", []) if b.get("type") == "text")
+        reply = "MOCK-REPLY: hello from a **Linux** mock agent. Prompt had %d characters." % len(text)
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}}}})
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+    else:
+        send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "Method not found: %s" % method}})

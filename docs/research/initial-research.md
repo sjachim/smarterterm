@@ -643,12 +643,23 @@ section 13.1):
 1. **Emulator core**: `wezterm-term`.
 2. **Agent pane**: a TUI inside a pane, as upstream does (ratatui + crossterm, both MIT).
 
+3. **Reuse of upstream WTA**: fork and port `tools/wta`, pinned to one upstream commit, with the Linux
+   work kept as a thin platform layer. Not Szymon's own decision: taken 2026-11-23 under the working
+   agreement, on the evidence of spike B, and his to overrule
+   ([spike-b-wta-on-linux.md](spike-b-wta-on-linux.md)): about 600 changed lines made it build, link and
+   run on Linux; 3,025 of its 3,121 unit tests pass; its chat TUI completed a turn against a mock ACP
+   agent over a Unix socket. A rewrite to the same feature set is estimated at 20,000-27,000 new lines
+   and loses that test suite. The real work in either case is the terminal side: the 16 control
+   requests and the event stream WTA gets from `wtcli` today, which smarterterm's daemon and `stctl`
+   must provide.
+
 Still open:
 
-3. **Reuse of upstream WTA**: port/fork `tools/wta` (MIT, large, Windows-shaped), or write a smaller
-   helper to the same design and borrow prompts, hooks and layouts? Spike (b) informs this.
+3a. **How to carry the fork**: vendor `tools/wta` into this repository as a crate (about 95,000 lines
+   of product code and 116,000 of tests, with a `NOTICE.md` entry), or keep it in a separate
+   repository this one builds from? And should the Linux layer be offered upstream?
 4. **Baseline**: Ubuntu 24.04 (GTK 4.14, libadwaita 1.5), or allow 26.04-only APIs?
-5. **libadwaita**: use it restyled (recommended), or plain GTK4 with fully custom chrome?
+5. **libadwaita**: settled in practice, `st-app` uses it restyled (section 19).
 6. **Rich-block protocol**: a private OSC as sketched, or adopt an existing convention if one exists?
 7. **Name and icon** for the binaries and the app id.
 

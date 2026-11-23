@@ -1,0 +1,1355 @@
+diff --git a/tools/wta/src/agent_check.rs b/tools/wta/src/agent_check.rs
+index f4db576..b4ec919 100644
+--- a/tools/wta/src/agent_check.rs
++++ b/tools/wta/src/agent_check.rs
+@@ -964,13 +964,17 @@ struct CopilotInstallMutex(windows_sys::Win32::Foundation::HANDLE);
+ 
+ impl Drop for CopilotInstallMutex {
+     fn drop(&mut self) {
+-        unsafe {
+-            windows_sys::Win32::System::Threading::ReleaseMutex(self.0);
+-            windows_sys::Win32::Foundation::CloseHandle(self.0);
++        #[cfg(windows)]
++        {
++            unsafe {
++                windows_sys::Win32::System::Threading::ReleaseMutex(self.0);
++                windows_sys::Win32::Foundation::CloseHandle(self.0);
++            }
+         }
+     }
+ }
+ 
++#[cfg(windows)]
+ async fn acquire_copilot_install_mutex() -> Result<CopilotInstallMutex, String> {
+     use windows_sys::Win32::Foundation::{
+         WAIT_ABANDONED, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+@@ -1008,6 +1012,11 @@ async fn acquire_copilot_install_mutex() -> Result<CopilotInstallMutex, String>
+     }
+ }
+ 
++#[cfg(not(windows))]
++async fn acquire_copilot_install_mutex() -> Result<CopilotInstallMutex, String> {
++    Ok(CopilotInstallMutex(std::ptr::null_mut()))
++}
++
+ fn install_uncertainty_path(agent_id: &str) -> Option<std::path::PathBuf> {
+     crate::runtime_paths::intelligent_terminal_root()
+         .map(|root| root.join(format!("{agent_id}-install-uncertain")))
+@@ -1037,8 +1046,9 @@ fn clear_install_uncertainty(agent_id: &str) {
+ 
+ /// Read PATH from the Windows registry (system + user), picking up programs
+ /// installed after this process started.
++#[cfg(windows)]
+ fn fresh_path() -> String {
+-    use std::os::windows::ffi::OsStringExt;
++    use crate::os_ext::ffi::OsStringExt;
+ 
+     fn read_reg_path(
+         hkey: windows_sys::Win32::System::Registry::HKEY,
+@@ -1101,9 +1111,15 @@ fn fresh_path() -> String {
+     }
+ }
+ 
++#[cfg(not(windows))]
++fn fresh_path() -> String {
++    std::env::var("PATH").unwrap_or_default()
++}
++
+ /// Expand %VAR% references using Win32 ExpandEnvironmentStringsW.
++#[cfg(windows)]
+ fn expand_env_vars(s: &str) -> Option<String> {
+-    use std::os::windows::ffi::OsStringExt;
++    use crate::os_ext::ffi::OsStringExt;
+ 
+     let wide: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
+     let needed = unsafe {
+@@ -1134,6 +1150,11 @@ fn expand_env_vars(s: &str) -> Option<String> {
+     Some(os_str.to_string_lossy().to_string())
+ }
+ 
++#[cfg(not(windows))]
++fn expand_env_vars(s: &str) -> Option<String> {
++    Some(s.to_string())
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -1339,7 +1360,7 @@ mod tests {
+     }
+ 
+     fn probe_output(exit_code: u32, stdout: &str) -> std::process::Output {
+-        use std::os::windows::process::ExitStatusExt;
++        use crate::os_ext::process::ExitStatusExt;
+         std::process::Output {
+             status: std::process::ExitStatus::from_raw(exit_code),
+             stdout: stdout.as_bytes().to_vec(),
+diff --git a/tools/wta/src/agent_hooks_installer.rs b/tools/wta/src/agent_hooks_installer.rs
+index 3839a3e..bfcb78f 100644
+--- a/tools/wta/src/agent_hooks_installer.rs
++++ b/tools/wta/src/agent_hooks_installer.rs
+@@ -920,13 +920,17 @@ struct HookMutationMutex(windows_sys::Win32::Foundation::HANDLE);
+ 
+ impl Drop for HookMutationMutex {
+     fn drop(&mut self) {
+-        unsafe {
+-            windows_sys::Win32::System::Threading::ReleaseMutex(self.0);
+-            windows_sys::Win32::Foundation::CloseHandle(self.0);
++        #[cfg(windows)]
++        {
++            unsafe {
++                windows_sys::Win32::System::Threading::ReleaseMutex(self.0);
++                windows_sys::Win32::Foundation::CloseHandle(self.0);
++            }
+         }
+     }
+ }
+ 
++#[cfg(windows)]
+ fn acquire_hook_mutation_mutex() -> Result<HookMutationMutex, String> {
+     use windows_sys::Win32::Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0};
+     use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+@@ -951,6 +955,11 @@ fn acquire_hook_mutation_mutex() -> Result<HookMutationMutex, String> {
+     }
+ }
+ 
++#[cfg(not(windows))]
++fn acquire_hook_mutation_mutex() -> Result<HookMutationMutex, String> {
++    Ok(HookMutationMutex(std::ptr::null_mut()))
++}
++
+ /// Ensure every installed CLI in `scope` has a complete, current hook bridge.
+ ///
+ /// This is the single automatic reconciliation path used by master startup and
+@@ -3268,7 +3277,7 @@ fn run_plugin_cli_capture_with_env(
+ 
+     #[cfg(windows)]
+     {
+-        use std::os::windows::process::CommandExt;
++        use crate::os_ext::process::CommandExt;
+         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+         cmd.creation_flags(CREATE_NO_WINDOW);
+     }
+diff --git a/tools/wta/src/agent_hooks_installer/opencode.rs b/tools/wta/src/agent_hooks_installer/opencode.rs
+index 6cc5463..2fddd39 100644
+--- a/tools/wta/src/agent_hooks_installer/opencode.rs
++++ b/tools/wta/src/agent_hooks_installer/opencode.rs
+@@ -86,7 +86,7 @@ fn probe_version(executable: &str) -> Result<String, String> {
+ }
+ 
+ fn probe_version_with_timeout(executable: &str, timeout: Duration) -> Result<String, String> {
+-    use std::os::windows::process::CommandExt;
++    use crate::os_ext::process::CommandExt;
+     use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+ 
+     let job = ProbeJob::new()?;
+@@ -108,7 +108,7 @@ fn probe_version_with_timeout(executable: &str, timeout: Duration) -> Result<Str
+     #[cfg(test)]
+     tests::PROBE_PROCESS_OBSERVER.with(|observer| {
+         if let Some(sender) = observer.take() {
+-            use std::os::windows::io::AsHandle;
++            use crate::os_ext::io::AsHandle;
+             let handle = child
+                 .as_handle()
+                 .try_clone_to_owned()
+@@ -168,6 +168,7 @@ fn probe_version_with_timeout(executable: &str, timeout: Duration) -> Result<Str
+ struct ProbeJob(windows_sys::Win32::Foundation::HANDLE);
+ 
+ impl ProbeJob {
++    #[cfg(windows)]
+     fn new() -> Result<Self, String> {
+         use windows_sys::Win32::System::JobObjects::*;
+         // SAFETY: the handle is immediately owned and never inherited; limits
+@@ -199,8 +200,14 @@ impl ProbeJob {
+         }
+     }
+ 
++    #[cfg(not(windows))]
++    fn new() -> Result<Self, String> {
++        Ok(Self(std::ptr::null_mut()))
++    }
++
++    #[cfg(windows)]
+     fn assign(&self, child: &std::process::Child) -> Result<(), String> {
+-        use std::os::windows::io::AsRawHandle;
++        use crate::os_ext::io::AsRawHandle;
+         // SAFETY: both handles remain live, and the exact child is suspended
+         // until assignment, so all shim descendants inherit the private job.
+         if unsafe {
+@@ -217,10 +224,17 @@ impl ProbeJob {
+         }
+         Ok(())
+     }
++
++    #[cfg(not(windows))]
++    fn assign(&self, child: &std::process::Child) -> Result<(), String> {
++        let _ = child;
++        Ok(())
++    }
+ }
+ 
++#[cfg(windows)]
+ fn resume_probe_child(pid: u32) -> Result<(), String> {
+-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
++    use crate::os_ext::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+         CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+@@ -278,11 +292,20 @@ fn resume_probe_child(pid: u32) -> Result<(), String> {
+     Err("OpenCode suspended probe has no primary thread".into())
+ }
+ 
++#[cfg(not(windows))]
++fn resume_probe_child(pid: u32) -> Result<(), String> {
++    let _ = pid;
++    Ok(())
++}
++
+ impl Drop for ProbeJob {
+     fn drop(&mut self) {
+-        // Closing this non-inherited handle terminates this probe's job only.
+-        unsafe {
+-            windows_sys::Win32::Foundation::CloseHandle(self.0);
++        #[cfg(windows)]
++        {
++            // Closing this non-inherited handle terminates this probe's job only.
++            unsafe {
++                windows_sys::Win32::Foundation::CloseHandle(self.0);
++            }
+         }
+     }
+ }
+@@ -675,7 +698,7 @@ mod tests {
+     use super::*;
+ 
+     thread_local! {
+-        pub(super) static PROBE_PROCESS_OBSERVER: std::cell::Cell<Option<std::sync::mpsc::Sender<std::os::windows::io::OwnedHandle>>> =
++        pub(super) static PROBE_PROCESS_OBSERVER: std::cell::Cell<Option<std::sync::mpsc::Sender<crate::os_ext::io::OwnedHandle>>> =
+             const { std::cell::Cell::new(None) };
+     }
+ 
+@@ -879,7 +902,7 @@ mod tests {
+ 
+     #[test]
+     fn version_probe_runs_the_resolved_shim_and_bounds_its_descendants() {
+-        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
++        use crate::os_ext::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+         use windows_sys::Win32::Foundation::{
+             ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+         };
+diff --git a/tools/wta/src/agent_hooks_installer_tests.rs b/tools/wta/src/agent_hooks_installer_tests.rs
+index 2e8a3d7..75d6fa6 100644
+--- a/tools/wta/src/agent_hooks_installer_tests.rs
++++ b/tools/wta/src/agent_hooks_installer_tests.rs
+@@ -498,7 +498,7 @@ fn antigravity_staging_cleanup_removes_successful_and_partial_copies() {
+ #[test]
+ #[cfg(windows)]
+ fn antigravity_staging_cleanup_reports_errors_without_hiding_install_failure() {
+-    use std::os::windows::fs::OpenOptionsExt;
++    use crate::os_ext::fs::OpenOptionsExt;
+ 
+     for install_failed in [false, true] {
+         let home = antigravity_test_home("staging-cleanup-error");
+@@ -1498,7 +1498,7 @@ fn hook_bridge_on_path() -> bool {
+ /// Runs a command line the way a CLI would dispatch it. Returns `None` when the
+ /// shell is unavailable on this machine.
+ fn run_hook_command(shell: HookShell, command: &str) -> Option<std::process::Output> {
+-    use std::os::windows::process::CommandExt;
++    use crate::os_ext::process::CommandExt;
+ 
+     let mut spawned = match shell {
+         HookShell::PowerShell => {
+diff --git a/tools/wta/src/agent_tools/action_proposal/pipe.rs b/tools/wta/src/agent_tools/action_proposal/pipe.rs
+index 7dcb7ae..88cead7 100644
+--- a/tools/wta/src/agent_tools/action_proposal/pipe.rs
++++ b/tools/wta/src/agent_tools/action_proposal/pipe.rs
+@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
+ use std::sync::Arc;
+ use std::time::Duration;
+ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+-use tokio::net::windows::named_pipe::NamedPipeServer;
++use crate::named_pipe::NamedPipeServer;
+ use tokio::sync::{mpsc, oneshot};
+ 
+ pub const PROTOCOL_VERSION: u32 = 1;
+@@ -553,7 +553,7 @@ mod tests {
+             assert!(event_manager.resolve_final(&proposal_id, ProposalFinalStatus::Confirmed));
+         };
+         let client_future = async move {
+-            let client = tokio::net::windows::named_pipe::ClientOptions::new()
++            let client = crate::named_pipe::ClientOptions::new()
+                 .open(&pipe_name)
+                 .unwrap();
+             let (read_half, mut write_half) = tokio::io::split(client);
+diff --git a/tools/wta/src/agent_tools/action_proposal/pipe_security.rs b/tools/wta/src/agent_tools/action_proposal/pipe_security.rs
+index 5e4c1cd..4f8e388 100644
+--- a/tools/wta/src/agent_tools/action_proposal/pipe_security.rs
++++ b/tools/wta/src/agent_tools/action_proposal/pipe_security.rs
+@@ -1,4 +1,4 @@
+-use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
++use crate::named_pipe::{NamedPipeServer, ServerOptions};
+ 
+ pub struct PipeSecurity {
+     sa: windows_sys::Win32::Security::SECURITY_ATTRIBUTES,
+@@ -13,14 +13,18 @@ impl PipeSecurity {
+ 
+ impl Drop for PipeSecurity {
+     fn drop(&mut self) {
+-        if !self.psd.is_null() {
+-            unsafe {
+-                windows_sys::Win32::Foundation::LocalFree(self.psd);
++        #[cfg(windows)]
++        {
++            if !self.psd.is_null() {
++                unsafe {
++                    windows_sys::Win32::Foundation::LocalFree(self.psd);
++                }
+             }
+         }
+     }
+ }
+ 
++#[cfg(windows)]
+ pub fn build() -> Option<PipeSecurity> {
+     use windows_sys::Win32::Security::Authorization::{
+         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+@@ -57,6 +61,15 @@ pub fn build() -> Option<PipeSecurity> {
+     })
+ }
+ 
++#[cfg(not(windows))]
++pub fn build() -> Option<PipeSecurity> {
++    // Socket mode 0600 in linux_compat stands in for the ACL.
++    Some(PipeSecurity {
++        sa: unsafe { std::mem::zeroed() },
++        psd: std::ptr::null_mut(),
++    })
++}
++
+ pub fn build_required() -> std::io::Result<PipeSecurity> {
+     build().ok_or_else(|| {
+         std::io::Error::new(
+diff --git a/tools/wta/src/antigravity_acp.rs b/tools/wta/src/antigravity_acp.rs
+index 0da5fda..8762de7 100644
+--- a/tools/wta/src/antigravity_acp.rs
++++ b/tools/wta/src/antigravity_acp.rs
+@@ -3,7 +3,7 @@
+ 
+ use std::fs::{self, File, OpenOptions};
+ use std::io::{Read, Write};
+-use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
++use crate::os_ext::fs::{MetadataExt, OpenOptionsExt};
+ use std::path::{Path, PathBuf};
+ use std::time::Duration;
+ 
+diff --git a/tools/wta/src/app.rs b/tools/wta/src/app.rs
+index 3660152..3fc3a2b 100644
+--- a/tools/wta/src/app.rs
++++ b/tools/wta/src/app.rs
+@@ -7850,7 +7850,7 @@ impl App {
+         // Fire-and-forget: spawn hidden, don't wait.
+         #[cfg(windows)]
+         {
+-            use std::os::windows::process::CommandExt;
++            use crate::os_ext::process::CommandExt;
+             cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+         }
+         let _ = cmd.spawn();
+diff --git a/tools/wta/src/app_tests.rs b/tools/wta/src/app_tests.rs
+index 2e5e203..c4f17c9 100644
+--- a/tools/wta/src/app_tests.rs
++++ b/tools/wta/src/app_tests.rs
+@@ -9372,7 +9372,7 @@ mod native_resume_transport_tests {
+         classify_wtcli_output, native_profile_resume_result, request_outcome_unknown,
+         WtcliOneShotError,
+     };
+-    use std::os::windows::process::ExitStatusExt;
++    use crate::os_ext::process::ExitStatusExt;
+ 
+     fn process_result(code: u32, stdout: &str) -> anyhow::Result<serde_json::Value> {
+         classify_wtcli_output(
+diff --git a/tools/wta/src/cli/agent_tools.rs b/tools/wta/src/cli/agent_tools.rs
+index ba76c7a..e619450 100644
+--- a/tools/wta/src/cli/agent_tools.rs
++++ b/tools/wta/src/cli/agent_tools.rs
+@@ -62,7 +62,7 @@ pub(crate) async fn run_action_proposal(channel: String, payload: String) -> Res
+     Ok(())
+ }
+ 
+-async fn open_pipe(pipe_name: &str) -> Result<tokio::net::windows::named_pipe::NamedPipeClient> {
++async fn open_pipe(pipe_name: &str) -> Result<crate::named_pipe::NamedPipeClient> {
+     super::open_named_pipe(pipe_name)
+         .await
+         .with_context(|| format!("open owning Helper pipe '{pipe_name}'"))
+diff --git a/tools/wta/src/cli/mod.rs b/tools/wta/src/cli/mod.rs
+index c0e1eaa..55ed1f0 100644
+--- a/tools/wta/src/cli/mod.rs
++++ b/tools/wta/src/cli/mod.rs
+@@ -13,9 +13,9 @@ use args::{Command, HooksAction, SessionsAction};
+ 
+ async fn open_named_pipe(
+     pipe_name: &str,
+-) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
++) -> std::io::Result<crate::named_pipe::NamedPipeClient> {
+     retry_named_pipe_open(pipe_name, || {
+-        std::future::ready(tokio::net::windows::named_pipe::ClientOptions::new().open(pipe_name))
++        std::future::ready(crate::named_pipe::ClientOptions::new().open(pipe_name))
+     })
+     .await
+ }
+@@ -236,7 +236,7 @@ mod pipe_tests {
+     #[tokio::test(start_paused = true)]
+     async fn busy_pipe_retries_past_the_previous_session_connect_window() {
+         use tokio::io::{AsyncReadExt, AsyncWriteExt};
+-        use tokio::net::windows::named_pipe::{ClientOptions, ServerOptions};
++        use crate::named_pipe::{ClientOptions, ServerOptions};
+ 
+         let name = format!(r"\\.\pipe\wta-retry-test-{}", uuid::Uuid::new_v4());
+         let server = ServerOptions::new()
+diff --git a/tools/wta/src/cli/native_agent.rs b/tools/wta/src/cli/native_agent.rs
+index 29306fd..87a16f1 100644
+--- a/tools/wta/src/cli/native_agent.rs
++++ b/tools/wta/src/cli/native_agent.rs
+@@ -248,6 +248,7 @@ unsafe extern "system" fn console_handler(event: u32) -> i32 {
+     i32::from(matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT))
+ }
+ 
++#[cfg(windows)]
+ fn install_console_handler() -> Result<()> {
+     use windows_sys::Win32::Foundation::ERROR_INVALID_HANDLE;
+     use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+@@ -262,8 +263,14 @@ fn install_console_handler() -> Result<()> {
+     Ok(())
+ }
+ 
++#[cfg(not(windows))]
++fn install_console_handler() -> Result<()> {
++    Ok(())
++}
++
++#[cfg(windows)]
+ fn install_descendant_job() -> Result<()> {
+-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
++    use crate::os_ext::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+     use windows_sys::Win32::System::JobObjects::{
+         AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+         SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+@@ -299,3 +306,8 @@ fn install_descendant_job() -> Result<()> {
+     }
+     Ok(())
+ }
++
++#[cfg(not(windows))]
++fn install_descendant_job() -> Result<()> {
++    Ok(())
++}
+diff --git a/tools/wta/src/cli/native_agent/policy.rs b/tools/wta/src/cli/native_agent/policy.rs
+index 4f3d54c..2c92a3c 100644
+--- a/tools/wta/src/cli/native_agent/policy.rs
++++ b/tools/wta/src/cli/native_agent/policy.rs
+@@ -95,6 +95,7 @@ pub(super) fn read() -> Result<Policy> {
+     resolve(read_value)
+ }
+ 
++#[cfg(windows)]
+ fn read_value(hive: Hive, name: &str, kind: u32) -> Result<Option<Vec<u8>>> {
+     use windows_sys::Win32::Foundation::{
+         ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
+@@ -157,6 +158,12 @@ fn read_value(hive: Hive, name: &str, kind: u32) -> Result<Option<Vec<u8>>> {
+     Ok(Some(bytes))
+ }
+ 
++#[cfg(not(windows))]
++fn read_value(hive: Hive, name: &str, kind: u32) -> Result<Option<Vec<u8>>> {
++    let _ = (hive, name, kind);
++    Ok(None)
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/tools/wta/src/cli/native_agent/tests.rs b/tools/wta/src/cli/native_agent/tests.rs
+index 4ff97b9..6028d86 100644
+--- a/tools/wta/src/cli/native_agent/tests.rs
++++ b/tools/wta/src/cli/native_agent/tests.rs
+@@ -606,7 +606,7 @@ fn wrapper_inherits_streams_environment_cwd_and_child_status() {
+ 
+ #[test]
+ fn ctrl_c_reaches_child_without_terminating_wrapper() {
+-    use std::os::windows::process::CommandExt;
++    use crate::os_ext::process::CommandExt;
+     use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
+     let output = Command::new(std::env::current_exe().unwrap())
+         .args(fixture_args())
+@@ -621,7 +621,7 @@ fn ctrl_c_reaches_child_without_terminating_wrapper() {
+ #[test]
+ fn terminating_wrapper_reaps_only_owned_descendants() {
+     use std::io::BufRead;
+-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
++    use crate::os_ext::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+     use windows_sys::Win32::System::Threading::{
+         OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+diff --git a/tools/wta/src/cli/sessions.rs b/tools/wta/src/cli/sessions.rs
+index fca360a..ccfef6b 100644
+--- a/tools/wta/src/cli/sessions.rs
++++ b/tools/wta/src/cli/sessions.rs
+@@ -321,9 +321,9 @@ pub(crate) async fn register_launched(
+ 
+ async fn connect_master_pipe(
+     master: &str,
+-) -> Result<tokio::net::windows::named_pipe::NamedPipeClient> {
++) -> Result<crate::named_pipe::NamedPipeClient> {
+     connect_master_pipe_with(master, |pipe| {
+-        tokio::net::windows::named_pipe::ClientOptions::new().open(pipe)
++        crate::named_pipe::ClientOptions::new().open(pipe)
+     })
+     .await
+ }
+diff --git a/tools/wta/src/coordinator.rs b/tools/wta/src/coordinator.rs
+index 39e25b9..9dd3237 100644
+--- a/tools/wta/src/coordinator.rs
++++ b/tools/wta/src/coordinator.rs
+@@ -1308,6 +1308,10 @@ fn resolve_delegate_runtime_commandline(
+ /// .exe files and shells (cmd, powershell, pwsh) don't need wrapping.
+ /// Bare names like "codex" need wrapping if they resolve to .cmd/.bat on PATH.
+ fn needs_cmd_wrapper(command: &str) -> bool {
++    // SPIKE: there is no cmd.exe to wrap with; exec the program directly.
++    if cfg!(not(windows)) {
++        return false;
++    }
+     let unquoted = command.trim_matches('"');
+     let lower = unquoted.to_ascii_lowercase();
+ 
+@@ -2024,7 +2028,7 @@ mod tests {
+     use crate::shell::wt_channel::WtChannel;
+     use crate::shell::ShellManager;
+     use serde_json::json;
+-    use std::os::windows::process::CommandExt;
++    use crate::os_ext::process::CommandExt;
+     use std::sync::{Arc, Mutex};
+     use tokio::sync::mpsc;
+ 
+diff --git a/tools/wta/src/custom_model_provider.rs b/tools/wta/src/custom_model_provider.rs
+index c3d9827..e6bf829 100644
+--- a/tools/wta/src/custom_model_provider.rs
++++ b/tools/wta/src/custom_model_provider.rs
+@@ -345,6 +345,7 @@ fn clear_sensitive_bytes(bytes: &mut [u8]) {
+     compiler_fence(Ordering::SeqCst);
+ }
+ 
++#[cfg(windows)]
+ fn read_api_key(credential_resource: &str, credential_id: &str) -> Result<Option<SensitiveString>> {
+     use windows_sys::Win32::Foundation::{GetLastError, ERROR_NOT_FOUND};
+     use windows_sys::Win32::Security::Credentials::{
+@@ -387,6 +388,12 @@ fn read_api_key(credential_resource: &str, credential_id: &str) -> Result<Option
+     Ok(Some(api_key))
+ }
+ 
++#[cfg(not(windows))]
++fn read_api_key(credential_resource: &str, credential_id: &str) -> Result<Option<SensitiveString>> {
++    let _ = (credential_resource, credential_id);
++    todo!("spike: Secret Service lookup")
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/tools/wta/src/helper/runtime.rs b/tools/wta/src/helper/runtime.rs
+index dcffd03..aa1e79f 100644
+--- a/tools/wta/src/helper/runtime.rs
++++ b/tools/wta/src/helper/runtime.rs
+@@ -35,7 +35,7 @@ fn seed_initial_tab_state(
+ 
+ #[cfg(windows)]
+ fn install_descendant_job() -> Result<()> {
+-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
++    use crate::os_ext::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+     use windows_sys::Win32::System::JobObjects::{
+         AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+         SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+diff --git a/tools/wta/src/linux_compat.rs b/tools/wta/src/linux_compat.rs
+new file mode 100644
+index 0000000..27c5ce1
+--- /dev/null
++++ b/tools/wta/src/linux_compat.rs
+@@ -0,0 +1,328 @@
++//! SPIKE ONLY (smarterterm spike B, 2026-11-23): shims that let the Windows-shaped
++//! call sites type-check on Linux. Not a port: handle shims carry no behaviour.
++
++#![allow(dead_code)]
++
++/// `tokio::net::windows::named_pipe` look-alike backed by Unix domain sockets.
++pub(crate) mod named_pipe {
++    use std::collections::HashMap;
++    use std::io;
++    use std::path::PathBuf;
++    use std::pin::Pin;
++    use std::sync::{Arc, Mutex, OnceLock};
++    use std::task::{Context, Poll};
++    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
++    use tokio::net::{UnixListener, UnixStream};
++
++    pub(crate) type NamedPipeClient = UnixStream;
++
++    /// `\\.\pipe\name` -> `$XDG_RUNTIME_DIR/wta/name.sock`; absolute paths are used as given.
++    pub(crate) fn socket_path(name: &str) -> PathBuf {
++        if name.starts_with('/') {
++            return PathBuf::from(name);
++        }
++        let leaf: String = name
++            .rsplit(['\\', '/'])
++            .next()
++            .unwrap_or(name)
++            .chars()
++            .map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' })
++            .collect();
++        let base = std::env::var_os("XDG_RUNTIME_DIR")
++            .map(PathBuf::from)
++            .unwrap_or_else(std::env::temp_dir);
++        base.join("wta").join(format!("{leaf}.sock"))
++    }
++
++    fn listeners() -> &'static Mutex<HashMap<PathBuf, Arc<UnixListener>>> {
++        static LISTENERS: OnceLock<Mutex<HashMap<PathBuf, Arc<UnixListener>>>> = OnceLock::new();
++        LISTENERS.get_or_init(Default::default)
++    }
++
++    #[derive(Default)]
++    pub(crate) struct ServerOptions {
++        first: bool,
++    }
++
++    impl ServerOptions {
++        pub(crate) fn new() -> Self {
++            Self::default()
++        }
++        pub(crate) fn first_pipe_instance(&mut self, first: bool) -> &mut Self {
++            self.first = first;
++            self
++        }
++        pub(crate) fn reject_remote_clients(&mut self, _reject: bool) -> &mut Self {
++            self
++        }
++        pub(crate) fn create(&self, name: impl AsRef<str>) -> io::Result<NamedPipeServer> {
++            use std::os::unix::fs::PermissionsExt;
++            let path = socket_path(name.as_ref());
++            let mut map = listeners().lock().unwrap();
++            if let Some(listener) = map.get(&path) {
++                if self.first {
++                    return Err(io::Error::new(io::ErrorKind::PermissionDenied, "pipe exists"));
++                }
++                return Ok(NamedPipeServer::new(Arc::clone(listener)));
++            }
++            if let Some(parent) = path.parent() {
++                std::fs::create_dir_all(parent)?;
++                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
++            }
++            if std::os::unix::net::UnixStream::connect(&path).is_ok() {
++                return Err(io::Error::new(io::ErrorKind::AddrInUse, "pipe is served elsewhere"));
++            }
++            let _ = std::fs::remove_file(&path);
++            let listener = Arc::new(UnixListener::bind(&path)?);
++            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
++            map.insert(path, Arc::clone(&listener));
++            Ok(NamedPipeServer::new(listener))
++        }
++        /// # Safety
++        /// The attributes pointer is ignored; socket permissions stand in for the ACL.
++        pub(crate) unsafe fn create_with_security_attributes_raw(
++            &self,
++            name: impl AsRef<str>,
++            _attrs: *mut std::ffi::c_void,
++        ) -> io::Result<NamedPipeServer> {
++            self.create(name)
++        }
++    }
++
++    pub(crate) struct NamedPipeServer {
++        listener: Arc<UnixListener>,
++        stream: OnceLock<UnixStream>,
++    }
++
++    impl NamedPipeServer {
++        fn new(listener: Arc<UnixListener>) -> Self {
++            Self { listener, stream: OnceLock::new() }
++        }
++        pub(crate) async fn connect(&self) -> io::Result<()> {
++            let (stream, _) = self.listener.accept().await?;
++            let _ = self.stream.set(stream);
++            Ok(())
++        }
++        pub(crate) fn disconnect(&self) -> io::Result<()> {
++            Ok(())
++        }
++        fn stream(self: Pin<&mut Self>) -> io::Result<Pin<&mut UnixStream>> {
++            self.get_mut()
++                .stream
++                .get_mut()
++                .map(Pin::new)
++                .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "pipe not connected"))
++        }
++    }
++
++    impl AsyncRead for NamedPipeServer {
++        fn poll_read(
++            self: Pin<&mut Self>,
++            cx: &mut Context<'_>,
++            buf: &mut ReadBuf<'_>,
++        ) -> Poll<io::Result<()>> {
++            match self.stream() {
++                Ok(stream) => stream.poll_read(cx, buf),
++                Err(error) => Poll::Ready(Err(error)),
++            }
++        }
++    }
++
++    impl AsyncWrite for NamedPipeServer {
++        fn poll_write(
++            self: Pin<&mut Self>,
++            cx: &mut Context<'_>,
++            buf: &[u8],
++        ) -> Poll<io::Result<usize>> {
++            match self.stream() {
++                Ok(stream) => stream.poll_write(cx, buf),
++                Err(error) => Poll::Ready(Err(error)),
++            }
++        }
++        fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
++            match self.stream() {
++                Ok(stream) => stream.poll_flush(cx),
++                Err(error) => Poll::Ready(Err(error)),
++            }
++        }
++        fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
++            match self.stream() {
++                Ok(stream) => stream.poll_shutdown(cx),
++                Err(error) => Poll::Ready(Err(error)),
++            }
++        }
++    }
++
++    #[derive(Default)]
++    pub(crate) struct ClientOptions;
++
++    impl ClientOptions {
++        pub(crate) fn new() -> Self {
++            Self
++        }
++        /// Synchronous like the named-pipe original. ENOENT (2) matches the
++        /// `ERROR_FILE_NOT_FOUND` (2) the retry loops look for.
++        pub(crate) fn open(&self, name: impl AsRef<str>) -> io::Result<NamedPipeClient> {
++            let stream = std::os::unix::net::UnixStream::connect(socket_path(name.as_ref()))?;
++            stream.set_nonblocking(true)?;
++            UnixStream::from_std(stream)
++        }
++    }
++}
++
++/// `std::os::windows` look-alike: enough surface for the call sites to type-check.
++pub(crate) mod os_ext {
++    pub(crate) mod fs {
++        pub(crate) trait MetadataExt {
++            fn file_attributes(&self) -> u32;
++        }
++        impl MetadataExt for std::fs::Metadata {
++            fn file_attributes(&self) -> u32 {
++                // FILE_ATTRIBUTE_REPARSE_POINT for symlinks, so link checks keep their meaning.
++                if self.file_type().is_symlink() {
++                    0x400
++                } else {
++                    0
++                }
++            }
++        }
++        pub(crate) trait OpenOptionsExt {
++            fn share_mode(&mut self, mode: u32) -> &mut Self;
++        }
++        impl OpenOptionsExt for std::fs::OpenOptions {
++            fn share_mode(&mut self, _mode: u32) -> &mut Self {
++                self // no sharing modes on Unix: exclusive-open probes always succeed
++            }
++        }
++    }
++
++    pub(crate) mod process {
++        pub(crate) trait CommandExt {
++            fn creation_flags(&mut self, flags: u32) -> &mut Self;
++            fn raw_arg(&mut self, arg: impl AsRef<std::ffi::OsStr>) -> &mut Self;
++        }
++        impl CommandExt for std::process::Command {
++            fn creation_flags(&mut self, _flags: u32) -> &mut Self {
++                self
++            }
++            fn raw_arg(&mut self, arg: impl AsRef<std::ffi::OsStr>) -> &mut Self {
++                self.arg(arg)
++            }
++        }
++        impl CommandExt for tokio::process::Command {
++            fn creation_flags(&mut self, _flags: u32) -> &mut Self {
++                self
++            }
++            fn raw_arg(&mut self, arg: impl AsRef<std::ffi::OsStr>) -> &mut Self {
++                self.arg(arg)
++            }
++        }
++        pub(crate) trait ChildExt {
++            fn raw_handle(&self) -> Option<super::io::RawHandle>;
++        }
++        impl ChildExt for tokio::process::Child {
++            fn raw_handle(&self) -> Option<super::io::RawHandle> {
++                None
++            }
++        }
++        pub(crate) trait ExitStatusExt {
++            fn from_raw(raw: u32) -> Self;
++        }
++        impl ExitStatusExt for std::process::ExitStatus {
++            fn from_raw(raw: u32) -> Self {
++                <Self as std::os::unix::process::ExitStatusExt>::from_raw((raw as i32) << 8)
++            }
++        }
++    }
++
++    pub(crate) mod ffi {
++        pub(crate) trait OsStringExt {
++            fn from_wide(wide: &[u16]) -> Self;
++        }
++        impl OsStringExt for std::ffi::OsString {
++            fn from_wide(wide: &[u16]) -> Self {
++                String::from_utf16_lossy(wide).into()
++            }
++        }
++        pub(crate) trait OsStrExt {
++            fn encode_wide(&self) -> std::vec::IntoIter<u16>;
++        }
++        impl OsStrExt for std::ffi::OsStr {
++            fn encode_wide(&self) -> std::vec::IntoIter<u16> {
++                self.to_string_lossy().encode_utf16().collect::<Vec<_>>().into_iter()
++            }
++        }
++    }
++
++    pub(crate) mod io {
++        pub(crate) type RawHandle = *mut std::ffi::c_void;
++
++        #[derive(Debug)]
++        pub(crate) struct OwnedHandle(RawHandle);
++        // The shim never dereferences the pointer.
++        unsafe impl Send for OwnedHandle {}
++        unsafe impl Sync for OwnedHandle {}
++
++        impl OwnedHandle {
++            pub(crate) fn try_clone(&self) -> std::io::Result<Self> {
++                Ok(Self(self.0))
++            }
++        }
++        pub(crate) trait FromRawHandle {
++            /// # Safety
++            /// Mirrors the Windows contract; the shim stores the pointer only.
++            unsafe fn from_raw_handle(handle: RawHandle) -> Self;
++        }
++        impl FromRawHandle for OwnedHandle {
++            unsafe fn from_raw_handle(handle: RawHandle) -> Self {
++                Self(handle)
++            }
++        }
++        pub(crate) trait AsRawHandle {
++            fn as_raw_handle(&self) -> RawHandle;
++        }
++        impl AsRawHandle for OwnedHandle {
++            fn as_raw_handle(&self) -> RawHandle {
++                self.0
++            }
++        }
++        impl AsRawHandle for std::process::Child {
++            fn as_raw_handle(&self) -> RawHandle {
++                std::ptr::null_mut()
++            }
++        }
++        pub(crate) struct BorrowedHandle;
++        impl BorrowedHandle {
++            pub(crate) fn try_clone_to_owned(&self) -> std::io::Result<OwnedHandle> {
++                Ok(OwnedHandle(std::ptr::null_mut()))
++            }
++        }
++        pub(crate) trait AsHandle {
++            fn as_handle(&self) -> BorrowedHandle;
++        }
++        impl AsHandle for std::process::Child {
++            fn as_handle(&self) -> BorrowedHandle {
++                BorrowedHandle
++            }
++        }
++    }
++}
++
++/// SPIKE: link-time dummies for the 18 Win32 functions that only Windows-specific
++/// *tests* call directly. Every call "fails" by returning 0.
++#[cfg(test)]
++mod win32_test_dummies {
++    macro_rules! dummies {
++        ($($name:ident)*) => {$(
++            #[no_mangle]
++            #[allow(non_snake_case)]
++            extern "C" fn $name() -> usize {
++                0
++            }
++        )*};
++    }
++    dummies!(AssignProcessToJobObject CreateEventW CreateJobObjectW CreateToolhelp32Snapshot
++        EnumSystemLocalesEx GenerateConsoleCtrlEvent GetLocaleInfoEx GetProcessId IsProcessInJob
++        OpenProcess Process32FirstW Process32NextW SetConsoleCtrlHandler SetEvent
++        SetInformationJobObject TerminateJobObject TerminateProcess WaitForSingleObject);
++}
+diff --git a/tools/wta/src/logging.rs b/tools/wta/src/logging.rs
+index a94d491..2ce28ee 100644
+--- a/tools/wta/src/logging.rs
++++ b/tools/wta/src/logging.rs
+@@ -322,6 +322,7 @@ pub fn init(process: &str) {
+ /// via `GetCurrentPackageId` in `IntelligentTerminalPaths.h`, so the Rust
+ /// processes and the C++ agent-pane logger resolve to the same
+ /// `logs\<pkgver>\` folder.
++#[cfg(windows)]
+ pub(crate) fn package_version() -> Option<String> {
+     use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+     use windows_sys::Win32::Storage::Packaging::Appx::{GetCurrentPackageId, PACKAGE_ID};
+@@ -353,6 +354,11 @@ pub(crate) fn package_version() -> Option<String> {
+     }
+ }
+ 
++#[cfg(not(windows))]
++pub(crate) fn package_version() -> Option<String> {
++    None
++}
++
+ /// Flush and release the file appender. Must be called once before any
+ /// `std::process::exit` and at the end of `main()`.
+ ///
+@@ -409,6 +415,7 @@ pub fn shutdown_flush() {
+ ///   * While the Ratatui TUI holds the console in raw mode, Ctrl+C arrives as
+ ///     a key event (not `CTRL_C_EVENT`), so this handler doesn't normally see
+ ///     it and doesn't alter the TUI's Ctrl+C behavior.
++#[cfg(windows)]
+ pub fn install_ctrl_handler() {
+     use windows_sys::Win32::Foundation::{GetLastError, ERROR_INVALID_HANDLE};
+     use windows_sys::Win32::System::Console::{
+@@ -475,6 +482,10 @@ pub fn install_ctrl_handler() {
+     }
+ }
+ 
++#[cfg(not(windows))]
++pub fn install_ctrl_handler() {
++}
++
+ /// Install a panic hook that records the panic to disk, then chains to the
+ /// previous hook.
+ ///
+diff --git a/tools/wta/src/main.rs b/tools/wta/src/main.rs
+index 5184154..4794048 100644
+--- a/tools/wta/src/main.rs
++++ b/tools/wta/src/main.rs
+@@ -52,6 +52,16 @@ mod usage;
+ mod win32;
+ mod wt_protocol_events;
+ 
++// SPIKE: platform switch for the two Windows-only std/tokio surfaces.
++#[cfg(not(windows))]
++mod linux_compat;
++#[cfg(not(windows))]
++pub(crate) use linux_compat::{named_pipe, os_ext};
++#[cfg(windows)]
++pub(crate) use std::os::windows as os_ext;
++#[cfg(windows)]
++pub(crate) use tokio::net::windows::named_pipe;
++
+ use anyhow::Result;
+ use clap::Parser;
+ 
+diff --git a/tools/wta/src/master/mod.rs b/tools/wta/src/master/mod.rs
+index 886a3a7..3fa0c9a 100644
+--- a/tools/wta/src/master/mod.rs
++++ b/tools/wta/src/master/mod.rs
+@@ -55,7 +55,7 @@ const HISTORY_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_
+ 
+ use agent_client_protocol as acp;
+ use anyhow::{anyhow, Context, Result};
+-use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
++use crate::named_pipe::{NamedPipeServer, ServerOptions};
+ use tokio::sync::{mpsc, watch, Mutex, OnceCell};
+ use tokio::task::LocalSet;
+ use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
+@@ -5175,11 +5175,14 @@ impl PipeSecurity {
+ 
+ impl Drop for PipeSecurity {
+     fn drop(&mut self) {
+-        if !self.psd.is_null() {
+-            // LocalFree takes/returns HLOCAL (= *mut c_void); ignore the
+-            // (null on success) return.
+-            unsafe {
+-                windows_sys::Win32::Foundation::LocalFree(self.psd);
++        #[cfg(windows)]
++        {
++            if !self.psd.is_null() {
++                // LocalFree takes/returns HLOCAL (= *mut c_void); ignore the
++                // (null on success) return.
++                unsafe {
++                    windows_sys::Win32::Foundation::LocalFree(self.psd);
++                }
+             }
+         }
+     }
+@@ -5254,6 +5257,7 @@ fn current_user_sid_string() -> Option<String> {
+ ///
+ /// Returns `None` (caller falls back to the default ACL) on any failure;
+ /// hardening should never be the reason the master can't start.
++#[cfg(windows)]
+ fn build_pipe_security_attributes() -> Option<PipeSecurity> {
+     use windows_sys::Win32::Security::Authorization::{
+         ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+@@ -5293,6 +5297,11 @@ fn build_pipe_security_attributes() -> Option<PipeSecurity> {
+     Some(PipeSecurity { sa, psd })
+ }
+ 
++#[cfg(not(windows))]
++fn build_pipe_security_attributes() -> Option<PipeSecurity> {
++    None
++}
++
+ /// Create one named-pipe server instance, applying `security` when
+ /// available. Always rejects remote clients. Shared by the first-instance
+ /// and the follow-up-instance create sites so neither can silently regress
+diff --git a/tools/wta/src/master/shutdown.rs b/tools/wta/src/master/shutdown.rs
+index 737b22a..bc91e1e 100644
+--- a/tools/wta/src/master/shutdown.rs
++++ b/tools/wta/src/master/shutdown.rs
+@@ -2,8 +2,8 @@
+ // Licensed under the MIT license.
+ 
+ use std::ffi::OsStr;
+-use std::os::windows::ffi::OsStrExt;
+-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
++use crate::os_ext::ffi::OsStrExt;
++use crate::os_ext::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+ 
+ use anyhow::{Context, Result};
+ use tokio::sync::Notify;
+@@ -31,6 +31,7 @@ impl ShutdownSignal {
+         Self::open(&name).map(Some)
+     }
+ 
++    #[cfg(windows)]
+     fn open(name: &OsStr) -> Result<Self> {
+         let name: Vec<u16> = name.encode_wide().chain(Some(0)).collect();
+         // SAFETY: name is NUL-terminated and the successful handle is adopted once.
+@@ -63,6 +64,12 @@ impl ShutdownSignal {
+         })
+     }
+ 
++    #[cfg(not(windows))]
++    fn open(name: &OsStr) -> Result<Self> {
++        let _ = name;
++        anyhow::bail!("spike: no shutdown event on this platform")
++    }
++
+     pub(super) async fn requested(&self) {
+         if let Some(notification) = &self.notification {
+             notification.notified().await;
+@@ -77,17 +84,20 @@ unsafe extern "system" fn on_shutdown(context: *mut std::ffi::c_void, _: bool) {
+ 
+ impl Drop for ShutdownSignal {
+     fn drop(&mut self) {
+-        // SAFETY: wait is a successful registration; INVALID_HANDLE_VALUE
+-        // waits for callbacks before the event and Notify are released.
+-        if unsafe { UnregisterWaitEx(self.wait, INVALID_HANDLE_VALUE) } == 0 {
+-            tracing::error!(
+-                target: "master",
+-                error = %std::io::Error::last_os_error(),
+-                "failed to drain master shutdown wait"
+-            );
+-            // An undrained callback must never observe freed context.
+-            if let Some(notification) = self.notification.take() {
+-                std::mem::forget(notification);
++        #[cfg(windows)]
++        {
++            // SAFETY: wait is a successful registration; INVALID_HANDLE_VALUE
++            // waits for callbacks before the event and Notify are released.
++            if unsafe { UnregisterWaitEx(self.wait, INVALID_HANDLE_VALUE) } == 0 {
++                tracing::error!(
++                    target: "master",
++                    error = %std::io::Error::last_os_error(),
++                    "failed to drain master shutdown wait"
++                );
++                // An undrained callback must never observe freed context.
++                if let Some(notification) = self.notification.take() {
++                    std::mem::forget(notification);
++                }
+             }
+         }
+     }
+diff --git a/tools/wta/src/protocol/acp/client.rs b/tools/wta/src/protocol/acp/client.rs
+index b6ca222..844e909 100644
+--- a/tools/wta/src/protocol/acp/client.rs
++++ b/tools/wta/src/protocol/acp/client.rs
+@@ -3092,7 +3092,7 @@ pub async fn run_acp_client_over_pipe(
+             MASTER_PIPE_BACKOFF_MS
+         };
+         loop {
+-            match tokio::net::windows::named_pipe::ClientOptions::new().open(&pipe_name) {
++            match crate::named_pipe::ClientOptions::new().open(&pipe_name) {
+                 Ok(pipe) => {
+                     // Always log the connect milestone at info (not just on
+                     // retry) so a clean helper→master connect is visible in
+diff --git a/tools/wta/src/protocol/acp/process.rs b/tools/wta/src/protocol/acp/process.rs
+index 29f999b..68cb212 100644
+--- a/tools/wta/src/protocol/acp/process.rs
++++ b/tools/wta/src/protocol/acp/process.rs
+@@ -1,6 +1,8 @@
+ //! Ownership and confirmed cleanup of ACP launchers and their descendants.
+ 
+-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
++use crate::os_ext::io::{AsRawHandle, FromRawHandle, OwnedHandle};
++#[cfg(not(windows))]
++use crate::os_ext::process::{ChildExt as _, CommandExt as _};
+ use std::process::ExitStatus;
+ use std::time::Duration;
+ 
+@@ -20,6 +22,10 @@ use windows_sys::Win32::System::Threading::{
+     OpenThread, ResumeThread, CREATE_NO_WINDOW, CREATE_SUSPENDED, THREAD_SUSPEND_RESUME,
+ };
+ 
++#[cfg(not(windows))]
++pub(crate) fn configure_child_error_reporting() {}
++
++#[cfg(windows)]
+ pub(crate) fn configure_child_error_reporting() {
+     #[link(name = "kernel32")]
+     extern "system" {
+@@ -35,6 +41,31 @@ pub(crate) fn configure_child_error_reporting() {
+ 
+ pub(crate) struct ProcessJob(OwnedHandle);
+ 
++#[cfg(not(windows))]
++impl ProcessJob {
++    /// SPIKE: a process group stands in for the Job object; the shim handle holds its id.
++    pub(crate) fn spawn(
++        command: &mut tokio::process::Command,
++    ) -> Result<(tokio::process::Child, Self)> {
++        command.process_group(0);
++        let child = command.spawn().context("spawn contained ACP server")?;
++        let pid = child.id().ok_or_else(|| anyhow!("ACP child has no PID"))?;
++        let job = Self(unsafe { OwnedHandle::from_raw_handle(pid as usize as *mut _) });
++        Ok((child, job))
++    }
++
++    pub(crate) async fn terminate(&self) -> Result<()> {
++        let group = format!("-{}", self.0.as_raw_handle() as usize);
++        let _ = tokio::process::Command::new("kill")
++            .args(["-KILL", "--", &group])
++            .stderr(std::process::Stdio::null())
++            .status()
++            .await;
++        Ok(())
++    }
++}
++
++#[cfg(windows)]
+ impl ProcessJob {
+     pub(crate) fn spawn(
+         command: &mut tokio::process::Command,
+@@ -153,7 +184,7 @@ impl AgentProcess {
+     }
+ 
+     #[cfg(test)]
+-    pub(crate) fn raw_handle(&self) -> Option<std::os::windows::io::RawHandle> {
++    pub(crate) fn raw_handle(&self) -> Option<crate::os_ext::io::RawHandle> {
+         self.child.raw_handle()
+     }
+ 
+@@ -234,6 +265,7 @@ impl AgentProcess {
+     }
+ }
+ 
++#[cfg(windows)]
+ fn resume_suspended_child(pid: u32) -> Result<()> {
+     // SAFETY: snapshots and thread handles are owned; only a thread belonging
+     // to the exact still-suspended child is resumed.
+@@ -267,6 +299,12 @@ fn resume_suspended_child(pid: u32) -> Result<()> {
+     Err(anyhow!("suspended ACP child has no primary thread"))
+ }
+ 
++#[cfg(not(windows))]
++fn resume_suspended_child(pid: u32) -> Result<()> {
++    let _ = pid;
++    Ok(())
++}
++
+ pub(crate) fn wsl_process_script(script: &str, marker: &str) -> String {
+     // Stderr closure observes host lifetime independently of a blocked stdin
+     // relay. Ignore SIGPIPE in the guardian so a failed write reaches cleanup.
+diff --git a/tools/wta/src/protocol/acp/spawn.rs b/tools/wta/src/protocol/acp/spawn.rs
+index 1cf2feb..d9f05ec 100644
+--- a/tools/wta/src/protocol/acp/spawn.rs
++++ b/tools/wta/src/protocol/acp/spawn.rs
+@@ -948,7 +948,7 @@ mod tests {
+ 
+     #[tokio::test]
+     async fn failed_acp_startup_reclaims_the_owned_descendant_before_returning() {
+-        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
++        use crate::os_ext::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+         use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+         use windows_sys::Win32::System::JobObjects::{
+diff --git a/tools/wta/src/rtl.rs b/tools/wta/src/rtl.rs
+index b351a7b..a5b6a86 100644
+--- a/tools/wta/src/rtl.rs
++++ b/tools/wta/src/rtl.rs
+@@ -44,6 +44,7 @@ const LOCALE_RETURN_NUMBER: u32 = 0x20000000;
+ /// `qps-plocm` -> RTL, `qps-ploc` / `qps-ploca` -> LTR. No list of
+ /// "RTL languages" is hardcoded here; the Windows locale database is
+ /// the source of truth.
++#[cfg(windows)]
+ pub fn is_rtl_locale(locale: &str) -> bool {
+     if locale.is_empty() {
+         return false;
+@@ -68,6 +69,13 @@ pub fn is_rtl_locale(locale: &str) -> bool {
+     chars_written > 0 && value == 1
+ }
+ 
++#[cfg(not(windows))]
++pub fn is_rtl_locale(locale: &str) -> bool {
++    let lang = locale.split('-').next().unwrap_or("");
++    locale.eq_ignore_ascii_case("qps-plocm")
++        || matches!(lang, "ar" | "he" | "fa" | "ur" | "ug")
++}
++
+ /// Returns `Alignment::Right` when `locale` is RTL (per the OS),
+ /// otherwise `Alignment::Left`. Pure helper — exposed separately so
+ /// tests can exercise it without touching `rust_i18n` global state.
+diff --git a/tools/wta/src/runtime_paths.rs b/tools/wta/src/runtime_paths.rs
+index 1303575..787ddb8 100644
+--- a/tools/wta/src/runtime_paths.rs
++++ b/tools/wta/src/runtime_paths.rs
+@@ -71,8 +71,9 @@ fn resolve_root(package_subdir: &[&str]) -> Option<PathBuf> {
+ /// `Microsoft.IntelligentTerminal_8wekyb3d8bbwe` for the store family), or
+ /// `None` when the process has no package identity (unpackaged) or the OS
+ /// call fails for any other reason.
++#[cfg(windows)]
+ pub(crate) fn current_package_family_name() -> Option<std::ffi::OsString> {
+-    use std::os::windows::ffi::OsStringExt;
++    use crate::os_ext::ffi::OsStringExt;
+     use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+     use windows_sys::Win32::Storage::Packaging::Appx::GetCurrentPackageFamilyName;
+ 
+@@ -100,6 +101,11 @@ pub(crate) fn current_package_family_name() -> Option<std::ffi::OsString> {
+     Some(std::ffi::OsString::from_wide(&buf[..end]))
+ }
+ 
++#[cfg(not(windows))]
++pub(crate) fn current_package_family_name() -> Option<std::ffi::OsString> {
++    None
++}
++
+ pub fn runtime_prompt_root() -> Option<PathBuf> {
+     intelligent_terminal_root().map(|root| root.join("prompts"))
+ }
+diff --git a/tools/wta/src/session_watcher/copilot_status.rs b/tools/wta/src/session_watcher/copilot_status.rs
+index db7c0b4..b349d35 100644
+--- a/tools/wta/src/session_watcher/copilot_status.rs
++++ b/tools/wta/src/session_watcher/copilot_status.rs
+@@ -33,6 +33,7 @@ fn session_root() -> Option<PathBuf> {
+     home.is_absolute().then(|| home.join("session-state"))
+ }
+ 
++#[cfg(windows)]
+ fn native_process(pid: u32) -> Result<Option<Process>, ProbeError> {
+     use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+     use windows_sys::Win32::System::Threading::{
+@@ -92,6 +93,12 @@ fn native_process(pid: u32) -> Result<Option<Process>, ProbeError> {
+     }
+ }
+ 
++#[cfg(not(windows))]
++fn native_process(pid: u32) -> Result<Option<Process>, ProbeError> {
++    let _ = pid;
++    Err(ProbeError::Unavailable)
++}
++
+ fn marker_process(
+     name: &str,
+     bytes: &[u8],
+@@ -144,7 +151,7 @@ fn optional_io<T>(result: std::io::Result<T>) -> Result<Option<T>, ProbeError> {
+ }
+ 
+ fn held_lease(path: &Path, created: SystemTime) -> Result<Option<SystemTime>, ProbeError> {
+-    use std::os::windows::fs::OpenOptionsExt;
++    use crate::os_ext::fs::OpenOptionsExt;
+     let Some(metadata) = optional_io(std::fs::metadata(path))? else {
+         return Ok(None);
+     };
+diff --git a/tools/wta/src/session_watcher/copilot_status_tests.rs b/tools/wta/src/session_watcher/copilot_status_tests.rs
+index 1711185..8e7daa8 100644
+--- a/tools/wta/src/session_watcher/copilot_status_tests.rs
++++ b/tools/wta/src/session_watcher/copilot_status_tests.rs
+@@ -1,5 +1,5 @@
+ use super::*;
+-use std::os::windows::fs::OpenOptionsExt;
++use crate::os_ext::fs::OpenOptionsExt;
+ 
+ struct Fixture {
+     root: PathBuf,
+diff --git a/tools/wta/src/ui/agents_view.rs b/tools/wta/src/ui/agents_view.rs
+index 82204df..b8aa510 100644
+--- a/tools/wta/src/ui/agents_view.rs
++++ b/tools/wta/src/ui/agents_view.rs
+@@ -810,6 +810,7 @@ fn relative_age(t: SystemTime) -> String {
+ /// `DATE_LONGDATE` (e.g. "Wednesday, May 22, 2026" en-US; the OS-correct
+ /// long-date form for every other locale). Returns "—" for pre-epoch /
+ /// unreadable timestamps and an ISO fallback if the OS call fails.
++#[cfg(windows)]
+ fn format_calendar_date(t: SystemTime) -> String {
+     let secs = match t.duration_since(UNIX_EPOCH) {
+         Ok(d) => d.as_secs() as i64,
+@@ -861,6 +862,16 @@ fn format_calendar_date(t: SystemTime) -> String {
+     }
+ }
+ 
++#[cfg(not(windows))]
++fn format_calendar_date(t: SystemTime) -> String {
++    let secs = match t.duration_since(UNIX_EPOCH) {
++        Ok(d) => d.as_secs() as i64,
++        Err(_) => return "—".to_string(),
++    };
++    let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
++    format!("{:04}-{:02}-{:02}", y, m, d)
++}
++
+ /// Civil date from days since the Unix epoch (1970-01-01).
+ /// Source: Hinnant, "chrono-Compatible Low-Level Date Algorithms".
+ fn civil_from_days(days: i64) -> (i32, u8, u8) {
+diff --git a/tools/wta/src/win32.rs b/tools/wta/src/win32.rs
+index 10a2a59..0b22cd4 100644
+--- a/tools/wta/src/win32.rs
++++ b/tools/wta/src/win32.rs
+@@ -174,7 +174,7 @@ pub(crate) fn read_paste_string_from_clipboard() -> std::io::Result<String> {
+ /// Must be called while the clipboard is already open.
+ #[cfg(windows)]
+ pub(crate) unsafe fn clipboard_file_path_from_open_clipboard() -> Option<std::path::PathBuf> {
+-    use std::os::windows::ffi::OsStringExt;
++    use crate::os_ext::ffi::OsStringExt;
+     use windows_sys::Win32::System::DataExchange::{GetClipboardData, IsClipboardFormatAvailable};
+     use windows_sys::Win32::UI::Shell::DragQueryFileW;
+ 
+diff --git a/tools/wta/src/wt_protocol_events.rs b/tools/wta/src/wt_protocol_events.rs
+index 179b41a..a2913c0 100644
+--- a/tools/wta/src/wt_protocol_events.rs
++++ b/tools/wta/src/wt_protocol_events.rs
+@@ -175,7 +175,7 @@ fn publish_command(exe: &std::path::Path) -> std::process::Command {
+     command.arg("publish").arg("--stdin").arg("--existing-only");
+     #[cfg(windows)]
+     {
+-        use std::os::windows::process::CommandExt;
++        use crate::os_ext::process::CommandExt;
+         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+     }
+     command

@@ -14,13 +14,14 @@ The facts that drive it:
 
 1. **The compiler-visible Windows coupling is small.** Unmodified, `cargo check` on Linux stops at 46 errors
    in 15 of 180 source files, all from two APIs (`std::os::windows`, `tokio::net::windows::named_pipe`).
-   30 functions (about 940 lines, 15 files) call Win32 directly. Product code is about 95,000 lines.
+   30 functions that the linker reaches (about 940 lines, 15 files) call Win32 directly. Product code is
+   about 95,000 lines.
 2. **A patch of about 600 lines made it build, link and run.** One new 328-line shim file plus +275/−69
    lines in 32 existing files. With it, 3,025 of 3,121 unit tests pass on Linux, and a full chat turn
    worked: helper TUI in a terminal → Unix socket → master → a mock ACP agent → rendered reply.
 3. **What does not come for free is the terminal side.** WTA reaches the terminal only by running
    `wtcli.exe` (C++, COM). smarterterm must supply that control CLI and the event stream in either option.
-   Master and helper degrade cleanly without it (chat works, pane context and autofix do not).
+   Master and helper start and chat without it; the features that need the terminal were not exercised.
 4. **A rewrite to the same feature set is several times more code than the port touches** (estimate:
    20,000 to 27,000 new lines against 3,000 to 5,000 touched), and it gives up a 115,000-line test suite
    that already passes at 97% here.
@@ -92,7 +93,7 @@ Two things did **not** fail, which matters for reading the numbers:
 
 - `windows-sys` and `tracelogging` are unconditional dependencies, and both compile on Linux. `windows-sys`
   is only declarations there, so its 105 uses pass `cargo check` and fail later, at link time.
-- All 295 packages of the Linux dependency graph resolved and compiled. Run against this project's
+- All of the roughly 290 packages in the Linux dependency graph resolved and compiled. Run against this project's
   `deny.toml`, `cargo deny check licenses bans sources` reports one error only: the `wta` package itself has
   no `license` field (the repository licence is MIT). Every dependency passes our allow-list.
 
@@ -268,10 +269,11 @@ pub trait WtChannel: Send + Sync {
 ```
 
 Its only implementation, `CliChannel` (`cli_channel.rs`, 1,379 product lines), starts one `wtcli.exe`
-process per request and maps 17 method names to subcommands: `list_windows`, `list_tabs`, `list_panes`,
+process per request and maps 16 method names to subcommands: `list_windows`, `list_tabs`, `list_panes`,
 `get_active_pane`, `get_pane_context`, `read_pane_output`, `get_process_status`, `get_settings`,
 `get_custom_acp_commands`, `get_capabilities`, `create_tab`, `split_pane`, `close_pane`, `focus_pane`,
-`send_input`, `publish`, plus a native resume request. It finds the terminal through `WT_COM_CLSID`.
+`send_input`, `publish`. A separate path sends a native-profile resume request. It finds the terminal
+through `WT_COM_CLSID`.
 Three things bypass the trait: event subscription (`CliChannel::subscribe_events` and `start_reader` keep a
 `wtcli listen` child alive and parse its JSON lines; an upstream comment says "the `WtChannel` trait surface
 doesn't expose event subscription"), the free functions `spawn_wtcli_*`, and the publish queue in
@@ -285,11 +287,12 @@ The event vocabulary is the larger part of the contract. WTA publishes 13 event 
 (`autofix_state`, `agent_state_changed`, `agent_status`, `session_registry_changed`,
 `pane_agent_session_changed`, `agent_sessions_retired`, `resume_in_new_agent_tab`, `switch_agent`,
 `set_agent_chip_target`, `restart_agent_stack`, `request_default_paste`, `close_agent_pane`,
-`agent_availability_changed`) and reacts to about 30 from it (`vt_sequence`, `connection_state`,
+`agent_availability_changed`) and reacts to roughly 25 to 30 from it (grep count, approximate:
+`vt_sequence`, `connection_state`,
 `agent_event`, `tab_changed`, `tab_closed`, `tab_renamed`, `agent_prompt`, `agent_paste_text`,
 `autofix_execute`, `autofix_dismiss_suggestion`, `set_agent_state`, `load_session`, `rebind_agent`, …).
 The other half lives in upstream's C++: `src/tools/wtcli/main.cpp` (1,570 lines),
-`TerminalProtocolComServer.cpp` (1,891 lines), `TerminalProtocol.idl` (20 methods on `IProtocolServer`),
+`TerminalProtocolComServer.cpp` (1,891 lines), `TerminalProtocol.idl` (21 methods on `IProtocolServer`),
 and the agent-pane code in `TerminalApp`. smarterterm writes that half in GTK and Rust in either option.
 
 **Agent launch and registration.** `agent_registry::KNOWN_AGENTS` is a plain table: Copilot
@@ -307,8 +310,8 @@ reuse). Also to change: the `cmd /c` wrapper, `agent_check::spawn_path` (registr
 `exe_search_order: [".exe", ".cmd"]`, and `WTA_CLI_PATH=…/wta.exe`.
 
 **Session MCP endpoint.** `master/session_mcp.rs` (1,482 product lines): hand-written HTTP/1.1 on
-`tokio::net::TcpListener`, `127.0.0.1`, path `/mcp`, one bearer capability per ACP session (stored as a
-SHA-256 hash), MCP versions 2024-11-05 to 2025-06-18. Tool definitions and dispatch are in
+`tokio::net::TcpListener`, `127.0.0.1`, path `/mcp`, one bearer capability per ACP session (looked up by
+its hash), MCP versions 2024-11-05 to 2025-06-18. Tool definitions and dispatch are in
 `agent_tools/session_mcp.rs` (318) and `agent_tools/action_proposal/schema.rs` (902). Requests are forwarded
 to the owning helper as ACP extension methods (`_intellterm.wta/request_terminal_actions`,
 `…/request_user_input`). Portable; the listener started on Linux. The WSL relay (an embedded Python and
@@ -325,7 +328,8 @@ lines), the prompt is `prompts/auto-fix.md`, pane text comes through `get_pane_c
 `autofix_state`.
 
 **Agent lifecycle hooks.** Every bundle calls `wtcli.exe agent-hook --cli-source <agent> --event agent.*`.
-That command is C++ in `wtcli`, not part of WTA; it reads the agent's hook JSON and relays an `agent_event`.
+That command is C++ in `wtcli`, not part of WTA; it relays an `agent_event` to subscribers (that it reads
+the agent's hook JSON from standard input is unverified).
 *Replacement:* `stctl agent-hook`, written new.
 
 **Smaller seams.**
@@ -400,7 +404,7 @@ upstream's product lines to a leaner new implementation (all estimates, unverifi
 | Session MCP endpoint and tool schema | 2,702 | about 2,000 |
 | Session tracking for the sidebar | 10,398 | 2,000 to 3,000 |
 | Hook installer | 6,204 | 1,000 to 1,500 |
-| Autofix, CLI, misc | about 6,000 | about 2,000 |
+| CLI and delegation (`cli`, `coordinator`) | 7,425 | about 2,000 |
 | **Total** | | **20,000 to 27,000, plus tests** |
 
 That is five to eight times the port's touched lines. A deliberately smaller helper (chat, permission

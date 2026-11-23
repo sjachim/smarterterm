@@ -17,21 +17,22 @@ everything since has only been verified on a private Xvfb display. Branch `m2-ta
 `m1-gtk-window`), all committed; no `main` branch and no remote yet.
 
 ## In progress
-- Spike B (how much of upstream's `tools/wta` is reusable on Linux) was started in the background on
-  2026-11-23; its report lands in `docs/research/spike-b-wta-on-linux.md`. If that file is missing or
-  looks unfinished, the spike did not complete and should be rerun.
+- Nothing half-done. Both research spikes have reported.
 
 ## Next
 1. Rest of M2: search in scrollback (Ctrl+Shift+F); reload settings when the file changes; a settings
    UI; more actions (select all, clear buffer, rename tab); right-click menu.
 2. Szymon: run `cargo run --release -p st-app` on the desktop and try tabs, splits, profiles, vim/htop
    with the mouse, dead keys or a CJK input method, touchpad scrolling, zoom.
-3. Then M3 leftovers (OSC 52, notifications, drag and drop, shell-integration scripts) and M4 (daemon).
+3. Then M3 leftovers (OSC 52, notifications, drag and drop, shell-integration scripts) and M4 (daemon and
+   control socket). M4 is what the WTA port needs from the terminal: its 16 control requests and event
+   stream (spike B, section 5). M5 then starts from the port patch in `docs/research/spike-b/`.
 4. M1 leftovers, none blocking: procedural box-drawing glyphs, animated images, wide-glyph centring,
    auto-scroll while dragging, right-click menu.
 
 ## Blockers & open questions
-- Port upstream WTA or write a smaller helper to the same design? (Spike B informs this.)
+- How to carry the WTA fork: vendored into this repository (about 211,000 lines with its tests) or a separate
+  repository this one builds from? Should the Linux layer be offered upstream?
 - Baseline Ubuntu 24.04 (GTK 4.14, libadwaita 1.5) or newer? Assumed 24.04 until told otherwise.
 - Name and icon; the application id `dev.smarterterm.Smarterterm` is a placeholder.
 - LaTeX: may the KaTeX fonts (SIL OFL 1.1) be bundled in the binary? RaTeX needs them (spike C).
@@ -77,6 +78,10 @@ everything since has only been verified on a private Xvfb display. Branch `m2-ta
   symbol, so bindings are layout-independent.
 - 2026-11-23 Each tab's last-focused pane carries the CSS class `active`; actions run while the focus is
   elsewhere (palette, menus) use it.
+- 2026-11-23 Agent orchestrator: fork and port upstream `tools/wta` (pin `0fe42594d656`), Linux work as a thin
+  platform layer — taken under the working agreement on spike B's evidence (about 600 changed lines build
+  and run it; 3,025 of 3,121 tests pass; a chat turn worked against a mock agent). Szymon can overrule.
+  (rejected: rewriting to the same design, estimated 20,000-27,000 lines and no test suite)
 - 2026-11-23 LaTeX engine: RaTeX (`ratex-*` 0.1.16, MIT), per spike C; system LaTeX as an opt-in back end.
   (rejected: `mitex`+`typst`, broken as published and with two GPL traps; `mathjax_svg`, embeds V8 and
   downloads 151 MB at build time). Not yet a dependency.
@@ -110,6 +115,9 @@ everything since has only been verified on a private Xvfb display. Branch `m2-ta
   real `~/.config` and runs the real shell start-up files.
 - `#[serde(untagged)]` loses the line number of an error inside the value; `RawProfiles` has a hand-written
   `Deserialize` for that reason.
+- Upstream WTA on Linux: its `rust-toolchain.toml` pins a Microsoft-internal channel (use `cargo +stable`);
+  `build.rs` reads `dep/telemetry/ProjectTelemetry.h` outside the crate; and it launches any program
+  without `.exe` through `cmd /c`, a Windows assumption only visible at run time.
 - Clipboard checks on Xvfb: `xclip -o -selection primary|clipboard` with `DISPLAY=:<n>` while the app runs.
 - Image protocols need the pixel size of the grid in `TerminalSize`, or images get no cells.
 - On Linux, reading a PTY master returns EIO (not EOF) once the child has exited: treat it as end of output.
@@ -140,12 +148,15 @@ everything since has only been verified on a private Xvfb display. Branch `m2-ta
   (verified 2026-11-23). Synthetic keys: `python3 -I ~/src/waypointz/tools/xdo.py` with `DISPLAY=:<n>` (XTest; xdotool is not installed).
 - `cargo test --workspace` (50 pass) · `cargo clippy --workspace --all-targets` (clean) · `cargo deny check` (all ok)
   · `cargo run --release -p st-core --example throughput` — all verified 2026-11-23.
+- `docs/research/spike-b-wta-on-linux.md` (+ `spike-b/`: the port patch, a mock ACP agent for tests, the TUI
+  capture, the failing-test list) — reuse of upstream's agent orchestrator.
 - `docs/research/spike-c-latex-engines.md` (+ `spike-c/` sample images) — the LaTeX engine comparison.
 - `docs/research/initial-research.md` — research, licences, milestones, decisions; section 18 has the spike results.
 - `docs/screenshots/` — test pattern, bash session, inline images, selection; all from Xvfb runs.
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-23 Spike B: upstream WTA built, tested and run on Linux with a 600-line change set; port recommended.
 - 2026-11-23 Spike C: three LaTeX engines built and measured on a 59-formula corpus; RaTeX recommended.
 - 2026-11-23 Actions with Windows Terminal ids, rebindable keys from `settings.json`, command palette; the tab
   scenario re-verified through the bindings table.

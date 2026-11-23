@@ -1,0 +1,30 @@
+ ▼ > hello from linux
+ ● MOCK-REPLY: hello from a Linux mock agent. Prompt had 6751 characters.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+┌ / commands ──────────────────────────────────────────────────────────────────────────────────────┐
+│>  /help     Show this command list                                                               │
+│   /clear    Clear the chat scrollback (keeps session)                                            │
+│   /new      Start a fresh ACP session (drops history)                                            │
+│   /fix      Diagnose the active terminal and suggest a fix (/fix <hint>)                         │
+│   /restart  Restart agent                                                                        │
+│   /stop     Cancel the in-flight prompt                                                          │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ > /                                                                                              │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
