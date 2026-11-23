@@ -7,8 +7,8 @@ which is a Windows-only fork of Windows Terminal.
 **Status: early.** A terminal with tabs and split panes: colours, Unicode, inline images (iTerm2,
 kitty and sixel protocols), keyboard input with input methods and compose sequences, mouse
 selection, copy and paste, mouse support for programs such as vim, scrollback, zoom and resize work.
-Profiles and colour schemes come from a Windows-Terminal-style `settings.json`. The command palette,
-a settings UI and all agent features are still to come. Background and plan:
+Profiles, colour schemes and key bindings come from a Windows-Terminal-style `settings.json`, and
+there is a command palette. A settings UI and all agent features are still to come. Background and plan:
 [docs/research/initial-research.md](docs/research/initial-research.md).
 
 ![Test pattern rendered by smarterterm](docs/screenshots/m1-test-pattern.png)
@@ -22,10 +22,11 @@ cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
 ```
 
-Tabs and panes use Windows Terminal's default keys:
+Keys are Windows Terminal's defaults, and can be changed in the settings file:
 
 | Keys | Action |
 |---|---|
+| Ctrl+Shift+P | Command palette: type to find any action, Enter to run it |
 | Ctrl+Shift+T / Ctrl+Shift+N | New tab / new window |
 | Ctrl+Shift+1 … 9 | New tab with that profile (also the menu next to "+") |
 | Ctrl+Shift+W | Close the pane; the last pane closes its tab |
@@ -34,7 +35,11 @@ Tabs and panes use Windows Terminal's default keys:
 | Alt+Shift+Plus / Alt+Shift+Minus | Split the pane to the right / downwards |
 | Alt+Arrow | Move focus to the pane on that side |
 | Alt+Shift+Arrow | Move the pane's edge |
-| F11 | Full screen |
+| F11, Alt+Enter | Full screen |
+| Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste (also Ctrl+Insert / Shift+Insert) |
+| Ctrl+Plus / Ctrl+Minus / Ctrl+0 | Font size up / down / reset |
+| Shift+PageUp/PageDown, Ctrl+Shift+Home/End | Scroll the history |
+| Ctrl+Shift+, | Open the settings file (created from a template if missing) |
 
 New tabs and panes start in the directory of the pane you were in. A pane closes when its program exits.
 
@@ -60,17 +65,17 @@ for Python, with your login shell as the default. A minimal file:
 ```
 
 Keys read so far: `defaultProfile`; per profile `name`, `guid`, `commandline`, `startingDirectory`,
-`colorScheme`, `font.face`, `font.size`, `cursorShape`, `historySize`, `hidden`; and `schemes`.
+`colorScheme`, `font.face`, `font.size`, `cursorShape`, `historySize`, `hidden`; `schemes`; and
+`keybindings` / `actions`, for example `{ "keys": "ctrl+t", "id": "Terminal.OpenNewTab" }`
+(`"id": null` frees a key).
 Windows Terminal's 16 colour schemes are built in (Campbell is the default). The file is read at
 start; a mistake in it is reported in the window and the built-in defaults are used.
 
-Keys and mouse each terminal keeps for itself:
+Mouse in a terminal:
 
-- Ctrl+Shift+C copies the selection, Ctrl+Shift+V pastes.
 - Drag selects; double click selects a word, path or URL; triple click a line. Selecting also fills
   the primary selection, and middle click pastes it.
-- Shift+PageUp/PageDown and the mouse wheel scroll the history.
-- Ctrl+Plus and Ctrl+Minus change the font size, Ctrl+0 restores it.
+- The wheel scrolls the history.
 - While a program uses the mouse itself (vim, htop, tmux), hold Shift to select text instead.
 
 Planned:

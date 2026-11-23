@@ -1,0 +1,616 @@
+//! Actions and the keys bound to them.
+//!
+//! Action ids (`Terminal.OpenNewTab`) and command names (`newTab`) are Windows Terminal's, so a
+//! `keybindings` or `actions` section written for it works here for the actions smarterterm has.
+
+use serde_json::Value;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Side {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl Side {
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "left" => Some(Side::Left),
+            "right" => Some(Side::Right),
+            "up" => Some(Side::Up),
+            "down" => Some(Side::Down),
+            _ => None,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Side::Left => "left",
+            Side::Right => "right",
+            Side::Up => "up",
+            Side::Down => "down",
+        }
+    }
+
+    fn capitalised(self) -> &'static str {
+        match self {
+            Side::Left => "Left",
+            Side::Right => "Right",
+            Side::Up => "Up",
+            Side::Down => "Down",
+        }
+    }
+}
+
+/// Something the user can ask the terminal to do, from a key or the command palette.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Action {
+    /// Open a tab with the default profile, or the profile at an index of the profile list.
+    NewTab(Option<usize>),
+    NewWindow,
+    /// Open a tab like the current one.
+    DuplicateTab,
+    NextTab,
+    PrevTab,
+    /// Select the tab at an index; `usize::MAX` means the last one.
+    SwitchToTab(usize),
+    ClosePane,
+    CloseWindow,
+    /// Split the active pane; the new pane appears on that side (right or down).
+    SplitPane(Side),
+    ResizePane(Side),
+    MoveFocus(Side),
+    ToggleFullscreen,
+    CommandPalette,
+    OpenNewTabDropdown,
+    OpenSettingsFile,
+    Copy,
+    Paste,
+    ScrollUp,
+    ScrollDown,
+    ScrollUpPage,
+    ScrollDownPage,
+    ScrollToTop,
+    ScrollToBottom,
+    /// Change the font size by a number of points.
+    AdjustFontSize(i32),
+    ResetFontSize,
+}
+
+impl Action {
+    /// Windows Terminal's id for the action.
+    pub fn id(&self) -> String {
+        match self {
+            Action::NewTab(None) => "Terminal.OpenNewTab".into(),
+            Action::NewTab(Some(i)) => format!("Terminal.OpenNewTabProfile{i}"),
+            Action::NewWindow => "Terminal.OpenNewWindow".into(),
+            Action::DuplicateTab => "Terminal.DuplicateTab".into(),
+            Action::NextTab => "Terminal.NextTab".into(),
+            Action::PrevTab => "Terminal.PrevTab".into(),
+            Action::SwitchToTab(usize::MAX) => "Terminal.SwitchToLastTab".into(),
+            Action::SwitchToTab(i) => format!("Terminal.SwitchToTab{i}"),
+            Action::ClosePane => "Terminal.ClosePane".into(),
+            Action::CloseWindow => "Terminal.CloseWindow".into(),
+            Action::SplitPane(side) => format!("Terminal.DuplicatePane{}", side.capitalised()),
+            Action::ResizePane(side) => format!("Terminal.ResizePane{}", side.capitalised()),
+            Action::MoveFocus(side) => format!("Terminal.MoveFocus{}", side.capitalised()),
+            Action::ToggleFullscreen => "Terminal.ToggleFullscreen".into(),
+            Action::CommandPalette => "Terminal.ToggleCommandPalette".into(),
+            Action::OpenNewTabDropdown => "Terminal.OpenNewTabDropdown".into(),
+            Action::OpenSettingsFile => "Terminal.OpenSettingsFile".into(),
+            Action::Copy => "Terminal.CopyToClipboard".into(),
+            Action::Paste => "Terminal.PasteFromClipboard".into(),
+            Action::ScrollUp => "Terminal.ScrollUp".into(),
+            Action::ScrollDown => "Terminal.ScrollDown".into(),
+            Action::ScrollUpPage => "Terminal.ScrollUpPage".into(),
+            Action::ScrollDownPage => "Terminal.ScrollDownPage".into(),
+            Action::ScrollToTop => "Terminal.ScrollToTop".into(),
+            Action::ScrollToBottom => "Terminal.ScrollToBottom".into(),
+            Action::AdjustFontSize(d) if *d >= 0 => "Terminal.IncreaseFontSize".into(),
+            Action::AdjustFontSize(_) => "Terminal.DecreaseFontSize".into(),
+            Action::ResetFontSize => "Terminal.ResetFontSize".into(),
+        }
+    }
+
+    /// The action with a Windows Terminal id, if smarterterm has it.
+    pub fn from_id(id: &str) -> Option<Self> {
+        let rest = id.strip_prefix("Terminal.")?;
+        let number = |prefix: &str| rest.strip_prefix(prefix)?.parse::<usize>().ok();
+        let side = |prefix: &str| Side::parse(&rest.strip_prefix(prefix)?.to_lowercase());
+        Some(match rest {
+            "OpenNewTab" => Action::NewTab(None),
+            "OpenNewWindow" => Action::NewWindow,
+            "DuplicateTab" => Action::DuplicateTab,
+            "NextTab" => Action::NextTab,
+            "PrevTab" => Action::PrevTab,
+            "SwitchToLastTab" => Action::SwitchToTab(usize::MAX),
+            "ClosePane" => Action::ClosePane,
+            "CloseWindow" => Action::CloseWindow,
+            "ToggleFullscreen" => Action::ToggleFullscreen,
+            "ToggleCommandPalette" => Action::CommandPalette,
+            "OpenNewTabDropdown" => Action::OpenNewTabDropdown,
+            "OpenSettingsFile" => Action::OpenSettingsFile,
+            "CopyToClipboard" => Action::Copy,
+            "PasteFromClipboard" => Action::Paste,
+            "ScrollUp" => Action::ScrollUp,
+            "ScrollDown" => Action::ScrollDown,
+            "ScrollUpPage" => Action::ScrollUpPage,
+            "ScrollDownPage" => Action::ScrollDownPage,
+            "ScrollToTop" => Action::ScrollToTop,
+            "ScrollToBottom" => Action::ScrollToBottom,
+            "IncreaseFontSize" => Action::AdjustFontSize(1),
+            "DecreaseFontSize" => Action::AdjustFontSize(-1),
+            "ResetFontSize" => Action::ResetFontSize,
+            _ => {
+                if let Some(i) = number("OpenNewTabProfile") {
+                    Action::NewTab(Some(i))
+                } else if let Some(i) = number("SwitchToTab") {
+                    Action::SwitchToTab(i)
+                } else if let Some(s) = side("DuplicatePane").filter(|s| matches!(s, Side::Right | Side::Down)) {
+                    Action::SplitPane(s)
+                } else if let Some(s) = side("ResizePane") {
+                    Action::ResizePane(s)
+                } else {
+                    Action::MoveFocus(side("MoveFocus")?)
+                }
+            }
+        })
+    }
+
+    /// The action for a `command` value: a name such as `"newTab"`, or an object such as
+    /// `{ "action": "splitPane", "split": "down" }`.
+    pub fn from_command(command: &Value) -> Option<Self> {
+        let name = command.as_str().or_else(|| command.get("action")?.as_str())?;
+        let text = |key: &str| command.get(key).and_then(Value::as_str);
+        let number = |key: &str| command.get(key).and_then(Value::as_i64);
+        Some(match name {
+            "newTab" => Action::NewTab(number("index").map(|i| i as usize)),
+            "newWindow" => Action::NewWindow,
+            "duplicateTab" => Action::DuplicateTab,
+            "nextTab" => Action::NextTab,
+            "prevTab" => Action::PrevTab,
+            "switchToTab" => {
+                let index = number("index")?;
+                // Windows Terminal writes "the last tab" as the largest 32-bit number.
+                Action::SwitchToTab(if index >= u32::MAX as i64 { usize::MAX } else { index as usize })
+            }
+            "closePane" => Action::ClosePane,
+            "closeWindow" => Action::CloseWindow,
+            "splitPane" => match text("split") {
+                Some("down" | "horizontal") => Action::SplitPane(Side::Down),
+                _ => Action::SplitPane(Side::Right),
+            },
+            "resizePane" => Action::ResizePane(Side::parse(text("direction")?)?),
+            "moveFocus" => Action::MoveFocus(Side::parse(text("direction")?)?),
+            "toggleFullscreen" => Action::ToggleFullscreen,
+            "commandPalette" => Action::CommandPalette,
+            "openNewTabDropdown" => Action::OpenNewTabDropdown,
+            "openSettings" if text("target").is_none_or(|t| t == "settingsFile") => Action::OpenSettingsFile,
+            "copy" => Action::Copy,
+            "paste" => Action::Paste,
+            "scrollUp" => Action::ScrollUp,
+            "scrollDown" => Action::ScrollDown,
+            "scrollUpPage" => Action::ScrollUpPage,
+            "scrollDownPage" => Action::ScrollDownPage,
+            "scrollToTop" => Action::ScrollToTop,
+            "scrollToBottom" => Action::ScrollToBottom,
+            "adjustFontSize" => Action::AdjustFontSize(number("delta")? as i32),
+            "resetFontSize" => Action::ResetFontSize,
+            _ => return None,
+        })
+    }
+
+    /// What the command palette calls the action. Profile names come from the caller, which
+    /// knows the profile list.
+    pub fn title(&self, profile_names: &[&str]) -> String {
+        match self {
+            Action::NewTab(None) => "New tab".into(),
+            Action::NewTab(Some(i)) => match profile_names.get(*i) {
+                Some(name) => format!("New tab: {name}"),
+                None => format!("New tab: profile {}", i + 1),
+            },
+            Action::NewWindow => "New window".into(),
+            Action::DuplicateTab => "Duplicate tab".into(),
+            Action::NextTab => "Next tab".into(),
+            Action::PrevTab => "Previous tab".into(),
+            Action::SwitchToTab(usize::MAX) => "Go to the last tab".into(),
+            Action::SwitchToTab(i) => format!("Go to tab {}", i + 1),
+            Action::ClosePane => "Close pane".into(),
+            Action::CloseWindow => "Close window".into(),
+            Action::SplitPane(side) => format!("Split pane {}", side.word()),
+            Action::ResizePane(side) => format!("Resize pane {}", side.word()),
+            Action::MoveFocus(side) => format!("Move focus {}", side.word()),
+            Action::ToggleFullscreen => "Toggle full screen".into(),
+            Action::CommandPalette => "Command palette".into(),
+            Action::OpenNewTabDropdown => "Show the profile menu".into(),
+            Action::OpenSettingsFile => "Open the settings file".into(),
+            Action::Copy => "Copy".into(),
+            Action::Paste => "Paste".into(),
+            Action::ScrollUp => "Scroll up a line".into(),
+            Action::ScrollDown => "Scroll down a line".into(),
+            Action::ScrollUpPage => "Scroll up a page".into(),
+            Action::ScrollDownPage => "Scroll down a page".into(),
+            Action::ScrollToTop => "Scroll to the top of the history".into(),
+            Action::ScrollToBottom => "Scroll to the bottom".into(),
+            Action::AdjustFontSize(d) if *d >= 0 => "Increase font size".into(),
+            Action::AdjustFontSize(_) => "Decrease font size".into(),
+            Action::ResetFontSize => "Reset font size".into(),
+        }
+    }
+
+    /// The actions offered in the command palette, for a machine with `profiles` profiles.
+    pub fn palette(profiles: usize) -> Vec<Action> {
+        let mut actions = vec![Action::NewTab(None)];
+        actions.extend((0..profiles).map(|i| Action::NewTab(Some(i))));
+        actions.extend([
+            Action::NewWindow,
+            Action::DuplicateTab,
+            Action::NextTab,
+            Action::PrevTab,
+            Action::ClosePane,
+            Action::CloseWindow,
+            Action::SplitPane(Side::Right),
+            Action::SplitPane(Side::Down),
+        ]);
+        for side in [Side::Left, Side::Right, Side::Up, Side::Down] {
+            actions.push(Action::MoveFocus(side));
+        }
+        for side in [Side::Left, Side::Right, Side::Up, Side::Down] {
+            actions.push(Action::ResizePane(side));
+        }
+        actions.extend([
+            Action::ToggleFullscreen,
+            Action::Copy,
+            Action::Paste,
+            Action::ScrollUpPage,
+            Action::ScrollDownPage,
+            Action::ScrollToTop,
+            Action::ScrollToBottom,
+            Action::AdjustFontSize(1),
+            Action::AdjustFontSize(-1),
+            Action::ResetFontSize,
+            Action::OpenSettingsFile,
+        ]);
+        actions
+    }
+}
+
+/// A key with modifiers, such as Ctrl+Shift+T.
+///
+/// `key` names the key itself, not the character Shift turns it into: lower-case, using the
+/// names the window system gives (`t`, `1`, `equal`, `minus`, `tab`, `return`, `f11`, `left`,
+/// `page_up`, `kp_add`). The app looks keys up by that name, so bindings work on any layout.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct KeyChord {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub key: String,
+}
+
+impl KeyChord {
+    /// Parse Windows Terminal's notation: `ctrl+shift+t`, `alt+shift+plus`, `ctrl+,`, `f11`.
+    /// `None` for keys that have no meaning here (the Windows key, scan codes).
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut chord = KeyChord { ctrl: false, shift: false, alt: false, key: String::new() };
+        let lower = text.trim().to_lowercase();
+        // "ctrl++" and "ctrl+plus" both mean the plus key: split on '+' but keep a final "+".
+        let (modifiers, key) = match lower.strip_suffix("++") {
+            Some(modifiers) => (modifiers.to_string(), "+".to_string()),
+            None => match lower.rsplit_once('+') {
+                Some((modifiers, key)) => (modifiers.to_string(), key.to_string()),
+                None => (String::new(), lower.clone()),
+            },
+        };
+        for modifier in modifiers.split('+').filter(|m| !m.is_empty()) {
+            match modifier {
+                "ctrl" | "control" => chord.ctrl = true,
+                "shift" => chord.shift = true,
+                "alt" => chord.alt = true,
+                _ => return None,
+            }
+        }
+        chord.key = match key.as_str() {
+            "" => return None,
+            // The key that types "=" and "+" on a US keyboard is "plus" to Windows Terminal.
+            "plus" | "+" | "=" => "equal".into(),
+            "minus" | "-" => "minus".into(),
+            "," | "comma" => "comma".into(),
+            "." | "period" => "period".into(),
+            "enter" => "return".into(),
+            "esc" => "escape".into(),
+            "pgup" | "pageup" => "page_up".into(),
+            "pgdn" | "pagedown" => "page_down".into(),
+            "numpad_plus" | "numpad_add" => "kp_add".into(),
+            "numpad_minus" | "numpad_subtract" => "kp_subtract".into(),
+            "backspace" => "backspace".into(),
+            other => match other.strip_prefix("numpad_").or_else(|| other.strip_prefix("numpad")) {
+                Some(digit) if digit.len() == 1 => format!("kp_{digit}"),
+                _ if other.starts_with("sc(") || other.starts_with("vk(") => return None,
+                _ => other.to_string(),
+            },
+        };
+        Some(chord)
+    }
+
+    /// The chord as shown next to an action: `Ctrl+Shift+T`.
+    pub fn label(&self) -> String {
+        let mut parts = Vec::new();
+        if self.ctrl {
+            parts.push("Ctrl".to_string());
+        }
+        if self.alt {
+            parts.push("Alt".to_string());
+        }
+        if self.shift {
+            parts.push("Shift".to_string());
+        }
+        let key = match self.key.as_str() {
+            "equal" => "Plus".to_string(),
+            "minus" => "Minus".to_string(),
+            "comma" => ",".to_string(),
+            "period" => ".".to_string(),
+            "return" => "Enter".to_string(),
+            "page_up" => "PageUp".to_string(),
+            "page_down" => "PageDown".to_string(),
+            "kp_add" => "Numpad+".to_string(),
+            "kp_subtract" => "Numpad-".to_string(),
+            key if key.len() == 1 => key.to_uppercase(),
+            key => {
+                let mut chars = key.chars();
+                chars.next().map(|c| c.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default()
+            }
+        };
+        parts.push(key);
+        parts.join("+")
+    }
+}
+
+/// Which key does what.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyBindings(Vec<(KeyChord, Action)>);
+
+/// Windows Terminal's default bindings, for the actions smarterterm has.
+const DEFAULTS: &[(&str, &str)] = &[
+    ("alt+f4", "Terminal.CloseWindow"),
+    ("alt+enter", "Terminal.ToggleFullscreen"),
+    ("f11", "Terminal.ToggleFullscreen"),
+    ("ctrl+shift+space", "Terminal.OpenNewTabDropdown"),
+    ("ctrl+shift+,", "Terminal.OpenSettingsFile"),
+    ("ctrl+shift+p", "Terminal.ToggleCommandPalette"),
+    ("ctrl+shift+t", "Terminal.OpenNewTab"),
+    ("ctrl+shift+n", "Terminal.OpenNewWindow"),
+    ("ctrl+shift+1", "Terminal.OpenNewTabProfile0"),
+    ("ctrl+shift+2", "Terminal.OpenNewTabProfile1"),
+    ("ctrl+shift+3", "Terminal.OpenNewTabProfile2"),
+    ("ctrl+shift+4", "Terminal.OpenNewTabProfile3"),
+    ("ctrl+shift+5", "Terminal.OpenNewTabProfile4"),
+    ("ctrl+shift+6", "Terminal.OpenNewTabProfile5"),
+    ("ctrl+shift+7", "Terminal.OpenNewTabProfile6"),
+    ("ctrl+shift+8", "Terminal.OpenNewTabProfile7"),
+    ("ctrl+shift+9", "Terminal.OpenNewTabProfile8"),
+    ("ctrl+shift+d", "Terminal.DuplicateTab"),
+    ("ctrl+tab", "Terminal.NextTab"),
+    ("ctrl+shift+tab", "Terminal.PrevTab"),
+    ("ctrl+alt+1", "Terminal.SwitchToTab0"),
+    ("ctrl+alt+2", "Terminal.SwitchToTab1"),
+    ("ctrl+alt+3", "Terminal.SwitchToTab2"),
+    ("ctrl+alt+4", "Terminal.SwitchToTab3"),
+    ("ctrl+alt+5", "Terminal.SwitchToTab4"),
+    ("ctrl+alt+6", "Terminal.SwitchToTab5"),
+    ("ctrl+alt+7", "Terminal.SwitchToTab6"),
+    ("ctrl+alt+8", "Terminal.SwitchToTab7"),
+    ("ctrl+alt+9", "Terminal.SwitchToLastTab"),
+    ("ctrl+shift+w", "Terminal.ClosePane"),
+    ("alt+shift+-", "Terminal.DuplicatePaneDown"),
+    ("alt+shift+plus", "Terminal.DuplicatePaneRight"),
+    ("alt+shift+down", "Terminal.ResizePaneDown"),
+    ("alt+shift+left", "Terminal.ResizePaneLeft"),
+    ("alt+shift+right", "Terminal.ResizePaneRight"),
+    ("alt+shift+up", "Terminal.ResizePaneUp"),
+    ("alt+down", "Terminal.MoveFocusDown"),
+    ("alt+left", "Terminal.MoveFocusLeft"),
+    ("alt+right", "Terminal.MoveFocusRight"),
+    ("alt+up", "Terminal.MoveFocusUp"),
+    ("ctrl+shift+c", "Terminal.CopyToClipboard"),
+    ("ctrl+insert", "Terminal.CopyToClipboard"),
+    ("ctrl+shift+v", "Terminal.PasteFromClipboard"),
+    ("shift+insert", "Terminal.PasteFromClipboard"),
+    ("ctrl+shift+down", "Terminal.ScrollDown"),
+    ("ctrl+shift+pgdn", "Terminal.ScrollDownPage"),
+    ("ctrl+shift+up", "Terminal.ScrollUp"),
+    ("ctrl+shift+pgup", "Terminal.ScrollUpPage"),
+    ("ctrl+shift+home", "Terminal.ScrollToTop"),
+    ("ctrl+shift+end", "Terminal.ScrollToBottom"),
+    ("ctrl+plus", "Terminal.IncreaseFontSize"),
+    ("ctrl+minus", "Terminal.DecreaseFontSize"),
+    ("ctrl+numpad_plus", "Terminal.IncreaseFontSize"),
+    ("ctrl+numpad_minus", "Terminal.DecreaseFontSize"),
+    ("ctrl+0", "Terminal.ResetFontSize"),
+    ("ctrl+numpad_0", "Terminal.ResetFontSize"),
+    // Not Windows Terminal's, but what Linux terminals use: scrolling by page, and zooming in
+    // with the real plus sign (Shift and the "=" key on a US keyboard).
+    ("shift+pgup", "Terminal.ScrollUpPage"),
+    ("shift+pgdn", "Terminal.ScrollDownPage"),
+    ("ctrl+shift+plus", "Terminal.IncreaseFontSize"),
+];
+
+impl Default for KeyBindings {
+    fn default() -> Self {
+        let bindings = DEFAULTS
+            .iter()
+            .map(|(keys, id)| {
+                let chord = KeyChord::parse(keys).expect("default key chords are valid");
+                let action = Action::from_id(id).expect("default action ids are known");
+                (chord, action)
+            })
+            .collect();
+        KeyBindings(bindings)
+    }
+}
+
+impl KeyBindings {
+    /// Bind a chord, replacing whatever it did; `None` unbinds it.
+    pub fn set(&mut self, chord: KeyChord, action: Option<Action>) {
+        self.0.retain(|(existing, _)| *existing != chord);
+        if let Some(action) = action {
+            self.0.push((chord, action));
+        }
+    }
+
+    pub fn action_for(&self, chord: &KeyChord) -> Option<Action> {
+        self.0.iter().find(|(existing, _)| existing == chord).map(|(_, action)| *action)
+    }
+
+    /// The first chord bound to an action, to show beside it.
+    pub fn chord_for(&self, action: &Action) -> Option<&KeyChord> {
+        self.0.iter().find(|(_, bound)| bound == action).map(|(chord, _)| chord)
+    }
+
+    /// Apply the `keybindings` and `actions` sections of a settings file on top of these.
+    /// Returns a warning for each entry that could not be used.
+    pub fn apply(&mut self, keybindings: &[Value], actions: &[Value]) -> Vec<String> {
+        let mut warnings = Vec::new();
+        for entry in keybindings.iter().chain(actions) {
+            // `keys` is a string, or a list holding one string. Entries without keys only name
+            // an action (for the palette) and bind nothing.
+            let keys = match entry.get("keys") {
+                Some(Value::String(keys)) => keys.as_str(),
+                Some(Value::Array(list)) => match list.first().and_then(Value::as_str) {
+                    Some(keys) => keys,
+                    None => continue,
+                },
+                _ => continue,
+            };
+            let Some(chord) = KeyChord::parse(keys) else {
+                warnings.push(format!("the key \"{keys}\" is not one smarterterm can bind"));
+                continue;
+            };
+            let action = match (entry.get("id"), entry.get("command")) {
+                // `"id": null` and `"command": "unbound"` free the key.
+                (Some(Value::Null), _) | (_, Some(Value::Null)) => None,
+                (_, Some(Value::String(c))) if c == "unbound" => None,
+                (Some(Value::String(id)), _) => match Action::from_id(id) {
+                    Some(action) => Some(action),
+                    // Windows Terminal has many actions smarterterm lacks; say so once per key.
+                    None => {
+                        warnings.push(format!("\"{keys}\" is bound to \"{id}\", which smarterterm does not have"));
+                        continue;
+                    }
+                },
+                (_, Some(command)) => match Action::from_command(command) {
+                    Some(action) => Some(action),
+                    None => {
+                        warnings.push(format!("\"{keys}\" is bound to {command}, which smarterterm does not have"));
+                        continue;
+                    }
+                },
+                _ => continue,
+            };
+            self.set(chord, action);
+        }
+        warnings
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn chord(text: &str) -> KeyChord {
+        KeyChord::parse(text).unwrap()
+    }
+
+    #[test]
+    fn parses_windows_terminal_key_notation() {
+        assert_eq!(chord("ctrl+shift+t"), KeyChord { ctrl: true, shift: true, alt: false, key: "t".into() });
+        assert_eq!(chord("Alt+Shift+Plus").key, "equal");
+        assert_eq!(chord("ctrl++").key, "equal");
+        assert_eq!(chord("ctrl+plus"), chord("ctrl+="));
+        assert_eq!(chord("alt+shift+-").key, "minus");
+        assert_eq!(chord("ctrl+,").key, "comma");
+        assert_eq!(chord("f11"), KeyChord { ctrl: false, shift: false, alt: false, key: "f11".into() });
+        assert_eq!(chord("ctrl+shift+pgup").key, "page_up");
+        assert_eq!(chord("ctrl+numpad_plus").key, "kp_add");
+        assert_eq!(chord("ctrl+numpad_0").key, "kp_0");
+        assert_eq!(chord("alt+enter").key, "return");
+        // Keys with no counterpart here.
+        assert_eq!(KeyChord::parse("win+sc(41)"), None);
+        assert_eq!(KeyChord::parse("ctrl+"), None);
+    }
+
+    #[test]
+    fn chords_have_readable_labels() {
+        assert_eq!(chord("ctrl+shift+t").label(), "Ctrl+Shift+T");
+        assert_eq!(chord("alt+shift+plus").label(), "Alt+Shift+Plus");
+        assert_eq!(chord("ctrl+shift+pgup").label(), "Ctrl+Shift+PageUp");
+        assert_eq!(chord("f11").label(), "F11");
+        assert_eq!(chord("ctrl+tab").label(), "Ctrl+Tab");
+    }
+
+    #[test]
+    fn ids_round_trip() {
+        for action in Action::palette(9).into_iter().chain([
+            Action::SwitchToTab(3),
+            Action::SwitchToTab(usize::MAX),
+            Action::CommandPalette,
+            Action::OpenNewTabDropdown,
+            Action::ScrollUp,
+            Action::ScrollDown,
+        ]) {
+            assert_eq!(Action::from_id(&action.id()), Some(action), "{}", action.id());
+        }
+        assert_eq!(Action::from_id("Terminal.QuakeMode"), None);
+        assert_eq!(Action::from_id("Terminal.DuplicatePaneLeft"), None, "panes split right or down");
+    }
+
+    #[test]
+    fn defaults_match_windows_terminal() {
+        let keys = KeyBindings::default();
+        assert_eq!(keys.action_for(&chord("ctrl+shift+t")), Some(Action::NewTab(None)));
+        assert_eq!(keys.action_for(&chord("ctrl+shift+3")), Some(Action::NewTab(Some(2))));
+        assert_eq!(keys.action_for(&chord("alt+shift+plus")), Some(Action::SplitPane(Side::Right)));
+        assert_eq!(keys.action_for(&chord("alt+shift+-")), Some(Action::SplitPane(Side::Down)));
+        assert_eq!(keys.action_for(&chord("ctrl+alt+9")), Some(Action::SwitchToTab(usize::MAX)));
+        assert_eq!(keys.action_for(&chord("ctrl+=")), Some(Action::AdjustFontSize(1)));
+        assert_eq!(keys.action_for(&chord("ctrl+t")), None);
+        assert_eq!(keys.chord_for(&Action::ToggleFullscreen).unwrap().label(), "Alt+Enter");
+    }
+
+    #[test]
+    fn settings_rebind_unbind_and_report() {
+        let mut keys = KeyBindings::default();
+        let warnings = keys.apply(
+            &[
+                json!({ "keys": "ctrl+t", "id": "Terminal.OpenNewTab" }),
+                json!({ "keys": "ctrl+shift+t", "id": null }),
+                json!({ "keys": "ctrl+shift+m", "id": "Terminal.ToggleMarkMode" }),
+                json!({ "keys": "win+sc(41)", "id": "Terminal.OpenNewTab" }),
+                json!({ "id": "User.Something", "command": "newTab" }),
+            ],
+            &[
+                json!({ "command": { "action": "splitPane", "split": "down" }, "keys": "ctrl+shift+e" }),
+                json!({ "command": { "action": "newTab", "index": 1 }, "keys": ["ctrl+shift+y"] }),
+                json!({ "command": "unbound", "keys": "alt+left" }),
+            ],
+        );
+        assert_eq!(keys.action_for(&chord("ctrl+t")), Some(Action::NewTab(None)));
+        assert_eq!(keys.action_for(&chord("ctrl+shift+t")), None);
+        assert_eq!(keys.action_for(&chord("ctrl+shift+e")), Some(Action::SplitPane(Side::Down)));
+        assert_eq!(keys.action_for(&chord("ctrl+shift+y")), Some(Action::NewTab(Some(1))));
+        assert_eq!(keys.action_for(&chord("alt+left")), None);
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[0].contains("Terminal.ToggleMarkMode"));
+        assert!(warnings[1].contains("win+sc(41)"));
+    }
+
+    #[test]
+    fn palette_titles_use_profile_names() {
+        assert_eq!(Action::NewTab(Some(1)).title(&["Bash", "Zsh"]), "New tab: Zsh");
+        assert_eq!(Action::NewTab(Some(5)).title(&["Bash"]), "New tab: profile 6");
+        assert_eq!(Action::SplitPane(Side::Down).title(&[]), "Split pane down");
+        assert_eq!(Action::palette(2).len(), Action::palette(0).len() + 2);
+    }
+}

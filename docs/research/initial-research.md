@@ -730,8 +730,28 @@ by blanking comments in place, so the JSON parser's line numbers still match the
 - **In the window**: a menu next to "+" lists the profiles; Ctrl+Shift+1…9 opens one. The number keys
   are matched through their US-layout symbols, so other layouts may need the menu for now.
 
-Not done yet: reloading the file while running, key bindings and actions from the file, themes,
-per-profile padding, opacity and background images, a settings UI.
+Not done yet: reloading the file while running, themes, per-profile padding, opacity and
+background images, a settings UI.
+
+### 19.2 Actions, key bindings and the command palette
+
+- **Actions** (`st-settings/src/actions.rs`, headless): 27 kinds, with Windows Terminal's ids
+  (`Terminal.OpenNewTab`) and command names (`newTab`, `{ "action": "splitPane", "split": "down" }`).
+- **Key bindings**: Windows Terminal's defaults for those actions (57 of its 68 bindings), plus
+  Shift+PageUp/PageDown and Ctrl+Shift+Plus. The `keybindings` and `actions` sections of the file
+  rebind or free keys; bindings to actions smarterterm lacks are reported, not fatal.
+- **Layout independence**: a key press is looked up by the first-level key of the physical key
+  (`gdk_display_map_keycode`), so `ctrl+shift+1` matches whatever symbol Shift+1 types on the layout.
+- **One table**: the terminal widget no longer has shortcuts of its own; copy, paste, zoom and
+  scrolling are public methods the app calls. All keys go to the program unless bound.
+- **Command palette** (Ctrl+Shift+P): a floating list filtered by the typed words, each row showing
+  the action's key; Enter runs, Escape closes. It acts on the pane it was opened from; each tab's
+  last-focused pane is remembered with a CSS class.
+- "Open the settings file" creates it from a commented template when missing, then hands it to the
+  desktop's default editor (the launch itself was not exercised in tests).
+
+Missing actions worth adding next: find in scrollback, select all, clear buffer, duplicate pane with
+its profile, rename tab, the `?` prompt mode of the palette (needs the agent pane).
 
 ## 20. Sources
 

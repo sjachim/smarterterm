@@ -7,9 +7,12 @@
 //! Nothing here touches GTK or the terminal engine: the app turns a [`Profile`] and a
 //! [`ColorScheme`] into what those need.
 
+mod actions;
 mod jsonc;
 
 use std::path::{Path, PathBuf};
+
+pub use actions::{Action, KeyBindings, KeyChord, Side};
 
 use serde::Deserialize;
 
@@ -156,6 +159,8 @@ pub struct Settings {
     /// Index into `profiles` of the one new tabs use.
     pub default_profile: usize,
     pub schemes: Vec<ColorScheme>,
+    /// Which key does what: Windows Terminal's defaults with the file's changes applied.
+    pub key_bindings: KeyBindings,
     /// Problems found while loading, in plain words, for the user to see.
     pub warnings: Vec<String>,
     /// The file the settings were read from, if there was one.
@@ -171,6 +176,10 @@ struct RawSettings {
     profiles: Option<RawProfiles>,
     #[serde(default)]
     schemes: Vec<serde_json::Value>,
+    #[serde(default)]
+    keybindings: Vec<serde_json::Value>,
+    #[serde(default)]
+    actions: Vec<serde_json::Value>,
 }
 
 /// `profiles` is an object with `defaults` and `list`; very old files have just the list.
@@ -537,7 +546,10 @@ impl Settings {
         };
         let default_profile = by_setting.or_else(by_login_shell).unwrap_or(0);
 
-        Settings { profiles, default_profile, schemes, warnings, file: None }
+        let mut key_bindings = KeyBindings::default();
+        warnings.extend(key_bindings.apply(&raw.keybindings, &raw.actions));
+
+        Settings { profiles, default_profile, schemes, key_bindings, warnings, file: None }
     }
 
     pub fn default_profile(&self) -> &Profile {
@@ -657,6 +669,18 @@ mod tests {
         assert_eq!(build.font.size, 12.0);
         assert_eq!(settings.scheme(&build.color_scheme).background, Color(0x10, 0x10, 0x10));
         assert_eq!(settings.schemes.len(), 17);
+    }
+
+    #[test]
+    fn key_bindings_come_from_the_file() {
+        let text = r#"{ "keybindings": [ { "keys": "ctrl+t", "id": "Terminal.OpenNewTab" },
+                                         { "keys": "ctrl+shift+t", "id": null } ] }"#;
+        let settings = Settings::parse(text, &machine());
+        let chord = |keys| KeyChord::parse(keys).unwrap();
+        assert_eq!(settings.key_bindings.action_for(&chord("ctrl+t")), Some(Action::NewTab(None)));
+        assert_eq!(settings.key_bindings.action_for(&chord("ctrl+shift+t")), None);
+        assert_eq!(settings.key_bindings.action_for(&chord("ctrl+shift+w")), Some(Action::ClosePane));
+        assert!(settings.warnings.is_empty());
     }
 
     #[test]

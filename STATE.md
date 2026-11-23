@@ -10,8 +10,8 @@ and good integration with Gemini, OpenAI, Claude and Grok. MIT-licensed.
 
 ## Status
 M1 (one working terminal) is functionally complete and M2 is well under way: `smarterterm` has tabs in
-a Windows-Terminal-style title bar, split panes, and profiles with colour schemes read from a
-Windows-Terminal-format `settings.json`. 42 tests pass, lints and `cargo deny` clean. Szymon ran the
+a Windows-Terminal-style title bar, split panes, a command palette, and profiles, colour schemes and
+key bindings read from a Windows-Terminal-format `settings.json`. 50 tests pass, lints and `cargo deny` clean. Szymon ran the
 first build on the real desktop (GNOME 46, Wayland) on 2026-11-23 and reported that it worked;
 everything since has only been verified on a private Xvfb display. Branch `m2-tabs-panes` (off
 `m1-gtk-window`), all committed; no `main` branch and no remote yet.
@@ -22,9 +22,8 @@ everything since has only been verified on a private Xvfb display. Branch `m2-ta
   are missing or look unfinished, the spikes did not complete and should be rerun.
 
 ## Next
-1. Rest of M2: actions as named commands with key bindings read from `settings.json` (Windows Terminal's
-   68 default bindings are in its `defaults.json`); the command palette (Ctrl+Shift+P); search in
-   scrollback (Ctrl+Shift+F); reload settings when the file changes; a settings UI.
+1. Rest of M2: search in scrollback (Ctrl+Shift+F); reload settings when the file changes; a settings
+   UI; more actions (select all, clear buffer, rename tab); right-click menu.
 2. Szymon: run `cargo run --release -p st-app` on the desktop and try tabs, splits, profiles, vim/htop
    with the mouse, dead keys or a CJK input method, touchpad scrolling, zoom.
 3. Then M3 leftovers (OSC 52, notifications, drag and drop, shell-integration scripts) and M4 (daemon).
@@ -72,6 +71,11 @@ everything since has only been verified on a private Xvfb display. Branch `m2-ta
   read by the headless `st-settings` crate. No file is written by the app; without one, profiles are
   generated from the machine's shells. Mistakes fall back to defaults and are shown as toasts.
 - 2026-11-23 Windows Terminal's 16 colour schemes are bundled (copied from its MIT `defaults.json`; `NOTICE.md`).
+- 2026-11-23 One key-binding table (`st_settings::KeyBindings`, Windows Terminal's ids and defaults) drives all
+  shortcuts; `TerminalView` has no shortcuts of its own. Keys are matched by the physical key's first-level
+  symbol, so bindings are layout-independent.
+- 2026-11-23 Each tab's last-focused pane carries the CSS class `active`; actions run while the focus is
+  elsewhere (palette, menus) use it.
 - 2026-11-23 Szymon's working agreement: progress without asking, subagents welcome, commit locally at
   checkpoints, no pushing (in `CLAUDE.md`).
 - 2026-11-23 Rust installed with rustup (stable 1.100) at Szymon's approval; apt's newest is 1.89.
@@ -125,18 +129,20 @@ everything since has only been verified on a private Xvfb display. Branch `m2-ta
   reporting), copy/paste, scroll, zoom, resize. `crates/st-gtk/src/render.rs` — painting: row cache, text, images,
   selection, cursor, preedit. No automated tests yet; checked by screenshots.
 - `crates/st-settings/src/` — `Settings::load()`/`parse()`, `Profile`, `ColorScheme`, generated profiles, `jsonc.rs`,
-  `default-schemes.json`; 9 tests.
+  `default-schemes.json`, `actions.rs` (`Action`, `KeyChord`, `KeyBindings`); 16 tests.
 - `crates/st-app/src/` — the `smarterterm` binary: `main.rs` (arguments, settings), `window.rs` (window, title bar,
-  tabs, profile menu, shortcuts), `panes.rs` (pane tree: split, remove, neighbour, resize). `cargo run -p st-app [-- -e PROGRAM ARGS]`.
+  tabs, profile menu, `run()` for actions, key lookup), `palette.rs` (command palette), `panes.rs` (pane tree). `cargo run -p st-app [-- -e PROGRAM ARGS]`.
 - `tools/xvfb-shot.sh <display> <seconds> <out.png> [program]` — run on a private Xvfb display and screenshot
   (verified 2026-11-23). Synthetic keys: `python3 -I ~/src/waypointz/tools/xdo.py` with `DISPLAY=:<n>` (XTest; xdotool is not installed).
-- `cargo test --workspace` (42 pass) · `cargo clippy --workspace --all-targets` (clean) · `cargo deny check` (all ok)
+- `cargo test --workspace` (50 pass) · `cargo clippy --workspace --all-targets` (clean) · `cargo deny check` (all ok)
   · `cargo run --release -p st-core --example throughput` — all verified 2026-11-23.
 - `docs/research/initial-research.md` — research, licences, milestones, decisions; section 18 has the spike results.
 - `docs/screenshots/` — test pattern, bash session, inline images, selection; all from Xvfb runs.
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-23 Actions with Windows Terminal ids, rebindable keys from `settings.json`, command palette; the tab
+  scenario re-verified through the bindings table.
 - 2026-11-23 `st-settings`: Windows-Terminal-format settings, generated profiles, 16 bundled colour schemes;
   profiles applied to terminals (font, colours, cursor, history); profile menu and Ctrl+Shift+1…9.
 - 2026-11-23 Tabs and split panes on libadwaita with Windows Terminal's key bindings; process lifetimes verified

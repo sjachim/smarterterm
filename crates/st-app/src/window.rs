@@ -8,12 +8,16 @@ use gtk::{gdk, gio, glib};
 
 use st_gtk::{CursorShape, EmulatorOptions, Palette, Rgb, TerminalOptions, TerminalView};
 use st_pty::Command;
-use st_settings::{Profile, Settings};
+use st_settings::{Action, KeyChord, Profile, Settings, Side};
 
+use crate::palette::CommandPalette;
 use crate::panes::{self, Direction, Removed, Split};
 
 /// Pixels a pane edge moves per resize key press.
 const RESIZE_STEP: i32 = 24;
+/// CSS class of the pane of each tab that last had the keyboard focus. It is how the window
+/// remembers where to act while the focus is elsewhere (in the command palette, a menu).
+const ACTIVE: &str = "active";
 
 const STYLE: &str = "
 window.smarterterm .titlebar { background: #202020; min-height: 40px; }
@@ -22,7 +26,41 @@ window.smarterterm tabbar tab { min-height: 32px; margin: 6px 0 0 0; border-radi
 window.smarterterm tabbar tab:selected { background: #0c0c0c; }
 window.smarterterm windowcontrols { margin: 0 6px; }
 window.smarterterm paned > separator { background: #2b2b2b; min-width: 1px; min-height: 1px; }
+window.smarterterm .palette { background: #2c2c2c; border: 1px solid #454545; border-radius: 8px;
+  padding: 8px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.6); }
+window.smarterterm .palette list { background: transparent; }
+window.smarterterm .palette row { padding: 6px 8px; border-radius: 4px; }
 ";
+
+/// What a new settings file starts as: valid, and showing the shape of the things most often changed.
+const SETTINGS_TEMPLATE: &str = r#"// smarterterm settings. The format is Windows Terminal's settings.json.
+// Changes apply the next time smarterterm starts.
+{
+    // The profile new tabs use: a profile's name or guid. Without it, your login shell.
+    // "defaultProfile": "Bash",
+
+    "profiles": {
+        // Applied to every profile.
+        "defaults": {
+            // "font": { "face": "Monospace", "size": 11 },
+            // "colorScheme": "Campbell",
+            // "cursorShape": "bar",
+            // "historySize": 9001
+        },
+        // Profiles for the shells found on this machine are added automatically.
+        // An entry with the same name adjusts one; "hidden": true removes it from the menu.
+        "list": [
+            // { "name": "Build box", "commandline": "ssh build", "startingDirectory": "~/src" }
+        ]
+    },
+
+    // Your own colour schemes, next to the built-in ones.
+    "schemes": [],
+
+    // Keys: { "keys": "ctrl+shift+e", "id": "Terminal.DuplicatePaneDown" }; "id": null frees a key.
+    "keybindings": []
+}
+"#;
 
 /// What a profile runs. `cwd` is where the pane it is opened from currently is; without one the
 /// profile's own starting directory applies.
@@ -115,7 +153,15 @@ fn new_terminal(tabs: &adw::TabView, command: &Command, options: &TerminalOption
         tabs,
         #[weak]
         pane,
-        move || show_title(&tabs, &pane)
+        move || {
+            if let Some(root) = panes::root_of(&pane) {
+                for other in panes::terminals(&root) {
+                    other.remove_css_class(ACTIVE);
+                }
+            }
+            pane.add_css_class(ACTIVE);
+            show_title(&tabs, &pane);
+        }
     ));
     pane.connect_exited(glib::clone!(
         #[weak]
@@ -142,7 +188,8 @@ fn add_profile_tab(tabs: &adw::TabView, settings: &Settings, profile: &Profile) 
     add_tab(tabs, &command_for(profile, cwd), &options_for(settings, profile));
 }
 
-/// The pane with the keyboard focus, else the first pane of the selected tab.
+/// The pane with the keyboard focus; while the focus is outside the terminals, the pane of the
+/// selected tab that had it last.
 fn active_pane(tabs: &adw::TabView) -> Option<TerminalView> {
     let focused = tabs
         .root()
@@ -155,7 +202,11 @@ fn active_pane(tabs: &adw::TabView) -> Option<TerminalView> {
                 .ok()
                 .or_else(|| widget.ancestor(TerminalView::static_type()).and_downcast())
         });
-    focused.or_else(|| panes::terminals(&tabs.selected_page()?.child()).into_iter().next())
+    focused.or_else(|| {
+        let terminals = panes::terminals(&tabs.selected_page()?.child());
+        let last_active = terminals.iter().find(|pane| pane.has_css_class(ACTIVE)).cloned();
+        last_active.or_else(|| terminals.into_iter().next())
+    })
 }
 
 /// Split the active pane; the new pane runs the default profile in the same directory.
@@ -190,76 +241,148 @@ fn select_relative(tabs: &adw::TabView, step: i32) {
     }
 }
 
-/// The digit of a number-row key, whether or not Shift turned it into its symbol (US layout).
-fn number_key(key: gdk::Key) -> Option<usize> {
-    let c = key.to_unicode()?;
-    c.to_digit(10)
-        .map(|d| d as usize)
-        .or_else(|| "!@#$%^&*(".chars().position(|symbol| symbol == c).map(|i| i + 1))
-        .filter(|&n| n >= 1)
+/// Everything an action may need: the window's parts and the settings.
+struct Ctx {
+    app: glib::WeakRef<adw::Application>,
+    window: glib::WeakRef<adw::ApplicationWindow>,
+    tabs: adw::TabView,
+    profiles_button: gtk::MenuButton,
+    palette: Rc<CommandPalette>,
+    settings: Rc<Settings>,
 }
 
-/// Window-level shortcuts, with Windows Terminal's default bindings. Returns whether the key
-/// was used; anything else goes on to the terminal.
-fn shortcut(
-    app: &adw::Application,
-    tabs: &adw::TabView,
-    settings: &Rc<Settings>,
-    key: gdk::Key,
-    state: gdk::ModifierType,
-) -> bool {
-    use gdk::Key as K;
-    let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
-    let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
-    let alt = state.contains(gdk::ModifierType::ALT_MASK);
+/// The key that was pressed, named independently of Shift and of the keyboard layout's symbols:
+/// the first-level key of the physical key, as bindings are written ("ctrl+shift+1", not "!").
+fn chord_for(controller: &gtk::EventControllerKey, key: gdk::Key, keycode: u32, state: gdk::ModifierType) -> KeyChord {
+    let base = controller
+        .widget()
+        .and_then(|widget| widget.display().map_keycode(keycode))
+        .and_then(|keys| {
+            let group = controller.group() as i32;
+            keys.iter()
+                .find(|(k, _)| k.level() == 0 && k.group() == group)
+                .or_else(|| keys.iter().find(|(k, _)| k.level() == 0))
+                .map(|(_, key)| *key)
+        })
+        .unwrap_or_else(|| key.to_lower());
+    KeyChord {
+        ctrl: state.contains(gdk::ModifierType::CONTROL_MASK),
+        shift: state.contains(gdk::ModifierType::SHIFT_MASK),
+        alt: state.contains(gdk::ModifierType::ALT_MASK),
+        key: base.name().map(|name| name.to_lowercase()).unwrap_or_default(),
+    }
+}
 
-    match key {
-        K::T | K::t if ctrl && shift && !alt => {
+fn direction(side: Side) -> Direction {
+    match side {
+        Side::Left => Direction::Left,
+        Side::Right => Direction::Right,
+        Side::Up => Direction::Up,
+        Side::Down => Direction::Down,
+    }
+}
+
+/// Create the settings file from the template if there is none, then open it in the user's editor.
+fn open_settings_file(ctx: &Ctx) {
+    let Some(path) = Settings::path() else { return };
+    if !path.exists() {
+        let written = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&path, SETTINGS_TEMPLATE));
+        if let Err(err) = written {
+            eprintln!("smarterterm: {}: {err}", path.display());
+            return;
+        }
+    }
+    let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(&path)));
+    launcher.launch(ctx.window.upgrade().as_ref(), gio::Cancellable::NONE, |result| {
+        if let Err(err) = result {
+            eprintln!("smarterterm: opening the settings file: {err}");
+        }
+    });
+}
+
+/// Carry out an action. Returns whether it applied; a key whose action does not apply right now
+/// (moving focus where there is no pane) goes on to the terminal instead.
+fn run(ctx: &Ctx, action: Action) -> bool {
+    let (tabs, settings) = (&ctx.tabs, &ctx.settings);
+    let pane = active_pane(tabs);
+    match action {
+        Action::NewTab(None) | Action::DuplicateTab => {
             add_profile_tab(tabs, settings, settings.default_profile());
         }
-        K::N | K::n if ctrl && shift && !alt => open(app, settings, None),
-        K::W | K::w if ctrl && shift && !alt => {
-            if let Some(pane) = active_pane(tabs) {
-                close_pane(tabs, &pane);
+        Action::NewTab(Some(index)) => match settings.profiles.get(index) {
+            Some(profile) => add_profile_tab(tabs, settings, profile),
+            None => return false,
+        },
+        Action::NewWindow => {
+            if let Some(app) = ctx.app.upgrade() {
+                open(&app, settings, None);
             }
         }
-        K::Tab | K::ISO_Left_Tab if ctrl && !alt => select_relative(tabs, if shift { -1 } else { 1 }),
-        K::Page_Down if ctrl && !shift && !alt => select_relative(tabs, 1),
-        K::Page_Up if ctrl && !shift && !alt => select_relative(tabs, -1),
-        K::plus | K::equal if alt && shift && !ctrl => split_active(tabs, settings, Split::Right),
-        K::minus | K::underscore if alt && shift && !ctrl => split_active(tabs, settings, Split::Down),
-        K::Left | K::Right | K::Up | K::Down if alt && !ctrl => {
-            let direction = match key {
-                K::Left => Direction::Left,
-                K::Right => Direction::Right,
-                K::Up => Direction::Up,
-                _ => Direction::Down,
-            };
-            let Some(pane) = active_pane(tabs) else { return false };
-            if shift {
-                panes::resize(&pane, direction, RESIZE_STEP);
-            } else {
-                // With nothing on that side the key belongs to the shell (word movement).
-                let Some(next) = panes::neighbour(&pane, direction) else { return false };
-                next.grab_focus();
+        Action::NextTab => select_relative(tabs, 1),
+        Action::PrevTab => select_relative(tabs, -1),
+        Action::SwitchToTab(index) => {
+            let last = tabs.n_pages() - 1;
+            let index = if index == usize::MAX { last } else { index as i32 };
+            if !(0..=last).contains(&index) {
+                return false;
+            }
+            tabs.set_selected_page(&tabs.nth_page(index));
+        }
+        Action::ClosePane => match pane {
+            Some(pane) => close_pane(tabs, &pane),
+            None => return false,
+        },
+        Action::CloseWindow => {
+            if let Some(window) = ctx.window.upgrade() {
+                window.close();
             }
         }
-        K::F11 if !ctrl && !alt => {
-            if let Some(window) = tabs.root().and_downcast::<gtk::Window>() {
+        Action::SplitPane(side) => {
+            split_active(tabs, settings, if side == Side::Down { Split::Down } else { Split::Right });
+        }
+        Action::ResizePane(side) => match pane {
+            Some(pane) => panes::resize(&pane, direction(side), RESIZE_STEP),
+            None => return false,
+        },
+        Action::MoveFocus(side) => {
+            // With nothing on that side the key belongs to the shell (Alt+Arrow moves by word).
+            let Some(next) = pane.and_then(|pane| panes::neighbour(&pane, direction(side))) else { return false };
+            next.grab_focus();
+        }
+        Action::ToggleFullscreen => {
+            if let Some(window) = ctx.window.upgrade() {
                 window.set_fullscreened(!window.is_fullscreen());
             }
         }
-        _ => match number_key(key) {
-            // Ctrl+Shift+1..9 opens a tab with that profile.
-            Some(n) if ctrl && shift && !alt && n <= settings.profiles.len() => {
-                add_profile_tab(tabs, settings, &settings.profiles[n - 1]);
+        Action::CommandPalette => {
+            if ctx.palette.is_open() {
+                ctx.palette.close();
+            } else {
+                ctx.palette.open();
             }
-            // Ctrl+Alt+1..9 selects a tab by position.
-            Some(n) if ctrl && alt && !shift && n as i32 <= tabs.n_pages() => {
-                tabs.set_selected_page(&tabs.nth_page(n as i32 - 1));
+        }
+        Action::OpenNewTabDropdown => ctx.profiles_button.popup(),
+        Action::OpenSettingsFile => open_settings_file(ctx),
+        // The rest act on the active terminal.
+        _ => {
+            let Some(pane) = pane else { return false };
+            match action {
+                Action::Copy => pane.copy_selection(),
+                Action::Paste => pane.paste_clipboard(),
+                Action::ScrollUp => pane.scroll_lines(1),
+                Action::ScrollDown => pane.scroll_lines(-1),
+                Action::ScrollUpPage => pane.scroll_pages(1),
+                Action::ScrollDownPage => pane.scroll_pages(-1),
+                Action::ScrollToTop => pane.scroll_to_top(),
+                Action::ScrollToBottom => pane.scroll_to_bottom(),
+                Action::AdjustFontSize(points) => pane.adjust_font_size(points),
+                Action::ResetFontSize => pane.reset_font_size(),
+                _ => return false,
             }
-            _ => return false,
-        },
+        }
     }
     true
 }
@@ -319,9 +442,13 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
 
     let toasts = adw::ToastOverlay::new();
     toasts.set_child(Some(&tabs));
+    // The command palette floats over the terminals.
+    let palette = CommandPalette::new(settings);
+    let content = gtk::Overlay::builder().child(&toasts).build();
+    content.add_overlay(palette.widget());
     let layout = adw::ToolbarView::new();
     layout.add_top_bar(&title_bar);
-    layout.set_content(Some(&toasts));
+    layout.set_content(Some(&content));
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
@@ -381,9 +508,9 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
             window.set_title(Some(&page.title()));
             let terminals = panes::terminals(&page.child());
             if !terminals.iter().any(|pane| pane.has_focus())
-                && let Some(first) = terminals.first()
+                && let Some(pane) = active_pane(tabs)
             {
-                panes::focus_later(first);
+                panes::focus_later(&pane);
             }
         }
     ));
@@ -400,26 +527,46 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         }
     ));
 
-    // Shortcuts are looked at before the terminal sees the key.
-    let keys = gtk::EventControllerKey::new();
-    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-    keys.connect_key_pressed(glib::clone!(
+    let ctx = Rc::new(Ctx {
+        app: app.downgrade(),
+        window: window.downgrade(),
+        tabs: tabs.clone(),
+        profiles_button: profiles.clone(),
+        palette: palette.clone(),
+        settings: settings.clone(),
+    });
+    // The palette holds the context weakly: the context owns the palette.
+    palette.connect_run(glib::clone!(
         #[weak]
-        app,
+        ctx,
+        move |action| {
+            run(&ctx, action);
+        }
+    ));
+    palette.connect_closed(glib::clone!(
         #[weak]
-        tabs,
-        #[strong]
-        settings,
-        #[upgrade_or]
-        glib::Propagation::Proceed,
-        move |_, key, _, state| {
-            if shortcut(&app, &tabs, &settings, key, state) {
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
+        ctx,
+        move || {
+            if let Some(pane) = active_pane(&ctx.tabs) {
+                panes::focus_later(&pane);
             }
         }
     ));
+
+    // Bound keys are looked at before the terminal sees them.
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(move |controller, key, keycode, state| {
+        let chord = chord_for(controller, key, keycode, state);
+        let Some(action) = ctx.settings.key_bindings.action_for(&chord) else {
+            return glib::Propagation::Proceed;
+        };
+        // While the palette is open the keyboard belongs to it, except the key that closes it.
+        if ctx.palette.is_open() && action != Action::CommandPalette {
+            return glib::Propagation::Proceed;
+        }
+        if run(&ctx, action) { glib::Propagation::Stop } else { glib::Propagation::Proceed }
+    });
     window.add_controller(keys);
 
     let profile = settings.default_profile();

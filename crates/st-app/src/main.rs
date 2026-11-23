@@ -2,6 +2,7 @@
 //!
 //! Usage: `smarterterm [-e PROGRAM [ARGS...]]`. Without `-e` the first tab runs `$SHELL`.
 
+mod palette;
 mod panes;
 mod window;
 

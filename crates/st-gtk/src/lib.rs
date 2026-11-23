@@ -288,6 +288,50 @@ impl TerminalView {
         std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
     }
 
+    /// Put the selected text on the clipboard. Does nothing without a selection.
+    pub fn copy_selection(&self) {
+        if let Some(text) = self.selected_text() {
+            self.clipboard().set_text(&text);
+        }
+    }
+
+    /// Paste the clipboard into the program.
+    pub fn paste_clipboard(&self) {
+        self.paste_from(&self.clipboard());
+    }
+
+    /// Change the font size by `points`. The window keeps its size; the grid gets more or
+    /// fewer cells.
+    pub fn adjust_font_size(&self, points: i32) {
+        if points != 0 {
+            self.zoom(points);
+        }
+    }
+
+    /// Return to the profile's font size.
+    pub fn reset_font_size(&self) {
+        self.zoom(0);
+    }
+
+    /// Scroll the history by lines; positive is towards older output.
+    pub fn scroll_lines(&self, lines: isize) {
+        self.scroll_by(lines);
+    }
+
+    /// Scroll the history by screenfuls; positive is towards older output.
+    pub fn scroll_pages(&self, pages: isize) {
+        let page = self.imp().grid.get().0.saturating_sub(1).max(1) as isize;
+        self.scroll_by(pages.saturating_mul(page));
+    }
+
+    pub fn scroll_to_top(&self) {
+        self.scroll_by(isize::MAX);
+    }
+
+    pub fn scroll_to_bottom(&self) {
+        self.scroll_by(isize::MIN);
+    }
+
     /// Stop the program. Its exit is then reported through [`connect_exited`](Self::connect_exited).
     pub fn kill(&self) {
         if let Some(session) = self.imp().session.borrow_mut().as_mut() {
@@ -343,8 +387,7 @@ impl TerminalView {
         }
     }
 
-    /// Change the font size by `points` (0 restores the default). The window keeps its size and
-    /// the grid gets more or fewer cells.
+    /// Change the font size by `points`; 0 restores the profile's size.
     fn zoom(&self, points: i32) {
         let imp = self.imp();
         {
@@ -757,46 +800,10 @@ impl TerminalView {
     }
 
     /// Keys the input method did not turn into text: editing and function keys, and anything
-    /// with Ctrl or Alt.
+    /// with Ctrl or Alt. Everything goes to the program: shortcuts such as copy and paste are
+    /// the application's business, which sees keys first and calls the methods above.
     fn key_pressed(&self, keyval: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {
-        let imp = self.imp();
         let mods = modifiers(state);
-        let page = imp.grid.get().0.saturating_sub(1).max(1) as isize;
-
-        // Shortcuts the terminal keeps for itself.
-        match keyval {
-            gdk::Key::V | gdk::Key::v if mods.ctrl && mods.shift => {
-                self.paste_from(&self.clipboard());
-                return glib::Propagation::Stop;
-            }
-            gdk::Key::C | gdk::Key::c if mods.ctrl && mods.shift => {
-                if let Some(text) = self.selected_text() {
-                    self.clipboard().set_text(&text);
-                }
-                return glib::Propagation::Stop;
-            }
-            gdk::Key::plus | gdk::Key::equal | gdk::Key::KP_Add if mods.ctrl => {
-                self.zoom(1);
-                return glib::Propagation::Stop;
-            }
-            gdk::Key::minus | gdk::Key::KP_Subtract if mods.ctrl => {
-                self.zoom(-1);
-                return glib::Propagation::Stop;
-            }
-            gdk::Key::_0 | gdk::Key::KP_0 if mods.ctrl => {
-                self.zoom(0);
-                return glib::Propagation::Stop;
-            }
-            gdk::Key::Page_Up if mods.shift => {
-                self.scroll_by(page);
-                return glib::Propagation::Stop;
-            }
-            gdk::Key::Page_Down if mods.shift => {
-                self.scroll_by(-page);
-                return glib::Propagation::Stop;
-            }
-            _ => {}
-        }
 
         let key = match keyval {
             gdk::Key::Return | gdk::Key::KP_Enter => Key::Enter,
