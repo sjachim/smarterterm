@@ -5,8 +5,9 @@ counterpart of Microsoft's [Intelligent Terminal](https://github.com/microsoft/i
 which is a Windows-only fork of Windows Terminal.
 
 **Status: early.** A single-window terminal runs your shell: colours, Unicode, inline images
-(iTerm2, kitty and sixel protocols), keyboard input, mouse selection, copy and paste, scrollback and
-resize work. Tabs, panes, settings and all agent features are still to come. Background and plan:
+(iTerm2, kitty and sixel protocols), keyboard input with input methods and compose sequences, mouse
+selection, copy and paste, mouse support for programs such as vim, scrollback, zoom and resize work.
+Tabs, panes, settings and all agent features are still to come. Background and plan:
 [docs/research/initial-research.md](docs/research/initial-research.md).
 
 ![Test pattern rendered by smarterterm](docs/screenshots/m1-test-pattern.png)
@@ -25,6 +26,8 @@ Keys and mouse the terminal keeps for itself:
 - Drag selects; double click selects a word, path or URL; triple click a line. Selecting also fills
   the primary selection, and middle click pastes it.
 - Shift+PageUp/PageDown and the mouse wheel scroll the history.
+- Ctrl+Plus and Ctrl+Minus change the font size, Ctrl+0 restores it.
+- While a program uses the mouse itself (vim, htop, tmux), hold Shift to select text instead.
 
 Planned:
 

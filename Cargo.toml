@@ -17,3 +17,5 @@ gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 portable-pty = "0.9"
 # wezterm-term is not published on crates.io; pinned to a WezTerm commit (MIT).
 wezterm-term = { version = "0.1.0", git = "https://github.com/wezterm/wezterm", rev = "89e01990a5ad0b30e67d84d68b2fc4ad4eb71276" }
+# Same repository and commit; wezterm-term does not re-export the cursor types it returns.
+wezterm-surface = { version = "0.1.0", git = "https://github.com/wezterm/wezterm", rev = "89e01990a5ad0b30e67d84d68b2fc4ad4eb71276" }

@@ -23,6 +23,15 @@ with MIT.
 - Microsoft, Copilot and other vendors' names, logos and icons are trademarks, not covered by MIT:
   use our own name, icon and artwork.
 
+## Working agreement (Szymon, 2026-11-23)
+
+- Progress without asking: pick the next item from `STATE.md` and carry on. Subagents are welcome
+  for independent work (spikes, research, isolated crates).
+- Commit locally at each verified checkpoint, on a feature branch. Do not push or create a remote
+  without being asked.
+- Still ask before anything that touches the machine outside this repository (installing system
+  packages, changing dotfiles) or that cannot be undone.
+
 ## Build and test
 
 Rust comes from rustup (`~/.cargo/bin`; run `. ~/.cargo/env` in a shell that predates the install).

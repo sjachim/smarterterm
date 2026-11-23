@@ -2116,6 +2116,7 @@ dependencies = [
 name = "st-core"
 version = "0.0.1"
 dependencies = [
+ "wezterm-surface",
  "wezterm-term",
 ]
 

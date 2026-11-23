@@ -3,6 +3,8 @@
 //! [`TerminalView`] runs a program on a PTY, keeps an [`st_core::Emulator`] fed with its output,
 //! and paints the grid with GSK render nodes and Pango text.
 
+mod render;
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::Read;
@@ -10,18 +12,22 @@ use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use gtk::{gdk, glib, graphene, gsk, pango};
+use gtk::{gdk, glib, gsk, pango};
 
-use st_core::{Emulator, Frame, GridSize, Image, Key, Modifiers, Point, RenderCell, Rgb};
+use st_core::{Emulator, GridSize, Key, Modifiers, MouseAction, MouseButton, Point};
 use st_pty::{Command, Pty, PtyGeometry, Spawned};
 
 const DEFAULT_FONT: &str = "Monospace 11";
+const MIN_FONT_PT: i32 = 6;
+const MAX_FONT_PT: i32 = 72;
 const INITIAL_ROWS: usize = 24;
 const INITIAL_COLS: usize = 80;
-/// Rows moved per mouse-wheel step.
+/// Rows of history moved per mouse-wheel step.
 const WHEEL_ROWS: f64 = 3.0;
 /// How long one batch of program output may be processed before the screen is repainted.
 const FEED_BUDGET: Duration = Duration::from_millis(8);
+/// Half of the cursor's blink period.
+const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 
 /// Pixel geometry of one cell for the current font.
 #[derive(Debug, Clone, Copy)]
@@ -42,6 +48,21 @@ struct Session {
     pty: Pty,
 }
 
+/// A mouse button held down inside the widget.
+#[derive(Debug, Clone, Copy)]
+struct Press {
+    button: MouseButton,
+    mods: Modifiers,
+    /// Where it went down: the cell (for selecting) and the widget position in pixels.
+    anchor: Point,
+    x: f64,
+    y: f64,
+    /// The press was sent to the program, so the moves and the release go there too.
+    reported: bool,
+    /// Last cell reported to the program, as (column, row) of the visible screen.
+    cell: (usize, usize),
+}
+
 type ExitCallback = Box<dyn Fn(u32)>;
 type TitleCallback = Box<dyn Fn(&str)>;
 
@@ -54,13 +75,26 @@ mod imp {
         pub(super) metrics: Cell<Option<CellMetrics>>,
         pub(super) grid: Cell<(usize, usize)>,
         pub(super) scrolled_back: Cell<usize>,
+        /// Fraction of a wheel step not yet acted on (touchpads scroll in small amounts).
+        pub(super) wheel: Cell<f64>,
         pub(super) focused: Cell<bool>,
         /// Selected text as (anchor, head): where the drag started and where it is now.
         pub(super) selection: Cell<Option<(Point, Point)>>,
-        /// Where the current drag started: its cell and its position in widget pixels.
-        pub(super) drag: Cell<Option<(Point, f64, f64)>>,
+        /// The text that was selected, to notice when the program overwrites it.
+        pub(super) selected: RefCell<String>,
+        pub(super) press: Cell<Option<Press>>,
+        /// Last pointer position in widget pixels.
+        pub(super) pointer: Cell<(f64, f64)>,
         /// One texture per image on screen; `None` for data that could not be decoded.
         pub(super) textures: RefCell<HashMap<[u8; 32], Option<gdk::Texture>>>,
+        /// What each visible row looked like last time, by [`st_core::RenderRow::fingerprint`].
+        /// Rows that did not change are not laid out again, and GTK repaints only the others.
+        pub(super) rows: RefCell<HashMap<u64, Option<gsk::RenderNode>>>,
+        pub(super) im: gtk::IMMulticontext,
+        /// Text being composed by an input method, not yet sent to the program.
+        pub(super) preedit: RefCell<String>,
+        pub(super) cursor_blinks: Cell<bool>,
+        pub(super) blink_visible: Cell<bool>,
         pub(super) title: RefCell<String>,
         pub(super) on_exit: RefCell<Option<ExitCallback>>,
         pub(super) on_title: RefCell<Option<TitleCallback>>,
@@ -74,10 +108,18 @@ mod imp {
                 metrics: Cell::new(None),
                 grid: Cell::new((INITIAL_ROWS, INITIAL_COLS)),
                 scrolled_back: Cell::new(0),
+                wheel: Cell::new(0.0),
                 focused: Cell::new(false),
                 selection: Cell::new(None),
-                drag: Cell::new(None),
+                selected: RefCell::new(String::new()),
+                press: Cell::new(None),
+                pointer: Cell::new((0.0, 0.0)),
                 textures: RefCell::new(HashMap::new()),
+                rows: RefCell::new(HashMap::new()),
+                im: gtk::IMMulticontext::new(),
+                preedit: RefCell::new(String::new()),
+                cursor_blinks: Cell::new(false),
+                blink_visible: Cell::new(true),
                 title: RefCell::new(String::new()),
                 on_exit: RefCell::new(None),
                 on_title: RefCell::new(None),
@@ -100,6 +142,7 @@ mod imp {
             obj.set_hexpand(true);
             obj.set_vexpand(true);
             obj.install_controllers();
+            obj.start_blinking();
         }
     }
 
@@ -115,27 +158,14 @@ mod imp {
         }
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
-            let m = self.obj().cell_metrics();
-            let cols = ((width as f32 / m.width).floor() as usize).max(2);
-            let rows = ((height as f32 / m.height).floor() as usize).max(1);
-            if self.grid.replace((rows, cols)) == (rows, cols) {
-                return;
-            }
-            // Resizing rewraps lines, so the selected cells no longer hold the same text.
-            self.selection.set(None);
-            if let Some(session) = self.session.borrow_mut().as_mut() {
-                session.emulator.resize(grid_size(rows, cols, m));
-                // A failed resize only means the program has already gone.
-                session.pty.resize(pty_geometry(rows, cols, m)).ok();
-            }
+            self.obj().fit_grid(width, height);
         }
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
-            let obj = self.obj();
             let session = self.session.borrow();
             let Some(session) = session.as_ref() else { return };
             let frame = session.emulator.frame(self.scrolled_back.get());
-            obj.paint(snapshot, &frame);
+            self.obj().paint(snapshot, &frame);
         }
     }
 }
@@ -166,32 +196,12 @@ fn pty_geometry(rows: usize, cols: usize, m: CellMetrics) -> PtyGeometry {
     }
 }
 
-fn rgba(c: Rgb, alpha: f32) -> gdk::RGBA {
-    gdk::RGBA::new(c.0 as f32 / 255.0, c.1 as f32 / 255.0, c.2 as f32 / 255.0, alpha)
-}
-
-/// Upload an image to a texture; `None` if it cannot be decoded.
-fn texture_for(image: &Image) -> Option<gdk::Texture> {
-    let pixels = image.decode()?;
-    let stride = pixels.width as usize * 4;
-    if pixels.width == 0 || pixels.rgba.len() < stride * pixels.height as usize {
-        return None;
+fn modifiers(state: gdk::ModifierType) -> Modifiers {
+    Modifiers {
+        shift: state.contains(gdk::ModifierType::SHIFT_MASK),
+        ctrl: state.contains(gdk::ModifierType::CONTROL_MASK),
+        alt: state.contains(gdk::ModifierType::ALT_MASK),
     }
-    let texture = gdk::MemoryTexture::new(
-        pixels.width as i32,
-        pixels.height as i32,
-        gdk::MemoryFormat::R8g8b8a8,
-        &glib::Bytes::from_owned(pixels.rgba),
-        stride,
-    );
-    Some(texture.upcast())
-}
-
-/// Whether a cell can share a Pango layout with its neighbours: one ASCII character, one column.
-/// Anything else (wide characters, emoji, combining sequences, fallback fonts) is laid out alone
-/// so that it starts exactly on its own column.
-fn is_simple(cell: &RenderCell) -> bool {
-    cell.width == 1 && cell.text.len() == 1 && cell.text.is_ascii()
 }
 
 impl TerminalView {
@@ -224,6 +234,11 @@ impl TerminalView {
         self.imp().grid.get()
     }
 
+    /// Run `f` on the emulator, if a program is attached.
+    fn with_emulator<R>(&self, f: impl FnOnce(&mut Emulator) -> R) -> Option<R> {
+        self.imp().session.borrow_mut().as_mut().map(|s| f(&mut s.emulator))
+    }
+
     fn cell_metrics(&self) -> CellMetrics {
         let imp = self.imp();
         if let Some(m) = imp.metrics.get() {
@@ -246,6 +261,49 @@ impl TerminalView {
         };
         imp.metrics.set(Some(m));
         m
+    }
+
+    /// Work out how many cells fit in the widget and tell the emulator and the program.
+    fn fit_grid(&self, width: i32, height: i32) {
+        let imp = self.imp();
+        let m = self.cell_metrics();
+        let cols = ((width as f32 / m.width).floor() as usize).max(2);
+        let rows = ((height as f32 / m.height).floor() as usize).max(1);
+        if imp.grid.replace((rows, cols)) == (rows, cols) {
+            return;
+        }
+        // Resizing rewraps lines, so the selected cells no longer hold the same text.
+        imp.selection.set(None);
+        if let Some(session) = imp.session.borrow_mut().as_mut() {
+            session.emulator.resize(grid_size(rows, cols, m));
+            // A failed resize only means the program has already gone.
+            session.pty.resize(pty_geometry(rows, cols, m)).ok();
+        }
+    }
+
+    /// Change the font size by `points` (0 restores the default). The window keeps its size and
+    /// the grid gets more or fewer cells.
+    fn zoom(&self, points: i32) {
+        let imp = self.imp();
+        {
+            let mut font = imp.font.borrow_mut();
+            let default_size = pango::FontDescription::from_string(DEFAULT_FONT).size();
+            let size = match points {
+                0 => default_size,
+                _ => (font.size() + points * pango::SCALE)
+                    .clamp(MIN_FONT_PT * pango::SCALE, MAX_FONT_PT * pango::SCALE),
+            };
+            if size == font.size() {
+                return;
+            }
+            font.set_size(size);
+        }
+        imp.metrics.set(None);
+        imp.rows.borrow_mut().clear();
+        // Force a refit: the cell count changes although the widget size does not.
+        imp.grid.set((0, 0));
+        self.fit_grid(self.width(), self.height());
+        self.queue_draw();
     }
 
     /// Read the program's output on a thread and feed it to the emulator on the main loop.
@@ -302,6 +360,13 @@ impl TerminalView {
             }
             imp.title.replace(title);
         }
+        // A selection marks text, not cells: once the program has changed that text, drop it.
+        if let Some((a, b)) = imp.selection.get() {
+            let now = self.with_emulator(|e| e.text_between(a, b)).unwrap_or_default();
+            if now != *imp.selected.borrow() {
+                imp.selection.set(None);
+            }
+        }
         self.queue_draw();
     }
 
@@ -318,8 +383,44 @@ impl TerminalView {
         }
     }
 
+    /// Toggle the cursor on a timer; it only repaints while a blinking cursor is on screen.
+    fn start_blinking(&self) {
+        let view = self.downgrade();
+        glib::timeout_add_local(BLINK_INTERVAL, move || {
+            let Some(view) = view.upgrade() else { return glib::ControlFlow::Break };
+            let imp = view.imp();
+            if imp.cursor_blinks.get() && imp.focused.get() {
+                imp.blink_visible.set(!imp.blink_visible.get());
+                view.queue_draw();
+            } else if !imp.blink_visible.replace(true) {
+                view.queue_draw();
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
     fn install_controllers(&self) {
+        let imp = self.imp();
+
+        // Keyboard, through an input method so that dead keys, compose sequences and
+        // CJK input work. The input method reports finished text with "commit".
+        imp.im.set_client_widget(Some(self));
+        imp.im.connect_commit(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_, text| view.text_typed(text)
+        ));
+        imp.im.connect_preedit_changed(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |im| {
+                let (text, _, _) = im.preedit_string();
+                view.imp().preedit.replace(text.to_string());
+                view.queue_draw();
+            }
+        ));
         let keys = gtk::EventControllerKey::new();
+        keys.set_im_context(Some(&imp.im));
         keys.connect_key_pressed(glib::clone!(
             #[weak(rename_to = view)]
             self,
@@ -342,45 +443,53 @@ impl TerminalView {
         ));
         self.add_controller(focus);
 
+        // Counts presses of the primary button: double click selects a word, triple a line.
+        // GTK cancels this gesture as soon as the pointer moves, so it is not used for drags.
         let click = gtk::GestureClick::new();
         click.connect_pressed(glib::clone!(
             #[weak(rename_to = view)]
             self,
-            move |_, n_press, x, y| view.primary_pressed(n_press, x, y)
+            move |gesture, n_press, x, y| {
+                let mods = modifiers(gesture.current_event_state());
+                view.primary_pressed(n_press, x, y, mods);
+            }
         ));
         self.add_controller(click);
 
-        let drag = gtk::GestureDrag::new();
+        // Press, drag and release of any button.
+        let drag = gtk::GestureDrag::builder().button(0).build();
         drag.connect_drag_begin(glib::clone!(
             #[weak(rename_to = view)]
             self,
-            move |_, x, y| view.imp().drag.set(Some((view.point_at(x, y), x, y)))
+            move |gesture, x, y| {
+                let button = match gesture.current_button() {
+                    gdk::BUTTON_PRIMARY => MouseButton::Left,
+                    gdk::BUTTON_MIDDLE => MouseButton::Middle,
+                    gdk::BUTTON_SECONDARY => MouseButton::Right,
+                    _ => return,
+                };
+                view.button_pressed(button, modifiers(gesture.current_event_state()), x, y);
+            }
         ));
         drag.connect_drag_update(glib::clone!(
             #[weak(rename_to = view)]
             self,
-            move |_, dx, dy| view.drag_moved(dx, dy)
+            move |_, dx, dy| view.button_dragged(dx, dy)
         ));
         drag.connect_drag_end(glib::clone!(
             #[weak(rename_to = view)]
             self,
-            move |_, _, _| {
-                view.imp().drag.set(None);
-                view.selection_to_primary();
-            }
+            move |_, _, _| view.button_released()
         ));
         self.add_controller(drag);
 
-        let middle = gtk::GestureClick::builder().button(gdk::BUTTON_MIDDLE).build();
-        middle.connect_pressed(glib::clone!(
+        let motion = gtk::EventControllerMotion::new();
+        motion.connect_motion(glib::clone!(
             #[weak(rename_to = view)]
             self,
-            move |_, _, _, _| {
-                view.grab_focus();
-                view.paste_from(&view.primary_clipboard());
-            }
+            move |_, x, y| view.pointer_moved(x, y)
         ));
-        self.add_controller(middle);
+        self.add_controller(motion);
 
         let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
         scroll.connect_scroll(glib::clone!(
@@ -388,8 +497,8 @@ impl TerminalView {
             self,
             #[upgrade_or]
             glib::Propagation::Proceed,
-            move |_, _, dy| {
-                view.scroll_by((-dy * WHEEL_ROWS).round() as isize);
+            move |controller, _, dy| {
+                view.wheel_turned(dy, modifiers(controller.current_event_state()));
                 glib::Propagation::Stop
             }
         ));
@@ -399,63 +508,156 @@ impl TerminalView {
     fn focus_changed(&self, focused: bool) {
         let imp = self.imp();
         imp.focused.set(focused);
-        if let Some(session) = imp.session.borrow_mut().as_mut() {
-            session.emulator.set_focused(focused);
+        imp.blink_visible.set(true);
+        if focused {
+            imp.im.focus_in();
+        } else {
+            imp.im.focus_out();
         }
+        self.with_emulator(|e| e.set_focused(focused));
         self.queue_draw();
     }
 
-    /// The cell under a position in widget pixels.
-    fn point_at(&self, x: f64, y: f64) -> Point {
-        let imp = self.imp();
+    /// The cell under a position in widget pixels, as (column, row) of the visible grid.
+    fn cell_at(&self, x: f64, y: f64) -> (usize, usize) {
         let m = self.cell_metrics();
-        let (rows, cols) = imp.grid.get();
+        let (rows, cols) = self.imp().grid.get();
         let col = ((x / m.width as f64).floor().max(0.0) as usize).min(cols.saturating_sub(1));
         let row = ((y / m.height as f64).floor().max(0.0) as usize).min(rows.saturating_sub(1));
-        let top = imp
-            .session
-            .borrow()
-            .as_ref()
-            .map_or(0, |s| s.emulator.top_row(imp.scrolled_back.get()));
+        (col, row)
+    }
+
+    /// The same cell as a position in the session, which stays valid while output scrolls.
+    fn point_at(&self, x: f64, y: f64) -> Point {
+        let (col, row) = self.cell_at(x, y);
+        let scrolled_back = self.imp().scrolled_back.get();
+        let top = self.with_emulator(|e| e.top_row(scrolled_back)).unwrap_or(0);
         Point { row: top + row as i64, col }
     }
 
-    /// A click clears the selection, a double click selects a word, a triple click a line.
-    fn primary_pressed(&self, n_press: i32, x: f64, y: f64) {
+    /// Whether mouse input belongs to the program right now. Holding Shift always gives it back
+    /// to the terminal, so text can be selected inside vim or tmux.
+    fn program_has_mouse(&self, mods: Modifiers) -> bool {
+        !mods.shift && self.with_emulator(|e| e.wants_mouse()).unwrap_or(false)
+    }
+
+    fn set_selection(&self, selection: Option<(Point, Point)>) {
         let imp = self.imp();
-        self.grab_focus();
-        let at = self.point_at(x, y);
-        let selection = match n_press {
-            1 => None,
-            2 => imp.session.borrow().as_ref().and_then(|s| s.emulator.word_at(at)),
-            _ => {
-                let last_col = imp.grid.get().1.saturating_sub(1);
-                Some((Point { col: 0, ..at }, Point { col: last_col, ..at }))
-            }
-        };
+        let text = selection
+            .and_then(|(a, b)| self.with_emulator(|e| e.text_between(a, b)))
+            .unwrap_or_default();
+        imp.selected.replace(text);
         if imp.selection.replace(selection) != selection {
             self.queue_draw();
         }
+    }
+
+    /// A click clears the selection, a double click selects a word, a triple click a line.
+    fn primary_pressed(&self, n_press: i32, x: f64, y: f64, mods: Modifiers) {
+        if self.program_has_mouse(mods) {
+            return;
+        }
+        let at = self.point_at(x, y);
+        let selection = match n_press {
+            1 => None,
+            2 => self.with_emulator(|e| e.word_at(at)).flatten(),
+            _ => {
+                let last_col = self.imp().grid.get().1.saturating_sub(1);
+                Some((Point { col: 0, ..at }, Point { col: last_col, ..at }))
+            }
+        };
+        self.set_selection(selection);
         self.selection_to_primary();
     }
 
-    fn drag_moved(&self, dx: f64, dy: f64) {
+    fn button_pressed(&self, button: MouseButton, mods: Modifiers, x: f64, y: f64) {
+        self.grab_focus();
+        let cell = self.cell_at(x, y);
+        let reported = self.program_has_mouse(mods);
+        if reported {
+            self.with_emulator(|e| e.mouse(MouseAction::Press, Some(button), cell.0, cell.1, mods));
+        } else if button == MouseButton::Middle {
+            self.paste_from(&self.primary_clipboard());
+        }
+        let anchor = self.point_at(x, y);
+        self.imp().press.set(Some(Press { button, mods, anchor, x, y, reported, cell }));
+    }
+
+    fn button_dragged(&self, dx: f64, dy: f64) {
         let imp = self.imp();
-        let Some((anchor, x, y)) = imp.drag.get() else { return };
-        let head = self.point_at(x + dx, y + dy);
-        // Leaving the starting cell starts a selection; coming back keeps it (one cell wide).
-        if head == anchor && imp.selection.get().is_none() {
+        let Some(mut press) = imp.press.get() else { return };
+        let (x, y) = (press.x + dx, press.y + dy);
+        if press.reported {
+            let cell = self.cell_at(x, y);
+            if cell != press.cell {
+                press.cell = cell;
+                imp.press.set(Some(press));
+                self.with_emulator(|e| {
+                    e.mouse(MouseAction::Move, Some(press.button), cell.0, cell.1, press.mods)
+                });
+            }
+        } else if press.button == MouseButton::Left {
+            let head = self.point_at(x, y);
+            // Leaving the starting cell starts a selection; coming back keeps it (one cell wide).
+            if head != press.anchor || imp.selection.get().is_some() {
+                self.set_selection(Some((press.anchor, head)));
+            }
+        }
+    }
+
+    fn button_released(&self) {
+        let Some(press) = self.imp().press.take() else { return };
+        if press.reported {
+            let (col, row) = press.cell;
+            self.with_emulator(|e| {
+                e.mouse(MouseAction::Release, Some(press.button), col, row, press.mods)
+            });
+        } else if press.button == MouseButton::Left {
+            self.selection_to_primary();
+        }
+    }
+
+    /// Pointer movement with no button held; programs that track the pointer get it.
+    fn pointer_moved(&self, x: f64, y: f64) {
+        let imp = self.imp();
+        let before = imp.pointer.replace((x, y));
+        if imp.press.get().is_some() || !self.program_has_mouse(Modifiers::default()) {
             return;
         }
-        if imp.selection.replace(Some((anchor, head))) != Some((anchor, head)) {
-            self.queue_draw();
+        let cell = self.cell_at(x, y);
+        if cell != self.cell_at(before.0, before.1) {
+            self.with_emulator(|e| {
+                e.mouse(MouseAction::Move, None, cell.0, cell.1, Modifiers::default())
+            });
+        }
+    }
+
+    fn wheel_turned(&self, dy: f64, mods: Modifiers) {
+        let imp = self.imp();
+        let to_program = self.program_has_mouse(mods)
+            || self.with_emulator(|e| e.alt_screen()).unwrap_or(false);
+        if to_program {
+            // Whole steps only; a touchpad's small movements add up to them.
+            let total = imp.wheel.get() + dy;
+            let steps = total.trunc();
+            imp.wheel.set(total - steps);
+            let button = if steps > 0.0 { MouseButton::WheelDown } else { MouseButton::WheelUp };
+            let (x, y) = imp.pointer.get();
+            let (col, row) = self.cell_at(x, y);
+            for _ in 0..steps.abs() as usize {
+                self.with_emulator(|e| e.mouse(MouseAction::Press, Some(button), col, row, mods));
+            }
+        } else {
+            let total = imp.wheel.get() - dy * WHEEL_ROWS;
+            let rows = total.trunc();
+            imp.wheel.set(total - rows);
+            self.scroll_by(rows as isize);
         }
     }
 
     fn selected_text(&self) -> Option<String> {
-        let imp = self.imp();
-        let (a, b) = imp.selection.get()?;
-        let text = imp.session.borrow().as_ref()?.emulator.text_between(a, b);
+        let (a, b) = self.imp().selection.get()?;
+        let text = self.with_emulator(|e| e.text_between(a, b))?;
         (!text.is_empty()).then_some(text)
     }
 
@@ -469,20 +671,32 @@ impl TerminalView {
     /// Move the view `rows` towards older output (negative: towards the live screen).
     fn scroll_by(&self, rows: isize) {
         let imp = self.imp();
-        let limit = imp.session.borrow().as_ref().map_or(0, |s| s.emulator.scrollback_len());
+        let limit = self.with_emulator(|e| e.scrollback_len()).unwrap_or(0);
         let target = imp.scrolled_back.get().saturating_add_signed(rows).min(limit);
         if imp.scrolled_back.replace(target) != target {
             self.queue_draw();
         }
     }
 
+    /// Anything typed returns to the live screen and shows the cursor at once.
+    fn input_started(&self) {
+        let imp = self.imp();
+        imp.blink_visible.set(true);
+        imp.scrolled_back.set(0);
+        self.queue_draw();
+    }
+
+    /// Text finished by the input method: ordinary typing, compose sequences, CJK input.
+    fn text_typed(&self, text: &str) {
+        self.with_emulator(|e| e.type_text(text));
+        self.input_started();
+    }
+
+    /// Keys the input method did not turn into text: editing and function keys, and anything
+    /// with Ctrl or Alt.
     fn key_pressed(&self, keyval: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {
         let imp = self.imp();
-        let mods = Modifiers {
-            shift: state.contains(gdk::ModifierType::SHIFT_MASK),
-            ctrl: state.contains(gdk::ModifierType::CONTROL_MASK),
-            alt: state.contains(gdk::ModifierType::ALT_MASK),
-        };
+        let mods = modifiers(state);
         let page = imp.grid.get().0.saturating_sub(1).max(1) as isize;
 
         // Shortcuts the terminal keeps for itself.
@@ -495,6 +709,18 @@ impl TerminalView {
                 if let Some(text) = self.selected_text() {
                     self.clipboard().set_text(&text);
                 }
+                return glib::Propagation::Stop;
+            }
+            gdk::Key::plus | gdk::Key::equal | gdk::Key::KP_Add if mods.ctrl => {
+                self.zoom(1);
+                return glib::Propagation::Stop;
+            }
+            gdk::Key::minus | gdk::Key::KP_Subtract if mods.ctrl => {
+                self.zoom(-1);
+                return glib::Propagation::Stop;
+            }
+            gdk::Key::_0 | gdk::Key::KP_0 if mods.ctrl => {
+                self.zoom(0);
                 return glib::Propagation::Stop;
             }
             gdk::Key::Page_Up if mods.shift => {
@@ -547,13 +773,8 @@ impl TerminalView {
             _ => mods,
         };
 
-        if let Some(session) = imp.session.borrow_mut().as_mut() {
-            session.emulator.key_down(key, mods);
-        }
-        // Typing returns to the live screen.
-        if imp.scrolled_back.replace(0) != 0 {
-            self.queue_draw();
-        }
+        self.with_emulator(|e| e.key_down(key, mods));
+        self.input_started();
         glib::Propagation::Stop
     }
 
@@ -561,174 +782,8 @@ impl TerminalView {
         let view = self.downgrade();
         clipboard.read_text_async(gtk::gio::Cancellable::NONE, move |text| {
             let (Some(view), Ok(Some(text))) = (view.upgrade(), text) else { return };
-            if let Some(session) = view.imp().session.borrow_mut().as_mut() {
-                session.emulator.paste(&text);
-            }
+            view.with_emulator(|e| e.paste(&text));
+            view.input_started();
         });
-    }
-
-    fn paint(&self, snapshot: &gtk::Snapshot, frame: &Frame) {
-        let imp = self.imp();
-        let m = self.cell_metrics();
-        let font = imp.font.borrow();
-        let context = self.pango_context();
-        let (width, height) = (self.width() as f32, self.height() as f32);
-
-        snapshot.append_color(
-            &rgba(frame.default_bg, 1.0),
-            &graphene::Rect::new(0.0, 0.0, width, height),
-        );
-
-        let selection = imp.selection.get().map(|(a, b)| if a <= b { (a, b) } else { (b, a) });
-        let last_col = imp.grid.get().1.saturating_sub(1);
-        let mut textures = imp.textures.borrow_mut();
-        let mut images_on_screen = Vec::new();
-
-        for (y, row) in frame.rows.iter().enumerate() {
-            let top = y as f32 * m.height;
-
-            // Backgrounds: one rectangle per stretch of adjacent cells sharing a colour.
-            let mut i = 0;
-            while i < row.cells.len() {
-                let first = &row.cells[i];
-                let Some(bg) = first.bg else {
-                    i += 1;
-                    continue;
-                };
-                let mut end = first.col + first.width;
-                let mut j = i + 1;
-                while j < row.cells.len() && row.cells[j].bg == Some(bg) && row.cells[j].col == end {
-                    end += row.cells[j].width;
-                    j += 1;
-                }
-                snapshot.append_color(
-                    &rgba(bg, 1.0),
-                    &graphene::Rect::new(
-                        first.col as f32 * m.width,
-                        top,
-                        (end - first.col) as f32 * m.width,
-                        m.height,
-                    ),
-                );
-                i = j;
-            }
-
-            for slice in &row.images {
-                let id = slice.image.id();
-                images_on_screen.push(id);
-                let texture = textures.entry(id).or_insert_with(|| texture_for(&slice.image));
-                let Some(texture) = texture else { continue };
-                let cells = graphene::Rect::new(
-                    slice.col as f32 * m.width,
-                    top,
-                    slice.cols as f32 * m.width,
-                    m.height,
-                );
-                // Place the whole image so that the wanted region lands on these cells, and
-                // clip away the rest.
-                let full_width = cells.width() / (slice.right - slice.left).max(f32::EPSILON);
-                let full_height = cells.height() / (slice.bottom - slice.top).max(f32::EPSILON);
-                let whole = graphene::Rect::new(
-                    cells.x() - slice.left * full_width,
-                    cells.y() - slice.top * full_height,
-                    full_width,
-                    full_height,
-                );
-                snapshot.push_clip(&cells);
-                snapshot.append_scaled_texture(texture, gsk::ScalingFilter::Linear, &whole);
-                snapshot.pop();
-            }
-
-            if let Some((start, end)) = selection {
-                let session_row = frame.top_row + y as i64;
-                if (start.row..=end.row).contains(&session_row) {
-                    let first = if session_row == start.row { start.col } else { 0 };
-                    let last = if session_row == end.row { end.col.min(last_col) } else { last_col };
-                    if first <= last {
-                        snapshot.append_color(
-                            &rgba(frame.default_fg, 0.3),
-                            &graphene::Rect::new(
-                                first as f32 * m.width,
-                                top,
-                                (last - first + 1) as f32 * m.width,
-                                m.height,
-                            ),
-                        );
-                    }
-                }
-            }
-
-            // Text: adjacent plain-ASCII cells with the same look share one layout.
-            let mut i = 0;
-            while i < row.cells.len() {
-                let first = &row.cells[i];
-                let mut text = first.text.clone();
-                let mut j = i + 1;
-                if is_simple(first) {
-                    let mut next_col = first.col + 1;
-                    while j < row.cells.len() {
-                        let c = &row.cells[j];
-                        let joins = is_simple(c)
-                            && c.col == next_col
-                            && c.fg == first.fg
-                            && c.style == first.style;
-                        if !joins {
-                            break;
-                        }
-                        text.push_str(&c.text);
-                        next_col += 1;
-                        j += 1;
-                    }
-                }
-                i = j;
-                if text.trim().is_empty() && !first.style.underline && !first.style.strikethrough {
-                    continue;
-                }
-
-                let layout = pango::Layout::new(&context);
-                layout.set_font_description(Some(&font));
-                layout.set_text(&text);
-                let attrs = pango::AttrList::new();
-                if is_simple(first) {
-                    attrs.insert(pango::AttrInt::new_letter_spacing(m.letter_spacing));
-                }
-                if first.style.bold {
-                    attrs.insert(pango::AttrInt::new_weight(pango::Weight::Bold));
-                }
-                if first.style.italic {
-                    attrs.insert(pango::AttrInt::new_style(pango::Style::Italic));
-                }
-                if first.style.underline {
-                    attrs.insert(pango::AttrInt::new_underline(pango::Underline::Single));
-                }
-                if first.style.strikethrough {
-                    attrs.insert(pango::AttrInt::new_strikethrough(true));
-                }
-                layout.set_attributes(Some(&attrs));
-
-                // Put this layout's baseline on the cell's baseline, whatever font it ended up in.
-                let rise = (m.baseline - layout.baseline() as f32 / pango::SCALE as f32).round();
-                snapshot.save();
-                snapshot.translate(&graphene::Point::new(first.col as f32 * m.width, top + rise));
-                let alpha = if first.style.dim { 0.6 } else { 1.0 };
-                snapshot.append_layout(&layout, &rgba(first.fg, alpha));
-                snapshot.restore();
-            }
-        }
-
-        // Forget textures of images that have scrolled away or been erased.
-        textures.retain(|id, _| images_on_screen.contains(id));
-
-        if let Some(cursor) = frame.cursor {
-            let rect = graphene::Rect::new(
-                cursor.x as f32 * m.width,
-                cursor.y as f32 * m.height,
-                m.width,
-                m.height,
-            );
-            // A translucent block while focused, a faint one otherwise.
-            let alpha = if imp.focused.get() { 0.7 } else { 0.3 };
-            snapshot.append_color(&rgba(frame.cursor_color, alpha), &rect);
-        }
     }
 }

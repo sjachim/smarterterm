@@ -9,8 +9,10 @@ use std::sync::Arc;
 
 use wezterm_term::color::{ColorAttribute, ColorPalette, SrgbaTuple};
 use wezterm_term::image::{ImageData, ImageDataType};
+use wezterm_surface::{CursorShape as EngineCursorShape, CursorVisibility};
 use wezterm_term::{
-    Intensity, KeyCode, KeyModifiers, Line, SemanticType, Terminal, TerminalConfiguration,
+    Intensity, KeyCode, KeyModifiers, Line, MouseButton as EngineMouseButton,
+    MouseEvent as EngineMouseEvent, MouseEventKind, SemanticType, Terminal, TerminalConfiguration,
     TerminalSize, Underline,
 };
 
@@ -73,7 +75,7 @@ pub struct Cursor {
 }
 
 /// A resolved 24-bit colour, ready to draw.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
 impl From<SrgbaTuple> for Rgb {
@@ -84,7 +86,7 @@ impl From<SrgbaTuple> for Rgb {
 }
 
 /// Text decoration of a cell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Style {
     pub bold: bool,
     pub dim: bool,
@@ -94,7 +96,7 @@ pub struct Style {
 }
 
 /// One cell as the renderer draws it: colours resolved against the palette, reverse video applied.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RenderCell {
     /// Column where the cell starts.
     pub col: usize,
@@ -179,6 +181,31 @@ pub struct RenderRow {
     pub images: Vec<ImageSlice>,
 }
 
+impl RenderRow {
+    /// A fingerprint of everything that affects how the row looks. Rows with equal fingerprints
+    /// draw the same pixels, so a renderer can reuse what it built for one of them.
+    pub fn fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        self.cells.hash(&mut h);
+        for slice in &self.images {
+            (slice.col, slice.cols, slice.image.id()).hash(&mut h);
+            for edge in [slice.left, slice.top, slice.right, slice.bottom] {
+                edge.to_bits().hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+}
+
+/// How the program wants the cursor drawn (DECSCUSR).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorShape {
+    Block,
+    Underline,
+    Bar,
+}
+
 /// A cell position that stays valid while output scrolls: `row` counts lines from the start of
 /// the session, not from the top of the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -195,6 +222,9 @@ pub struct Frame {
     pub top_row: i64,
     /// Cursor cell, if it is visible in this view.
     pub cursor: Option<Cursor>,
+    pub cursor_shape: CursorShape,
+    /// Whether the program asked for a blinking cursor.
+    pub cursor_blinks: bool,
     pub default_fg: Rgb,
     pub default_bg: Rgb,
     pub cursor_color: Rgb,
@@ -227,6 +257,33 @@ pub struct Modifiers {
     pub shift: bool,
     pub ctrl: bool,
     pub alt: bool,
+}
+
+impl From<Modifiers> for KeyModifiers {
+    fn from(mods: Modifiers) -> Self {
+        let mut flags = KeyModifiers::NONE;
+        flags.set(KeyModifiers::SHIFT, mods.shift);
+        flags.set(KeyModifiers::CTRL, mods.ctrl);
+        flags.set(KeyModifiers::ALT, mods.alt);
+        flags
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseButton {
+    Left,
+    Middle,
+    Right,
+    WheelUp,
+    WheelDown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseAction {
+    Press,
+    Release,
+    /// Pointer moved; `button` is the one held down, if any.
+    Move,
 }
 
 #[derive(Debug)]
@@ -448,8 +505,15 @@ impl Emulator {
             .collect();
 
         let pos = self.term.cursor_pos();
-        // wezterm-term does not re-export the visibility enum; its default value is "visible".
-        let visible = pos.visibility == Default::default();
+        let visible = pos.visibility == CursorVisibility::Visible;
+        let (cursor_shape, cursor_blinks) = match pos.shape {
+            EngineCursorShape::Default | EngineCursorShape::SteadyBlock => (CursorShape::Block, false),
+            EngineCursorShape::BlinkingBlock => (CursorShape::Block, true),
+            EngineCursorShape::SteadyUnderline => (CursorShape::Underline, false),
+            EngineCursorShape::BlinkingUnderline => (CursorShape::Underline, true),
+            EngineCursorShape::SteadyBar => (CursorShape::Bar, false),
+            EngineCursorShape::BlinkingBar => (CursorShape::Bar, true),
+        };
         let cursor = (scrolled_back == 0 && visible && pos.y >= 0)
             .then_some(Cursor { x: pos.x, y: pos.y.max(0) as usize });
 
@@ -457,6 +521,8 @@ impl Emulator {
             rows,
             top_row,
             cursor,
+            cursor_shape,
+            cursor_blinks,
             default_fg,
             default_bg,
             cursor_color: palette.cursor_bg.into(),
@@ -543,12 +609,61 @@ impl Emulator {
             Key::PageDown => KeyCode::PageDown,
             Key::Function(n) => KeyCode::Function(n),
         };
-        let mut flags = KeyModifiers::NONE;
-        flags.set(KeyModifiers::SHIFT, mods.shift);
-        flags.set(KeyModifiers::CTRL, mods.ctrl);
-        flags.set(KeyModifiers::ALT, mods.alt);
         // The only failure is a closed PTY, which the reader side reports as the program exiting.
-        self.term.key_down(code, flags).ok();
+        self.term.key_down(code, mods.into()).ok();
+    }
+
+    /// Send text that was typed through an input method or compose sequence.
+    pub fn type_text(&mut self, text: &str) {
+        for c in text.chars() {
+            self.term.key_down(KeyCode::Char(c), KeyModifiers::NONE).ok();
+        }
+    }
+
+    /// Whether the program asked to receive mouse events (as vim, htop and tmux do). While it
+    /// does, clicks belong to the program instead of selecting text.
+    pub fn wants_mouse(&self) -> bool {
+        self.term.is_mouse_grabbed()
+    }
+
+    /// Whether a full-screen program is showing its own screen (the alternate screen), where
+    /// there is no scrollback to scroll.
+    pub fn alt_screen(&self) -> bool {
+        self.term.is_alt_screen_active()
+    }
+
+    /// Report a mouse event at a cell of the visible screen. The engine encodes it for the
+    /// program if it asked for mouse events; on the alternate screen a wheel step without such
+    /// a request becomes arrow keys, so pagers scroll.
+    pub fn mouse(
+        &mut self,
+        action: MouseAction,
+        button: Option<MouseButton>,
+        col: usize,
+        row: usize,
+        mods: Modifiers,
+    ) {
+        let event = EngineMouseEvent {
+            kind: match action {
+                MouseAction::Press => MouseEventKind::Press,
+                MouseAction::Release => MouseEventKind::Release,
+                MouseAction::Move => MouseEventKind::Move,
+            },
+            x: col,
+            y: row as i64,
+            x_pixel_offset: 0,
+            y_pixel_offset: 0,
+            button: match button {
+                Some(MouseButton::Left) => EngineMouseButton::Left,
+                Some(MouseButton::Middle) => EngineMouseButton::Middle,
+                Some(MouseButton::Right) => EngineMouseButton::Right,
+                Some(MouseButton::WheelUp) => EngineMouseButton::WheelUp(1),
+                Some(MouseButton::WheelDown) => EngineMouseButton::WheelDown(1),
+                None => EngineMouseButton::None,
+            },
+            modifiers: mods.into(),
+        };
+        self.term.mouse_event(event).ok();
     }
 
     /// Send pasted text, bracketed when the program asked for that.
@@ -866,5 +981,65 @@ mod tests {
         assert_eq!(word(28), "(", "punctuation outside paths is a word of its own");
         assert_eq!(word(31), "日本語");
         assert_eq!(e.word_at(Point { row: 0, col: 79 }), None, "nothing past the end of the line");
+    }
+
+    #[test]
+    fn typed_text_reaches_the_program() {
+        let (mut e, rx) = emu_with_replies();
+        e.type_text("zażółć");
+        assert_eq!(String::from_utf8(sent(&rx)).unwrap(), "zażółć");
+    }
+
+    #[test]
+    fn mouse_is_reported_only_when_the_program_asks() {
+        let (mut e, rx) = emu_with_replies();
+        assert!(!e.wants_mouse());
+        e.mouse(MouseAction::Press, Some(MouseButton::Left), 4, 2, Modifiers::default());
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(100)).is_err(), "nothing is sent");
+
+        // Button tracking with SGR coordinates, as vim's `set mouse=a` enables.
+        e.feed(b"\x1b[?1000h\x1b[?1006h");
+        assert!(e.wants_mouse());
+        e.mouse(MouseAction::Press, Some(MouseButton::Left), 4, 2, Modifiers::default());
+        assert_eq!(sent(&rx), b"\x1b[<0;5;3M");
+        e.mouse(MouseAction::Release, Some(MouseButton::Left), 4, 2, Modifiers::default());
+        assert_eq!(sent(&rx), b"\x1b[<0;5;3m");
+        e.mouse(MouseAction::Press, Some(MouseButton::WheelDown), 0, 0, Modifiers::default());
+        assert_eq!(sent(&rx), b"\x1b[<65;1;1M");
+    }
+
+    #[test]
+    fn wheel_scrolls_pagers_on_the_alternate_screen() {
+        let (mut e, rx) = emu_with_replies();
+        e.feed(b"\x1b[?1049h");
+        assert!(e.alt_screen() && !e.wants_mouse());
+        e.mouse(MouseAction::Press, Some(MouseButton::WheelDown), 0, 0, Modifiers::default());
+        let keys = sent(&rx);
+        assert!(!keys.is_empty() && keys.chunks(3).all(|k| k == b"\x1b[B"), "arrow-down keys, got {keys:?}");
+    }
+
+    #[test]
+    fn cursor_shape_follows_the_program() {
+        let mut e = emu();
+        let f = e.frame(0);
+        assert_eq!((f.cursor_shape, f.cursor_blinks), (CursorShape::Block, false));
+        e.feed(b"\x1b[5 q");
+        let f = e.frame(0);
+        assert_eq!((f.cursor_shape, f.cursor_blinks), (CursorShape::Bar, true));
+        e.feed(b"\x1b[4 q");
+        assert_eq!(e.frame(0).cursor_shape, CursorShape::Underline);
+        e.feed(b"\x1b[?25l");
+        assert_eq!(e.frame(0).cursor, None, "the program hid the cursor");
+    }
+
+    #[test]
+    fn row_fingerprint_tracks_appearance() {
+        let mut e = emu();
+        e.feed(b"same\r\nsame\r\n\x1b[31msame\x1b[0m\r\nother");
+        let f = e.frame(0);
+        let print = |y: usize| f.rows[y].fingerprint();
+        assert_eq!(print(0), print(1));
+        assert_ne!(print(0), print(2), "colour is part of the look");
+        assert_ne!(print(0), print(3));
     }
 }

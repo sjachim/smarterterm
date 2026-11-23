@@ -1,0 +1,286 @@
+//! Painting: turns an [`st_core::Frame`] into GSK render nodes.
+//!
+//! Each row is built into its own render node and kept while the row looks the same, so a
+//! repaint lays out only the rows that changed and GTK redraws only those.
+
+use std::collections::HashMap;
+
+use gtk::prelude::*;
+use gtk::subclass::prelude::*;
+use gtk::{gdk, glib, graphene, gsk, pango};
+
+use st_core::{CursorShape, Frame, Image, RenderCell, RenderRow, Rgb};
+
+use crate::{CellMetrics, TerminalView};
+
+type Textures = HashMap<[u8; 32], Option<gdk::Texture>>;
+
+fn rgba(c: Rgb, alpha: f32) -> gdk::RGBA {
+    gdk::RGBA::new(c.0 as f32 / 255.0, c.1 as f32 / 255.0, c.2 as f32 / 255.0, alpha)
+}
+
+/// Whether a cell can share a Pango layout with its neighbours: one ASCII character, one column.
+/// Anything else (wide characters, emoji, combining sequences, fallback fonts) is laid out alone
+/// so that it starts exactly on its own column.
+fn is_simple(cell: &RenderCell) -> bool {
+    cell.width == 1 && cell.text.len() == 1 && cell.text.is_ascii()
+}
+
+/// Upload an image to a texture; `None` if it cannot be decoded.
+fn texture_for(image: &Image) -> Option<gdk::Texture> {
+    let pixels = image.decode()?;
+    let stride = pixels.width as usize * 4;
+    if pixels.width == 0 || pixels.rgba.len() < stride * pixels.height as usize {
+        return None;
+    }
+    let texture = gdk::MemoryTexture::new(
+        pixels.width as i32,
+        pixels.height as i32,
+        gdk::MemoryFormat::R8g8b8a8,
+        &glib::Bytes::from_owned(pixels.rgba),
+        stride,
+    );
+    Some(texture.upcast())
+}
+
+/// What is needed to lay out text for one repaint.
+struct Pen<'a> {
+    metrics: CellMetrics,
+    font: &'a pango::FontDescription,
+    context: &'a pango::Context,
+}
+
+impl Pen<'_> {
+    /// Draw `text` with its baseline on the cell baseline of a row whose top is at y = 0.
+    fn text(&self, snapshot: &gtk::Snapshot, x: f32, text: &str, attrs: &pango::AttrList, color: &gdk::RGBA) {
+        let layout = pango::Layout::new(self.context);
+        layout.set_font_description(Some(self.font));
+        layout.set_text(text);
+        layout.set_attributes(Some(attrs));
+        // Whatever font the text ended up in, its baseline goes on the cell's baseline.
+        let rise = (self.metrics.baseline - layout.baseline() as f32 / pango::SCALE as f32).round();
+        snapshot.save();
+        snapshot.translate(&graphene::Point::new(x, rise));
+        snapshot.append_layout(&layout, color);
+        snapshot.restore();
+    }
+
+    /// Build the render node for one row, positioned with its top at y = 0.
+    fn row(&self, row: &RenderRow, textures: &mut Textures) -> Option<gsk::RenderNode> {
+        let m = self.metrics;
+        let snapshot = gtk::Snapshot::new();
+
+        // Backgrounds: one rectangle per stretch of adjacent cells sharing a colour.
+        let mut i = 0;
+        while i < row.cells.len() {
+            let first = &row.cells[i];
+            let Some(bg) = first.bg else {
+                i += 1;
+                continue;
+            };
+            let mut end = first.col + first.width;
+            let mut j = i + 1;
+            while j < row.cells.len() && row.cells[j].bg == Some(bg) && row.cells[j].col == end {
+                end += row.cells[j].width;
+                j += 1;
+            }
+            snapshot.append_color(
+                &rgba(bg, 1.0),
+                &graphene::Rect::new(
+                    first.col as f32 * m.width,
+                    0.0,
+                    (end - first.col) as f32 * m.width,
+                    m.height,
+                ),
+            );
+            i = j;
+        }
+
+        for slice in &row.images {
+            let texture = textures.entry(slice.image.id()).or_insert_with(|| texture_for(&slice.image));
+            let Some(texture) = texture else { continue };
+            let cells = graphene::Rect::new(
+                slice.col as f32 * m.width,
+                0.0,
+                slice.cols as f32 * m.width,
+                m.height,
+            );
+            // Place the whole image so that the wanted region lands on these cells, and clip
+            // away the rest.
+            let full_width = cells.width() / (slice.right - slice.left).max(f32::EPSILON);
+            let full_height = cells.height() / (slice.bottom - slice.top).max(f32::EPSILON);
+            let whole = graphene::Rect::new(
+                cells.x() - slice.left * full_width,
+                cells.y() - slice.top * full_height,
+                full_width,
+                full_height,
+            );
+            snapshot.push_clip(&cells);
+            snapshot.append_scaled_texture(texture, gsk::ScalingFilter::Linear, &whole);
+            snapshot.pop();
+        }
+
+        // Text: adjacent plain-ASCII cells with the same look share one layout.
+        let mut i = 0;
+        while i < row.cells.len() {
+            let first = &row.cells[i];
+            let mut text = first.text.clone();
+            let mut j = i + 1;
+            if is_simple(first) {
+                let mut next_col = first.col + 1;
+                while j < row.cells.len() {
+                    let c = &row.cells[j];
+                    let joins = is_simple(c)
+                        && c.col == next_col
+                        && c.fg == first.fg
+                        && c.style == first.style;
+                    if !joins {
+                        break;
+                    }
+                    text.push_str(&c.text);
+                    next_col += 1;
+                    j += 1;
+                }
+            }
+            i = j;
+            if text.trim().is_empty() && !first.style.underline && !first.style.strikethrough {
+                continue;
+            }
+
+            let attrs = pango::AttrList::new();
+            if is_simple(first) {
+                attrs.insert(pango::AttrInt::new_letter_spacing(m.letter_spacing));
+            }
+            if first.style.bold {
+                attrs.insert(pango::AttrInt::new_weight(pango::Weight::Bold));
+            }
+            if first.style.italic {
+                attrs.insert(pango::AttrInt::new_style(pango::Style::Italic));
+            }
+            if first.style.underline {
+                attrs.insert(pango::AttrInt::new_underline(pango::Underline::Single));
+            }
+            if first.style.strikethrough {
+                attrs.insert(pango::AttrInt::new_strikethrough(true));
+            }
+            let alpha = if first.style.dim { 0.6 } else { 1.0 };
+            self.text(&snapshot, first.col as f32 * m.width, &text, &attrs, &rgba(first.fg, alpha));
+        }
+
+        snapshot.to_node()
+    }
+}
+
+impl TerminalView {
+    pub(crate) fn paint(&self, snapshot: &gtk::Snapshot, frame: &Frame) {
+        let imp = self.imp();
+        let m = self.cell_metrics();
+        let font = imp.font.borrow();
+        let context = self.pango_context();
+        let pen = Pen { metrics: m, font: &font, context: &context };
+
+        snapshot.append_color(
+            &rgba(frame.default_bg, 1.0),
+            &graphene::Rect::new(0.0, 0.0, self.width() as f32, self.height() as f32),
+        );
+
+        let selection = imp.selection.get().map(|(a, b)| if a <= b { (a, b) } else { (b, a) });
+        let last_col = imp.grid.get().1.saturating_sub(1);
+        let mut textures = imp.textures.borrow_mut();
+        let mut cache = imp.rows.borrow_mut();
+        let mut rows_on_screen = Vec::with_capacity(frame.rows.len());
+        let mut images_on_screen = Vec::new();
+
+        for (y, row) in frame.rows.iter().enumerate() {
+            let top = y as f32 * m.height;
+            images_on_screen.extend(row.images.iter().map(|s| s.image.id()));
+
+            let key = row.fingerprint();
+            rows_on_screen.push(key);
+            let node = cache.entry(key).or_insert_with(|| pen.row(row, &mut textures));
+            if let Some(node) = node {
+                snapshot.save();
+                snapshot.translate(&graphene::Point::new(0.0, top));
+                snapshot.append_node(&*node);
+                snapshot.restore();
+            }
+
+            if let Some((start, end)) = selection {
+                let session_row = frame.top_row + y as i64;
+                if (start.row..=end.row).contains(&session_row) {
+                    let first = if session_row == start.row { start.col } else { 0 };
+                    let last = if session_row == end.row { end.col.min(last_col) } else { last_col };
+                    if first <= last {
+                        snapshot.append_color(
+                            &rgba(frame.default_fg, 0.3),
+                            &graphene::Rect::new(
+                                first as f32 * m.width,
+                                top,
+                                (last - first + 1) as f32 * m.width,
+                                m.height,
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+
+        // Forget what has scrolled away or been erased.
+        cache.retain(|key, _| rows_on_screen.contains(key));
+        textures.retain(|id, _| images_on_screen.contains(id));
+
+        imp.cursor_blinks.set(frame.cursor.is_some() && frame.cursor_blinks);
+        let Some(cursor) = frame.cursor else { return };
+        let (x, y) = (cursor.x as f32 * m.width, cursor.y as f32 * m.height);
+        // Tell the input method where the text goes, so its candidate window opens there.
+        imp.im.set_cursor_location(&gdk::Rectangle::new(
+            x as i32,
+            y as i32,
+            m.width as i32,
+            m.height as i32,
+        ));
+
+        let preedit = imp.preedit.borrow();
+        if !preedit.is_empty() {
+            // Text still being composed: shown at the cursor, underlined, on a solid background.
+            let attrs = pango::AttrList::new();
+            attrs.insert(pango::AttrInt::new_underline(pango::Underline::Single));
+            let width = (preedit.chars().count() as f32 * m.width).max(m.width);
+            snapshot.append_color(
+                &rgba(frame.default_bg, 1.0),
+                &graphene::Rect::new(x, y, width, m.height),
+            );
+            snapshot.save();
+            snapshot.translate(&graphene::Point::new(0.0, y));
+            pen.text(snapshot, x, &preedit, &attrs, &rgba(frame.default_fg, 1.0));
+            snapshot.restore();
+            return;
+        }
+
+        let color = frame.cursor_color;
+        if !imp.focused.get() {
+            // A hollow block marks where typing would go once the window has focus again.
+            let t = 1.0;
+            for rect in [
+                graphene::Rect::new(x, y, m.width, t),
+                graphene::Rect::new(x, y + m.height - t, m.width, t),
+                graphene::Rect::new(x, y, t, m.height),
+                graphene::Rect::new(x + m.width - t, y, t, m.height),
+            ] {
+                snapshot.append_color(&rgba(color, 0.8), &rect);
+            }
+        } else if imp.blink_visible.get() || !frame.cursor_blinks {
+            let (rect, alpha) = match frame.cursor_shape {
+                CursorShape::Block => (graphene::Rect::new(x, y, m.width, m.height), 0.7),
+                CursorShape::Bar => {
+                    (graphene::Rect::new(x, y, (m.width * 0.15).max(2.0), m.height), 1.0)
+                }
+                CursorShape::Underline => {
+                    let thickness = (m.height * 0.12).max(2.0);
+                    (graphene::Rect::new(x, y + m.height - thickness, m.width, thickness), 1.0)
+                }
+            };
+            snapshot.append_color(&rgba(color, alpha), &rect);
+        }
+    }
+}

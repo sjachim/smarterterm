@@ -670,11 +670,24 @@ Added the same day, after Szymon ran it on the real desktop and it worked:
   while output scrolls.
 - Every piece of text is placed on a common baseline, which fixed the low-sitting fallback-font glyphs.
 
-Still missing in the renderer: per-row caching (every repaint rebuilds every row); box-drawing
-characters come from the font rather than being drawn as geometry; animated images show their first
-frame only; wide glyphs are not centred in their two cells; the selection is not cleared when the text
-under it changes; no auto-scroll while dragging past the edge; no IME; no mouse reporting to programs;
-the cursor is always a block.
+A further round the same day:
+
+- Mouse events go to programs that ask for them (clicks, drags, wheel, pointer motion); holding Shift
+  keeps them for the terminal. On the alternate screen the wheel scrolls pagers. Checked in vim with
+  `set mouse=a`: a click placed the cursor on the clicked cell, the wheel scrolled, Shift+drag selected.
+- Typing goes through a GTK input method, so dead keys, compose sequences and CJK input work;
+  compose sequences were checked (`Multi_key ' e` gave `é`). Text being composed is shown at the cursor.
+- Cursor shapes (block, bar, underline) and blinking follow the program (DECSCUSR).
+- Ctrl+Plus / Ctrl+Minus / Ctrl+0 zoom; the grid refits and the program is told (24x80 became 19x65 at +3).
+- Each row is built into a render node once and reused while its fingerprint is unchanged. The output
+  is pixel-identical to before; the flood test takes 1.50 s (1.54 s before), still bounded by parsing.
+- A selection is dropped when the program changes the text under it.
+
+Still missing in the renderer: box-drawing characters come from the font rather than being drawn as
+geometry; animated images show their first frame only; wide glyphs are not centred in their two
+cells; no auto-scroll while dragging past the edge; no right-click menu; no font or colour settings.
+Not verified: the hollow cursor of an unfocused window, a real CJK input method (only compose
+sequences were tried), touchpad scrolling, and all of this round on a real desktop.
 
 ## 19. Sources
 
