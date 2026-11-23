@@ -1,4 +1,5 @@
 /target
+/vendor/**/target/
 **/*.rs.bk
 *.swp
 .DS_Store

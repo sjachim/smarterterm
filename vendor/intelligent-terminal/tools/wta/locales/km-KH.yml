@@ -1,0 +1,329 @@
+# Setup screen titles
+# {Locked=qps-ploc,qps-ploca,qps-plocm}
+setup.title.agent_missing: "រកមិនឃើញ AI អេជេន្ត់"
+setup.title.agent_error: "ការតភ្ជាប់ទៅ AI អេជេន្ត់បានបរាជ័យ"
+# Title when the configured AI agent is not available
+setup.title.not_available: "AI អេជេន្ត់មិនអាចប្រើបាន"
+# Title when authentication is required
+setup.title.sign_in: "ត្រូវការចូល"
+
+# %{agent} is replaced with the agent display name at runtime.
+setup.subtitle.copilot_missing: "AI អេជេន្ត់របស់អ្នក \"%{agent}\" មិនត្រូវបានតំឡើងទេ។ សូមធ្វើតាមជំហានខាងក្រោមដើម្បីតំឡើង។ ដើម្បីប្តូរ AI អេជេន្ត់ សូមទៅ ស្ថានីយឆ្លាតវៃ Settings > Agent។"
+setup.subtitle.agent_missing: "AI អេជេន្ត់របស់អ្នក \"%{agent}\" មិនត្រូវបានតំឡើងទេ។ សូមតំឡើងដោយដៃឡើងវិញ រួចសាកល្បង។ ដើម្បីប្តូរ AI អេជេន្ត់ សូមទៅ ស្ថានីយឆ្លាតវៃ Settings > Agent។"
+setup.subtitle.authentication_required: "ភ្នាក់ងារ AI របស់អ្នក \"%{agent}\" ត្រូវការផ្ទៀងផ្ទាត់។"  # Shared AI-agent auth intro; %{agent} is the display name. May stand alone; when available, a space and flow-specific guidance follow.
+setup.auth.sign_in: "សូមធ្វើតាមជំហានខាងក្រោមដើម្បីចូល។"  # Shared guidance for device login and initial protocol SignIn; follows the auth intro.
+setup.auth.external_sign_in: "សូមចូលតាមរយៈ ភ្នាក់ងារ AI រួចជ្រើសរើស \"ខ្ញុំបានចូលហើយ\" ខាងក្រោម។"  # External-agent sign-in, then the setup.option.retry_auth confirmation; follows the auth intro.
+setup.auth.select_method: "សូមជ្រើសរើសវិធីចូល ដើម្បីបន្តនៅទីនេះ។"  # Shown only inside the actual sign-in method picker; follows the auth intro.
+setup.auth.switch_agent: "ដើម្បីប្តូរ AI អេជេន្ត់ សូមទៅ ស្ថានីយឆ្លាតវៃ Settings > Agent។"  # Shared auth guidance; "Agent" names the selector on the Settings "Agents" page, not the navigation label. {Locked="Settings","Agent"}
+setup.subtitle.connection_failed: "យើងមិនអាចចាប់ផ្តើម %{agent} បានទេ។"
+setup.subtitle.acp_missing: "ម៉ាស៊ីនមេ ACP សម្រាប់ %{agent} មិនទាន់ត្រូវបានតំឡើងទេ។ វានឹងត្រូវបានតំឡើងដោយស្វ័យប្រវត្តិ។"  # Shown when the ordinary CLI exists but its separate ACP server is missing. %{agent} is the AI agent display name. {Locked="ACP"}
+
+# {Locked=qps-ploc,qps-ploca,qps-plocm}
+
+setup.option.install: "តំឡើង %{agent}"
+setup.option.install_hint: "(នឹងត្រូវបានតំឡើងដោយស្វ័យប្រវត្តិ)"
+setup.option.signin: "ចូល %{agent}"
+setup.option.retry_detection: "សាកល្បងម្តងទៀត"
+setup.option.retry_auth: "ខ្ញុំបានចូលហើយ — សាកល្បងតភ្ជាប់ម្តងទៀត"
+setup.option.retry_connection: "សាកល្បងតភ្ជាប់ម្តងទៀត"
+setup.status.installing: "កំពុងតំឡើង..."
+setup.status.installing_copilot_cli: "កំពុងតំឡើង GitHub Copilot CLI"
+setup.status.installing_acp: "កំពុងតំឡើង ACP សម្រាប់ %{agent}"  # Busy status while downloading and preparing the separate ACP server; %{agent} is the AI agent display name. {Locked="ACP"}
+setup.status.connecting_agent: "កំពុងតភ្ជាប់ទៅ %{agent}"
+setup.status.install_failed: "ការតំឡើងបរាជ័យ: "
+setup.status.installing_winget: " កំពុងតំឡើងតាមរយៈ winget..."
+setup.error.install_start_failed: "មិនអាចចាប់ផ្តើមកម្មវិធីតំឡើងបានទេ។ ជ្រើសរើស \"សាកល្បងម្តងទៀត\" ដើម្បីសាកល្បងឡើងវិញ។"
+setup.error.install_timed_out: "ការតំឡើងអស់ពេល។ ជ្រើសរើស \"សាកល្បងម្តងទៀត\" មុនពេលចាប់ផ្តើមការតំឡើងផ្សេងទៀត។"
+setup.error.install_detection_timed_out: "ការតំឡើងបានបញ្ចប់ ប៉ុន្តែ Copilot មិនទាន់បង្ហាញនៅឡើយទេ។ ជ្រើសរើស \"សាកល្បងម្តងទៀត\" ដើម្បីពិនិត្យម្តងទៀត។"
+
+# ── Auth flow (src/ui/auth.rs) ────────────────────────────────────────────────────────────────────────
+# {Locked="CLI"} - acronym, common usage across Microsoft localizations
+auth.agent_selected: "AI អេជេន្ត់ %{name} ត្រូវបានជ្រើសរើស"
+auth.agent_selected_with_status: "AI អេជេន្ត់ %{name} — "
+auth.checking_authentication: "  %{spinner} កំពុងផ្ទៀងផ្ទាត់..."
+auth.waiting_for_authorization: "  %{spinner} កំពុងរង់ចាំការអនុញ្ញាត..."
+auth.code_copied_hint: "  កូដត្រូវបានចម្លង — សូមបិទនៅក្នុងកម្មវិធីអានរបស់អ្នក។"
+auth.device_code_prompt: "ចូលទៅកាន់ %{url} ហើយបញ្ចូលកូដ៖ %{code}"  # Copilot device-flow sign-in progress; %{url} is the verification URL, %{code} is the device code
+auth.card_connect: "  តភ្ជាប់ %{name} ដើម្បីបើកមុខងារ AI អេជេន្ត់"
+auth.enterprise_prompt: "  Enter ដើម្បីចូល · E សម្រាប់ GitHub Enterprise · Esc ដើម្បីត្រឡប់ក្រោយ"  # {Locked="Enter","E","Esc"}
+auth.enterprise_domain_label: "  ដែនសហគ្រាស: "
+auth.enterprise_hint_footer: "  Enter ដើម្បីចូល · Esc ដើម្បីប្រើ github.com"  # {Locked="Enter","Esc","github.com"}
+auth.login_failed_help_enterprise: "  ចុច Enter ដើម្បីព្យាយាមម្ដងទៀត ឬ Esc ដើម្បីប្រើ github.com។ មូលហេតុទូទៅ៖ វាយដែនខុស ឬដែនមិនអាចចូលដល់បាន លេខកូដផុតកំណត់ ឬគណនីរបស់អ្នកគ្មានសិទ្ធិចូលប្រើ Copilot លើម៉ាស៊ីនបង្ហោះនោះ។"  # {Locked="Enter","Esc","github.com","Copilot"}
+auth.login_failed_help_default: "  ចុច Enter ដើម្បីព្យាយាមម្ដងទៀត ឬ Esc ដើម្បីត្រឡប់ក្រោយ។"  # {Locked="Enter","Esc"}
+auth.browser_wait_hint: "សូមបញ្ចប់ការចូលក្នុងកម្មវិធីរុករករបស់អ្នក។ ចុច Esc ដើម្បីបោះបង់ការរង់ចាំ។"  # Browser sign-in progress; Esc cancels waiting. {Locked="Esc"}
+auth.browser_link_hint: "កម្មវិធីរុករកមិនបានបើកមែនទេ? សូមប្រើតំណចូលនេះ។ O: បើក · Y: ចម្លង។"  # Manual fallback for the current sign-in URL; keyboard actions. {Locked="O","Y"}
+auth.browser_open_failed: "មិនអាចបើកកម្មវិធីរុករកបានទេ។ សូមបើកតំណចូលដោយខ្លួនឯង។"  # Keep waiting for authorization after the default browser fails.
+auth.browser_copy_failed: "មិនអាចចម្លងតំណចូលបានទេ។ សូមជ្រើសរើស និងចម្លងវាដោយខ្លួនឯង។"  # Clipboard failure; the displayed current sign-in URL remains usable.
+auth.failure_wait_timeout: "ការចូលមិនបានបញ្ចប់ទាន់ពេលទេ។ សូមព្យាយាមម្តងទៀត នៅពេលអ្នករួចរាល់។"  # Sign-in wait timeout; the user can retry later.
+
+# ── Chat view (src/ui/chat.rs) ────────────────────────────────────────────────────────────────────────
+chat.activity_thinking: "កំពុងគិត…"
+# {Locked=qps-ploc,qps-ploca,qps-plocm}
+chat.welcome_title: "សូមស្វាគមន៍មកកាន់ ស្ថានីយឆ្លាតវៃ!"
+chat.welcome_disclaimer: "ស្ថានីយឆ្លាតវៃ ប្រើ AI។"
+# Header label for the AI agent’s step-by-step plan section
+chat.plan_header: "ផែនការ:"
+chat.plan_marker_completed: "[x]"  # {Locked}
+chat.plan_marker_in_progress: "[>]"  # {Locked}
+chat.plan_marker_pending: "[ ]"  # {Locked}
+chat.autofix_prompt_label: "បរាជ័យពាក្យបញ្ជាថ្មីៗត្រូវបានធ្វើរោគវិនិច្ឆ័យដោយស្វ័យប្រវត្តិ"
+chat.turn_canceled: "(បានបោះបង់)"
+chat.turn_executed: "→ បានដំណើរការ: %{title}"
+# ស្លាកប្រភេទឧបករណ៍អចិន្ត្រៃយ៍ដែលបង្ហាញបន្ទាប់ពីសញ្ញាស្ថានភាព និងមុនប្រធានបទ។
+chat.tool_kind.run: "ដំណើរការ"
+chat.tool_kind.insert: "បញ្ចូល"
+chat.tool_kind.read: "អាន"
+chat.tool_kind.search: "ស្វែងរក"
+chat.tool_kind.edit: "កែសម្រួល"
+chat.tool_kind.delete: "លុប"
+chat.tool_kind.move: "ផ្លាស់ទី"
+chat.tool_kind.fetch: "ទាញយក"
+chat.tool_kind.think: "គិត"
+chat.tool_kind.mode: "របៀប"
+chat.tool_kind.other: "ឧបករណ៍"
+
+# ── Input placeholders (src/ui/input.rs) ────────────────────────────────────────────────────────────────────
+input.placeholder.connected: "សួរអ្វីក៏បាន, / សម្រាប់ពាក្យបញ្ជា.."  # {Locked="/"}
+# Input box placeholder while agent connection is being established
+input.placeholder.connecting: "កំពុងតភ្ជាប់..."
+# Input box placeholder when agent is disconnected
+input.placeholder.disconnected: "ផ្តាច់"
+input.image_attachments: "📎 រូបភាព: %{items}"  # {Locked="📎","%{items}"}
+
+# ── Command popup (src/ui/command_popup.rs) ─────────────────────────────────────────────────────────────────
+# {Locked="/"} - slash-command prefix, must remain ASCII
+commands.popup_title: " / ពាក្យបញ្ជា "
+# Title bar of the slash-commands help popup
+commands.help_title: " ជំនួយ "
+commands.help_header: "ពាក្យបញ្ជាស្លាស — វាយ / នៅក្នុងប្រអប់បញ្ចូល។"
+commands.help_escape_hint: "  //text     ផ្ញើ '/' ជាអក្សរ (រំលងកម្មវិធីវិភាគពាក្យបញ្ជា)"  # {Locked="//text","/"}
+commands.help_close_hint: "  Esc        បិទជំនួយនេះ"  # {Locked="Esc"}
+
+# ── Recommendations panel (src/ui/recommendations.rs) ───────────────────────────────────────────────────────
+# {Locked="Enter","Esc","↵","↑","↓","←","→"} - key names and Return-key glyph, do not translate
+recommendations.nav_hint: "(↑ ↓ ដើម្បីរុករក • ← → ដើម្បីប្ដូរសកម្មភាព • Enter ដើម្បីជ្រើសរើស • Esc ដើម្បីបោះបង់)"
+recommendations.button_run_command: "[ ដំណើរការពាក្យបញ្ជា ]"
+recommendations.button_insert_in_terminal: "បញ្ចូលក្នុង Terminal"
+recommendations.button_open_in_new_tab: "បើកក្នុងផ្ទាំងថ្មី ↵"
+recommendations.button_open_in_new_panel: "បើកក្នុងផ្តាំងថ្មី ↵"
+recommendations.button_open_tab: "បើកផ្ទាំង ↵"
+recommendations.button_open_panel: "បើកផ្តាំង ↵"
+# Button label — run the selected command (not "kill/execute a person")
+recommendations.button_execute: "ប្រតិបត្តិ ↵"
+recommendations.agent_fallback: "ភ្នាក់ងារ"
+recommendations.open_and_send_display: "%{agent}: %{input}"
+recommendations.open_kind_tab: "ផ្ទាំង"
+recommendations.open_kind_panel: "បន្ទះ"
+recommendations.open_kind_panel_direction: "បន្ទះ (%{direction})"
+recommendations.open_new_with_title_and_cwd: "%{kind} ថ្មី (%{title}) នៅក្នុង %{cwd}"
+recommendations.open_new_with_title: "%{kind} ថ្មី (%{title})"
+recommendations.open_new_with_cwd: "%{kind} ថ្មី នៅក្នុង %{cwd}"
+recommendations.open_new_empty: "%{kind} ទទេថ្មី"
+
+# ── Permission dialog compact mode (src/ui/permission.rs) ───────────────────────────────────────────────────
+# Default description shown in compact permission dialog when no specific description is provided
+permission.compact.default_description: "សំណើសុំការអនុញ្ញាត"
+permission.compact.prefix: "[!] "  # {Locked}
+permission.compact.hint: "[Y/N ដើម្បីឆ្លើយ · ផ្លាស់ប្តូរទំហំសម្រាប់កាតពេញ]"  # {Locked="Y/N"}
+
+# ── Agent status (src/agent_check.rs) ───────────────────────────────────────────────────────────────
+# Status badge when agent CLI binary is not on PATH
+agent.status.not_found: "រកមិនឃើញ"
+# {Locked="winget","GitHub.Copilot","GitHub","Copilot"} - tool names and command, must run verbatim
+agent.install.running_winget: "Running: winget install GitHub.Copilot"
+agent.install.launch_failed: "បរាជ័យក្នុងការចាប់ផ្តើម winget: %{error}"
+agent.install.winget_exited: "winget បានបញ្ចប់ដោយមិនរំពឹង: %{error}"
+agent.install.winget_failed_code: "ការតំឡើង winget បរាជ័យ (កូដចាកចេញ %{code})"
+agent.install.unsupported: "ការតំឡើងស្វ័យប្រវត្តិមិនត្រូវបានគាំទ្រសម្រាប់ %{agent}"
+agent.install.acp_failed: "មិនអាចតំឡើងម៉ាស៊ីនមេ ACP សម្រាប់ %{agent} បានទេ៖ %{error}"  # Installation failure; %{agent} is the AI agent display name and %{error} is a diagnostic description. {Locked="ACP"}
+agent.custom.auth_hint: "សូមប្រាកដថា %{name} ត្រូវបានតំឡើង និងនៅលើ PATH របស់អ្នក។"  # {Locked="PATH"}
+
+# ── Agents view (src/ui/agents_view.rs) ───────────────────────────────────────────────────────────────
+agents.loading: "កំពុងផ្ទុក..."
+# {Locked="Enter","Esc","F5","↑","↓","/"} - key combinations, do not translate
+agents.footer_hint: "(↑ ↓ ដើម្បីរុករក • Enter ដើម្បីចាប់ផ្តើមវគ្គ • Esc ដើម្បីចាកចេញ • F5 ដើម្បីផ្ទុកឡើងវិញ • / ដើម្បីស្វែងរក)"
+# Status badge when agent session is actively processing
+agents.status.active: "កំពុងធ្វើការ"
+agents.status.waiting_for_input: "រង់ចាំការបញ្ចូល"
+# Status badge when agent session encountered an error
+agents.status.error: "កំហុស"
+# Status badge when agent session has no active work
+agents.status.idle: "ទំនេរ"
+# Program status: a terminal program has completed work. This is not process exit or connection closure.
+agents.status.completed: "បានបញ្ចប់"
+# Status badge for a session in use outside Intelligent Terminal's live registrations; detailed activity is not shown.
+agents.status.in_use: "កំពុងប្រើប្រាស់"
+
+# ── Layout welcome hint (src/ui/layout.rs) ──────────────────────────────────────────────────────────────
+layout.welcome_hint: "  (Ctrl+Shift+. បង្ហាញ/លាក់ផ្តាំង AI អេជេន្ត់ • Ctrl+Shift+/ បង្ហាញ/លាក់វគ្គ AI អេជេន្ត់)"  # {Locked="Ctrl+Shift+.","Ctrl+Shift+/"}
+
+# ── Prompt queue (agent pane) ───────────────────────────────────────────────
+# Pending input has not been sent to the AI agent.
+queue.header: "សារក្នុងជួររង់ចាំ៖ %{count}"  # Single-line pending count above input; includes user and automatic requests; hidden when empty
+queue.header_one: "សារក្នុងជួររង់ចាំ៖ %{count}"  # Same count indicator when exactly one request is waiting; %{count} is 1
+queue.full: "ជួររង់ចាំពេញហើយ។ អត្ថបទដែលអ្នកបានបញ្ចូលត្រូវបានរក្សាទុក។"
+queue.enqueued: "សារត្រូវបានបន្ថែមទៅជួររង់ចាំ។"  # Info notification when a user message must wait before being sent to the AI agent
+queue.cancelled: "បានបោះបង់សារចំនួន %{count} ក្នុងជួររង់ចាំ។ អ្នកអាចផ្ញើសារថ្មីបាន។"  # Info notification when waiting requests are discarded after cancellation, failure, or session reset
+queue.session_busy: "សារក្នុងជួររង់ចាំជារបស់ការសន្ទនានេះ។ ផ្ញើ ឬបោះបង់សារទាំងនោះ មុនពេលប្តូរវគ្គ ឬការកំណត់រចនាសម្ព័ន្ធ។"
+queue.paused_header: "បានផ្អាក៖ %{count} កំពុងរង់ចាំ; មិនផ្ញើដោយស្វ័យប្រវត្តិទេ"  # Pinned heading: automatic sending is stopped
+queue.recall: "យកសំណើចុងក្រោយមកវិញ"  # Button: restore the newest pending request to the editor
+queue.send_remaining: "ផ្ញើសំណើដែលនៅសល់"  # Button: resume sending pending requests
+queue.discard: "បោះបង់សំណើដែលនៅសល់"  # Button: discard pending requests, not the draft or active task
+queue.draft_busy: "ដាក់ស្នើ ឬសម្អាតសេចក្តីព្រាងបច្ចុប្បន្ន មុនពេលយកសំណើពីជួររង់ចាំមកវិញ។"
+queue.enqueued_paused: "បានបន្ថែមទៅជួររង់ចាំដែលបានបញ្ឈប់។ ជ្រើសរើស ផ្ញើសំណើដែលនៅសល់ ដើម្បីចាប់ផ្តើមវា។"
+queue.resubmit: "ត្រូវដាក់ស្នើម្តងទៀត"  # Prefix: fix evidence expired; recall and submit again
+queue.resume_blocked: "មិនទាន់អាចផ្ញើសំណើដែលកំពុងរង់ចាំបានទេ។ ដោះស្រាយបញ្ហាការតភ្ជាប់ ឬបញ្ចប់អន្តរកម្មសកម្ម; យកសំណើកែតម្រូវដែលផុតកំណត់មកវិញ ហើយដាក់ស្នើម្តងទៀត។"
+queue.stopped: "បានបញ្ឈប់ការផ្ញើដោយស្វ័យប្រវត្តិ។ សំណើរបស់អ្នកប្រើដែលកំពុងរង់ចាំត្រូវបានរក្សាទុក។"
+queue.capture_failed: "មិនអាចរក្សាទុកបរិបទកំហុសបានទេ៖ %{error}"
+queue.auto: "ការកែតម្រូវដោយស្វ័យប្រវត្តិ"  # Label for a queued, automatically requested analysis of a failed shell command
+# Auto-fix diagnostic capture errors for the source terminal pane, shown through queue.capture_failed.
+# Capture collects shell context, working directory and output, not a screenshot. %{pane} is a pane ID.
+queue.snapshot_source_required: "ការប្រមូលទិន្នន័យវិនិច្ឆ័យសម្រាប់ការកែតម្រូវដោយស្វ័យប្រវត្តិតម្រូវឱ្យបញ្ជាក់ផ្ទាំងប្រភពឱ្យបានច្បាស់លាស់។"
+queue.snapshot_source_unavailable: "ផ្ទាំងប្រភព %{pane} សម្រាប់ការកែតម្រូវដោយស្វ័យប្រវត្តិមិនអាចប្រើបានទេ។"
+queue.snapshot_shell_unavailable: "ផ្ទាំងប្រភព %{pane} សម្រាប់ការកែតម្រូវដោយស្វ័យប្រវត្តិមិនមានបរិបទ shell ទេ។"
+queue.snapshot_cwd_unavailable: "ផ្ទាំងប្រភព %{pane} សម្រាប់ការកែតម្រូវដោយស្វ័យប្រវត្តិមិនមានថតការងារទេ។"
+queue.snapshot_output_unavailable: "ផ្ទាំងប្រភព %{pane} សម្រាប់ការកែតម្រូវដោយស្វ័យប្រវត្តិមិនមានលទ្ធផលដែលអាចអានបានទេ។"
+queue.snapshot_context_changed: "ពាក្យបញ្ជានៅក្នុងផ្ទាំងប្រភព %{pane} បានផ្លាស់ប្តូរ មុនពេលអាចរក្សាទុកបរិបទកំហុសរបស់វាបាន។"
+
+# ── Connection state ────────────────────────────────────────────────────────────────────────
+# Preparing the AI agent connection, including preflight and reuse of a cached agent.
+connection.starting: "កំពុងរៀបចំការតភ្ជាប់ទៅភ្នាក់ងារ AI..."
+# Status text shown while re-establishing agent connection
+connection.reconnecting: "កំពុងតភ្ជាប់ឡើងវិញ..."
+# Retiring old AI agent sessions for /restart, before the next connection phases.
+connection.restarting: "កំពុងចាប់ផ្តើមភ្នាក់ងារ AI ឡើងវិញ..."
+# Connecting the pane to WTA's local coordinator process, not to an AI model.
+connection.coordinator: "កំពុងតភ្ជាប់ទៅកម្មវិធីសម្របសម្រួលក្នុងម៉ាស៊ីន..."
+# Initializing the helper/coordinator connection, including local preparation and AI agent initialization.
+connection.initializing: "កំពុងកំណត់ដំបូងសម្រាប់ការតភ្ជាប់ទៅភ្នាក់ងារ AI..."
+# Refreshing the user's authentication with the AI agent after login; not verifying the agent's identity.
+connection.authenticating: "កំពុងផ្ទៀងផ្ទាត់អត្តសញ្ញាណអ្នកប្រើប្រាស់ជាមួយភ្នាក់ងារ AI..."
+# Reading the coordinator's registry snapshot, including existing history; not fetching history from the AI agent.
+connection.syncing_sessions: "កំពុងអានបញ្ជីវគ្គ..."
+# Creating the AI agent session, including local registration; internal agent progress is unknown.
+connection.creating_session: "កំពុងបង្កើតវគ្គរបស់ភ្នាក់ងារ AI..."
+# Applying the requested AI model before the connection is ready. Preserve %{model}.
+connection.selecting_model: "កំពុងកំណត់ម៉ូដែលសម្រាប់វគ្គ៖ %{model}..."  # {Locked="%{model}"}
+# Activity row while connecting to restore a conversation. Keep the actual stage first so narrow panes show it; session_id is shortened to eight characters.
+connection.resuming_stage: "%{stage} (កំពុងបន្ត %{session_id})"  # {Locked="%{stage}","%{session_id}"}
+connection.connecting_activity: "កំពុងភ្ជាប់ទៅ AI អេជេន្ត់…"
+connection.lost: "ការតភ្ជាប់ទៅ AI អេជេន្ត់បានបាត់បង់។ វាយ /restart ដើម្បីភ្ជាប់ឡើងវិញ។"  # {Locked="/restart"}
+
+# ── System messages (src/app.rs) ──────────────────────────────────────────────────────────────────
+system.close_pane_hint: "ចុច Ctrl+C ម្តងទៀត ដើម្បីបិទផ្តាំង"  # {Locked="Ctrl+C"}
+system.selection_copied: "បានចម្លង"  # Brief hint shown after selected terminal text is copied
+system.cancelled: "បានបោះបង់។"
+system.no_prompt_in_flight: "គ្មានសំណើកំពុងដំណើរការ។"
+system.authentication_failed: "ការផ្ទៀងផ្ទាត់បរាជ័យ"
+system.stopped_max_tokens: "ការឆ្លើយតបត្រូវបានកាត់ផ្តាច់ បន្ទាប់ពីឈានដល់ដែនកំណត់លទ្ធផលរបស់ម៉ូដែល។"
+system.stopped_max_turn_requests: "ភ្នាក់ងារបានឈប់ បន្ទាប់ពីឈានដល់ដែនកំណត់សំណើសម្រាប់វេននេះ។"
+system.stopped_refusal: "ភ្នាក់ងារបានបដិសេធមិនបន្តសំណើនេះ។"
+system.agent_busy: "AI អេជេន្ត់កំពុងរវល់នៅលើផ្ទាំងនេះ — រង់ចាំឱ្យសំណើបច្ចុប្បន្នបញ្ចប់។"
+system.image_clipboard_empty: "គ្មានរូបភាពនៅលើក្ដារតម្បៀតខ្ទាស់ដើម្បីបិទភ្ជាប់ទេ។"
+system.image_not_supported: "អេជេន្ត់នេះមិនគាំទ្រការបញ្ចូលរូបភាពទេ។"
+system.image_pasted: "បានភ្ជាប់រូបភាព (%{label})។ ចុច Enter ដើម្បីផ្ញើ។"  # {Locked="%{label}","Enter"}
+system.resuming_session: "កំពុងបន្តវគ្គ %{session_id}..."
+system.unknown_command: "មិនស្គាល់ពាក្យបញ្ជា \"%{command}\" — បានផ្ញើជាសំណើ។ វាយ /help ដើម្បីមើលបញ្ជី។"  # {Locked="/help"}
+system.busy_use_stop: "រង់ចាំឱ្យសំណើបច្ចុប្បន្នបញ្ចប់ ឬប្រើ /stop ជាមុន។"  # {Locked="/stop"}
+system.cannot_focus_session: "មិនអាចផ្តោតទៅលើវគ្គ %{session_id}: វាហាក់ដូចជាកំពុងដំណើរការ ប៉ុន្តែមិនទាន់បានភ្ជាប់ GUID របស់ផ្តាំងនៅឡើយទេ។ សូមសាកល្បងម្ដងទៀតបន្តិចទៀត។"
+system.cannot_resume_no_load_session: "មិនអាចបន្តនៅក្នុងផ្តាំងអេជេន្ត់បានទេ: %{agent} មិនបានប្រកាសសមត្ថភាព ACP `loadSession` ទេ។"  # {Locked="ACP","loadSession"}
+system.cannot_resume_no_resume_flag: "មិនអាចបន្តវគ្គ %{agent} បានទេ: អេជេន្ត់នេះមិនមាន flag រចនាប័ទ្ម `--resume` ទេ។"  # {Locked="--resume"}
+system.cannot_resume_unknown_agent: "មិនអាចបន្តវគ្គ %{session_id} បានទេ: អេជេន្ត់ប្រភពរបស់វាមិនត្រូវបានស្គាល់ដោយ build នេះទេ។"
+system.cannot_resume_phantom_via_flag: "មិនអាចបន្តវគ្គ %{agent} %{session_id} បានទេ: វាត្រូវបានចាប់ផ្តើម ប៉ុន្តែមិនដែលមានការសន្ទនាណាមួយទេ ដូច្នេះ %{agent} ខ្លួនឯងនឹងបដិសេធការបន្ត។ កំពុងលុបជួរដេក។"
+system.cannot_resume_phantom_via_load: "មិនអាចបន្តវគ្គ %{agent} %{session_id} បានទេ: វាត្រូវបានចាប់ផ្តើម ប៉ុន្តែមិនដែលមានការសន្ទនាណាមួយទេ ដូច្នេះ %{agent} នឹងបដិសេធការផ្ទុក។ កំពុងលុបជួរដេក។"
+system.fallback.this_agent: "អេជេន្ត់នេះ"
+system.fallback.connected_agent: "អេជេន្ត់ដែលបានភ្ជាប់"
+
+# ── Runtime CLI output (src/main.rs) ──────────────────────────────────────────────────────────────────
+output.no_windows: "រកមិនឃើញបង្អូច។"
+output.no_tabs: "រកមិនឃើញផ្ទាំង។"
+output.no_panes: "រកមិនឃើញផ្តាំង។"
+output.no_windows_in_list: "រកមិនឃើញបង្អូច"
+output.no_tabs_in_window: "រកមិនឃើញផ្ទាំងនៅក្នុងបង្អូច %{window_id}"
+# {Locked="WINDOW_ID","TAB_ID","PANE_ID","PID","ACTIVE","ROWS","COLS","FOCUSED","TITLE"} - column identifiers, kept ASCII for parsing
+output.header.windows: "WINDOW_ID    TITLE                          FOCUSED"
+output.header.tabs: "TAB_ID     TITLE                          FOCUSED"
+output.header.panes: "PANE_ID    PID      ACTIVE   ROWS       COLS"
+output.active_pane: "ផ្តាំងសកម្ម: %{pane} (ផ្ទាំង: %{tab}, បង្អូច: %{window})"
+output.pane_running: "កំពុងដំណើរការ (PID: %{pid})"  # {Locked="PID"}
+output.pane_exited: "បានចាកចេញ (កូដ: %{code}, PID: %{pid})"  # {Locked="PID"}
+output.created_tab: "បានបង្កើតផ្ទាំង %{tab_id} (ផ្តាំង %{pane_id})"
+output.created_pane: "បានបង្កើតផ្តាំង %{pane_id}"
+output.pane_closed: "ផ្តាំង %{pane_id} ត្រូវបានបិទ។"
+
+# ── Errors (src/main.rs + src/agent_check.rs) ───────────────────────────────────────────────────────────
+error.no_active_pane: "រកមិនឃើញផ្តាំងសកម្ម។ ប្រើ -t ដើម្បីបញ្ជាក់លេខសម្គាល់ផ្តាំង។"  # {Locked="-t"}
+error.wt_com_clsid_not_set: "WT_COM_CLSID មិនត្រូវបានកំណត់។ ដំណើរការនៅក្នុងផ្តាំង Windows Terminal។"  # {Locked="WT_COM_CLSID","Windows Terminal"}
+error.unknown_shell_type: "ប្រភេទ shell មិនស្គាល់ '%{shell}'។ ប្រើ: bash, powershell, cmd, fish"  # {Locked="bash","powershell","cmd","fish"}
+# {Locked="wtcli wait-for"} - command name, do not translate
+error.wtcli_wait_for_spawn: "បរាជ័យក្នុងការចាប់ផ្តើម wtcli wait-for"
+error.wtcli_wait_for_parse: "បរាជ័យក្នុងការវិភាគលទ្ធផលវាយ wtcli wait-for"
+error.wtcli_wait_for_failed: "wtcli wait-for បរាជ័យ: %{stderr}"
+
+# ── Hooks status output (src/main.rs) ───────────────────────────────────────────────────────────────
+# {Locked="CLI","PATH","wt-agent-hooks","wta","wta hooks status","%LOCALAPPDATA%","IntelligentTerminal","wta-install-hooks.log"} - tool/CLI names, env vars, log file names
+hooks.bundle_source: "bundle source: %{source}%{path_suffix}"
+hooks.cli_not_on_path: "✗ CLI មិននៅលើ PATH"
+hooks.installed: "✓ បានតំឡើង"
+# Badge in hooks-status table when the extension install path is outdated
+hooks.marketplace_path_stale: "⚠ ផ្លូវ marketplace ហួសសម័យ"
+# Badge when the shell hook extension is installed but the user has disabled it
+hooks.installed_but_disabled: "⚠ បានតំឡើងប៉ុន្តែត្រូវបានបិទ"
+hooks.not_installed: "✗ មិនត្រូវបានតំឡើង"
+hooks.uninstall_skipped: "រំលង (CLI មិននៅលើ PATH)"
+hooks.install_succeeded: "✓ wt-agent-hooks បានតំឡើងសម្រាប់ %{clis}"
+
+# ── Relative time and date formatting ─────────────────────────────────────
+time.just_now: "ទើបតែឥឡូវនេះ"
+time.minute_singular: "%{count} នាទីមុន"
+time.minutes_other: "%{count} នាទីមុន"
+time.hour_singular: "%{count} ម៉ោងមុន"
+time.hours_other: "%{count} ម៉ោងមុន"
+time.day_singular: "%{count} ថ្ងៃមុន"
+time.days_other: "%{count} ថ្ងៃមុន"
+
+# ── Slash-command summaries (src/commands.rs) ─────────────────────────────
+# Command names (/help, /clear, etc.) stay English; descriptions translate.
+# {Locked="ACP","Ctrl+Shift+/"} - protocol name and shortcut, do not translate
+commands.help.summary: "Show this command list"
+commands.clear.summary: "Clear the chat scrollback (keeps session)"
+commands.new.summary: "Start a fresh ACP session (drops history)"  # {Locked="ACP"}
+commands.fix.summary: "Diagnose the active terminal and suggest a fix (/fix <hint>)"  # {Locked="/fix","<hint>"}
+commands.restart.summary: "Restart agent"
+commands.stop.summary: "Cancel the in-flight prompt"
+commands.sessions.summary: "Open the historical sessions picker (Ctrl+Shift+/)"  # {Locked="Ctrl+Shift+/"}
+commands.agent.summary: "ជ្រើសរើសភ្នាក់ងារសម្រាប់ផ្តាំងនេះ (/agent <id> ដើម្បីប្តូរដោយផ្ទាល់)"  # {Locked="/agent","<id>"}
+
+# ── ការអនុវត្តអនុសាសន៍ (src/coordinator.rs) ───────────────────────────
+system.choice_execution_failed: "ជម្រើស %{choice} បានបរាជ័យ: %{error}"
+
+# ── Agent picker (src/ui/agent_popup.rs) ────────────────────────────────────
+# {Locked="↑","↓","Enter","Esc"} - key names, do not translate
+agent_picker.title: "ជ្រើសរើសភ្នាក់ងារ (↑ ↓ • Enter • Esc)"  # Agent means an AI coding agent
+# Shown when no policy-allowed AI agent CLI is installed on the machine.
+system.no_agents: "រកមិនឃើញ CLI ភ្នាក់ងារដែលមាននៅលើម៉ាស៊ីននេះទេ។"  # {Locked="CLI"}
+# {agent} is the unrecognized text the user typed after /agent.
+system.agent_unknown: "មិនស្គាល់ ឬមិនមានភ្នាក់ងារ %{agent} — វាយ /agent ដើម្បីមើលបញ្ជីដែលមាន។"  # {Locked="/agent"}
+# Shown only when /agent is used outside a Windows Terminal-owned agent pane.
+system.agent_switch_unavailable: "ការផ្លាស់ប្តូរភ្នាក់ងារមិនមាននៅក្រៅផ្ទាំង Windows Terminal ទេ។"
+
+# ── Model picker (/model) ───────────────────────────────────────────────────
+commands.model.summary: "ជ្រើសរើសម៉ូដែលសម្រាប់ផ្តាំងនេះ (/model <id> ដើម្បីប្តូរដោយផ្ទាល់)"  # {Locked="/model","<id>"}
+commands.config.summary: "កំណត់រចនាសម្ព័ន្ធសម័យភ្នាក់ងារនេះ"  # Agent means an AI coding agent; shown for the /config command. {Locked="/config"}
+commands.move.summary: "ផ្លាស់ទីផ្ទាំងភ្នាក់ងារនៃផ្ទាំងនេះ (/move <position>)"  # {Locked="/move","<position>"}
+model_picker.title: "ជ្រើសរើសម៉ូដែល (↑ ↓ • Enter • Esc)"  # {Locked="↑","↓","Enter","Esc"}
+system.no_models: "AI អេជេន្ត់ដែលបានភ្ជាប់មិនបានប្រកាសម៉ូដែលណាមួយដែលអាចជ្រើសរើសបានទេ។"
+system.model_set: "ម៉ូដែលសម្រាប់ផ្តាំងនេះត្រូវបានកំណត់ទៅ %{model}។"  # {Locked="%{model}"}
+
+# ── Session configuration picker (src/ui/config_popup.rs) ───────────────────
+# {Locked="↑","↓","Enter","Esc","ACP"} - key names and protocol name
+config_picker.title: "ការកំណត់រចនាសម្ព័ន្ធសម័យ (↑ ↓ • Enter • Esc)"
+# Shown when /config is used but the AI agent exposed no ACP select options.
+system.no_config_options: "ភ្នាក់ងារដែលបានភ្ជាប់មិនបានផ្សព្វផ្សាយជម្រើសសម័យដែលកែសម្រួលបានឡើយ។"
+# {option} is an Agent-provided option name; {error} is the ACP error.
+system.config_update_failed: "បរាជ័យក្នុងការធ្វើបច្ចុប្បន្នភាព %{option}: %{error}"
+system.yolo_disable_pending: "អ្នកផ្តល់សេវាភ្នាក់ងារ AI មិនទាន់បានបញ្ជាក់ថាវគ្គស្ថិតក្នុងស្ថានភាពគ្មានសិទ្ធិពិសេសតាមតម្រូវការនៅឡើយទេ"  # Shown after the localized failure prefix while prompts remain blocked until the AI agent provider confirms that its privileged session mode is off. Provider means an AI agent provider, not a network provider.
+system.provider_command_blocked_by_policy: "%{command}: ការអនុម័តដោយស្វ័យប្រវត្តិត្រូវបានបិទដោយគោលការណ៍របស់ស្ថាប័នអ្នក។"  # {Locked="%{command}"} Shown when AllowAutomaticApproval blocks a provider-advertised privileged command.
+system.model_unknown: "មិនស្គាល់ម៉ូដែល %{model} — វាយ /model ដើម្បីមើលបញ្ជីដែលមាន។"  # {Locked="%{model}","/model"}
+
+setup.subtitle.wsl_agent_missing: "យើងរកមិនឃើញ \"%{agent}\" ក្នុងបរិស្ថានចូលរបស់ %{distro} ទេ។ សូមពិនិត្យការដំឡើង PATH និងទម្រង់សែលរបស់អ្នកប្រើ Linux នេះ រួចព្យាយាមម្តងទៀត។"  # WSL login-shell detection; %{agent} is the agent display name, %{distro} is the Linux distribution name. {Locked="PATH"}

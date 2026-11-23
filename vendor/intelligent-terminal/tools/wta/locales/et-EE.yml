@@ -1,0 +1,314 @@
+# Setup screen titles
+# {Locked=qps-ploc,qps-ploca,qps-plocm}
+setup.title.agent_missing: "Agenti ei leitud"
+setup.title.agent_error: "Agendiga ühenduse loomine nurjus"
+setup.title.not_available: "Agent pole saadaval"
+setup.title.sign_in: "Sisselogimine nõutav"
+
+# %{agent} is replaced with the agent display name at runtime.
+setup.subtitle.copilot_missing: "Teie agent \"%{agent}\" pole installitud. Järgige allolevaid juhiseid selle installimiseks. Agendi vahetamiseks avage Nutikas Terminal Settings > Agent."
+setup.subtitle.agent_missing: "Teie agent \"%{agent}\" pole installitud. Installige see käsitsi uuesti ja proovige seejärel uuesti. Agendi vahetamiseks avage Nutikas Terminal Settings > Agent."
+setup.subtitle.authentication_required: "Teie agent \"%{agent}\" nõuab autentimist."  # Shared AI-agent auth intro; %{agent} is the display name. May stand alone; when available, a space and flow-specific guidance follow.
+setup.auth.sign_in: "Järgige allolevaid juhiseid sisselogimiseks."  # Shared guidance for device login and initial protocol SignIn; follows the auth intro.
+setup.auth.external_sign_in: "Logige sisse agendi kaudu ja valige seejärel allpool \"Olen sisse loginud\"."  # External-agent sign-in, then the setup.option.retry_auth confirmation; follows the auth intro.
+setup.auth.select_method: "Siin jätkamiseks valige sisselogimisviis."  # Shown only inside the actual sign-in method picker; follows the auth intro.
+setup.auth.switch_agent: "Agendi vahetamiseks avage Nutikas Terminal Settings > Agent."  # Shared auth guidance; "Agent" names the selector on the Settings "Agents" page, not the navigation label. {Locked="Settings","Agent"}
+setup.subtitle.connection_failed: "Agent %{agent} ei käivitunud."
+setup.subtitle.acp_missing: "Agendi %{agent} ACP-server pole installitud. See installitakse automaatselt."  # Shown when the ordinary CLI exists but its separate ACP server is missing. %{agent} is the AI agent display name. {Locked="ACP"}
+
+# {Locked=qps-ploc,qps-ploca,qps-plocm}
+
+setup.option.install: "Installi %{agent}"
+setup.option.install_hint: "(Installitakse automaatselt)"
+setup.option.signin: "Logi sisse teenusesse %{agent}"
+setup.option.retry_detection: "Proovi uuesti"
+setup.option.retry_auth: "Olen sisse loginud — proovi uuesti ühendust luua"
+setup.option.retry_connection: "Proovi uuesti ühendust luua"
+setup.status.installing: "Installimine..."
+setup.status.installing_copilot_cli: "GitHub Copilot CLI installimine"
+setup.status.installing_acp: "Agendi %{agent} ACP installimine"  # Busy status while downloading and preparing the separate ACP server; %{agent} is the AI agent display name. {Locked="ACP"}
+setup.status.connecting_agent: "Ühenduse loomine teenusega %{agent}"
+setup.status.install_failed: "Installimine nurjus: "
+setup.status.installing_winget: " Installimine winget kaudu..."
+setup.error.install_start_failed: "Installiprogrammi ei saanud käivitada. Uuesti proovimiseks valige \"Proovi uuesti\"."
+setup.error.install_timed_out: "Installimine aegus. Enne uue installimise alustamist valige \"Proovi uuesti\"."
+setup.error.install_detection_timed_out: "Installimine on lõpule jõudnud, kuid Copilot pole veel nähtav. Uuesti kontrollimiseks valige \"Proovi uuesti\"."
+
+# ── Auth flow (src/ui/auth.rs) ──────────────────────────────────────────────
+# {Locked="CLI"} - acronym, common usage across Microsoft localizations
+auth.agent_selected: "Agent %{name} on valitud"
+auth.agent_selected_with_status: "Agent %{name} — "
+auth.checking_authentication: "  %{spinner} Autentimise kontrollimine..."
+auth.waiting_for_authorization: "  %{spinner} Autoriseerimise ootel..."
+auth.code_copied_hint: "  Kood kopeeritud lõikelauale — kleepige see oma brauserisse."
+auth.device_code_prompt: "Külastage aadressi %{url} ja sisestage kood: %{code}"  # Copilot device-flow sign-in progress; %{url} is the verification URL, %{code} is the device code
+auth.card_connect: "  Ühendage %{name}, et lubada agendi funktsioone"
+auth.enterprise_prompt: "  Enter = logi sisse · E = GitHub Enterprise · Esc = tagasi"  # {Locked="Enter","E","Esc"}
+auth.enterprise_domain_label: "  Enterprise'i domeen: "
+auth.enterprise_hint_footer: "  Enter = logi sisse · Esc = github.com"  # {Locked="Enter","Esc","github.com"}
+auth.login_failed_help_enterprise: "  Vajutage Enter uuesti proovimiseks või Esc github.com jaoks. Levinud põhjused: valesti sisestatud või kättesaamatu domeen, aegunud kood või puudub Copilot juurdepääs sellel hostil."  # {Locked="Enter","Esc","github.com","Copilot"}
+auth.login_failed_help_default: "  Vajutage Enter uuesti proovimiseks või Esc tagasi minemiseks."  # {Locked="Enter","Esc"}
+auth.browser_wait_hint: "Viige sisselogimine brauseris lõpule. Ootamise tühistamiseks vajutage Esc."  # Browser sign-in progress; Esc cancels waiting. {Locked="Esc"}
+auth.browser_link_hint: "Brauser ei avanenud? Kasutage seda sisselogimislinki. O: ava · Y: kopeeri."  # Manual fallback for the current sign-in URL; keyboard actions. {Locked="O","Y"}
+auth.browser_open_failed: "Brauserit ei saanud avada. Avage sisselogimislink käsitsi."  # Keep waiting for authorization after the default browser fails.
+auth.browser_copy_failed: "Sisselogimislinki ei saanud kopeerida. Valige ja kopeerige see käsitsi."  # Clipboard failure; the displayed current sign-in URL remains usable.
+auth.failure_wait_timeout: "Sisselogimist ei lõpetatud õigel ajal. Proovige uuesti, kui olete valmis."  # Sign-in wait timeout; the user can retry later.
+
+# ── Chat view (src/ui/chat.rs) ──────────────────────────────────────────────
+chat.activity_thinking: "Mõtleb..."
+# {Locked=qps-ploc,qps-ploca,qps-plocm}
+chat.welcome_title: "Tere tulemast Nutikas Terminali!"
+chat.welcome_disclaimer: "Nutikas Terminal kasutab AI-d."
+chat.plan_header: "Plaan:"
+chat.plan_marker_completed: "[x]"  # {Locked}
+chat.plan_marker_in_progress: "[>]"  # {Locked}
+chat.plan_marker_pending: "[ ]"  # {Locked}
+chat.autofix_prompt_label: "Hiljutine käsutõrge automaatselt diagnoositud"
+chat.turn_canceled: "(tühistatud)"
+chat.turn_executed: "→ käivitatud: %{title}"
+# Persistent tool-category labels shown after a status marker and before a subject.
+chat.tool_kind.run: "Käivita"
+chat.tool_kind.insert: "Lisa"
+chat.tool_kind.read: "Loe"
+chat.tool_kind.search: "Otsi"
+chat.tool_kind.edit: "Muuda"
+chat.tool_kind.delete: "Kustuta"
+chat.tool_kind.move: "Teisalda"
+chat.tool_kind.fetch: "Too"
+chat.tool_kind.think: "Mõtle"
+chat.tool_kind.mode: "Režiim"
+chat.tool_kind.other: "Tööriist"
+
+# ── Input placeholders (src/ui/input.rs) ────────────────────────────────────
+input.placeholder.connected: "Küsi mida iganes, / käskude jaoks.."  # {Locked="/"}
+input.placeholder.connecting: "ühendamine..."
+input.placeholder.disconnected: "ühendus katkestatud"
+input.image_attachments: "📎 Pildid: %{items}"  # {Locked="📎","%{items}"}
+
+# ── Command popup (src/ui/command_popup.rs) ─────────────────────────────────
+# {Locked="/"} - slash-command prefix, must remain ASCII
+commands.popup_title: " / käsud "
+commands.help_title: " Abi "
+commands.help_header: "Kaldkriipsukäsud — sisestage / sisestusväljale."
+commands.help_escape_hint: "  //text     Saada sõnasõnaline '/' (väldib käsuanalüsaatorit)"  # {Locked="//text","/"}
+commands.help_close_hint: "  Esc        Sulge see abi"  # {Locked="Esc"}
+
+# ── Recommendations panel (src/ui/recommendations.rs) ───────────────────────
+# {Locked="Enter","Esc","↵","↑","↓","←","→"} - key names and Return-key glyph, do not translate
+recommendations.nav_hint: "(↑ ↓ navigeerimiseks • ← → nuppude vahetamiseks • Enter valimiseks • Esc tühistamiseks)"
+recommendations.button_run_command: "[ Käivita käsk ]"
+recommendations.button_insert_in_terminal: "Lisa terminali"
+recommendations.button_open_in_new_tab: "Ava uuel vahekaardil ↵"
+recommendations.button_open_in_new_panel: "Ava uuel paneelil ↵"
+recommendations.button_open_tab: "Ava vahekaart ↵"
+recommendations.button_open_panel: "Ava paneel ↵"
+recommendations.button_execute: "Käivita ↵"
+recommendations.agent_fallback: "agent"
+recommendations.open_and_send_display: "%{agent}: %{input}"
+recommendations.open_kind_tab: "vahekaart"
+recommendations.open_kind_panel: "paneel"
+recommendations.open_kind_panel_direction: "paneel (%{direction})"
+recommendations.open_new_with_title_and_cwd: "Uus %{kind} (%{title}) kaustas %{cwd}"
+recommendations.open_new_with_title: "Uus %{kind} (%{title})"
+recommendations.open_new_with_cwd: "Uus %{kind} kaustas %{cwd}"
+recommendations.open_new_empty: "Uus tühi %{kind}"
+
+# ── Permission dialog compact mode (src/ui/permission.rs) ───────────────────
+permission.compact.default_description: "Luba taotletud"
+permission.compact.prefix: "[!] "  # {Locked}
+permission.compact.hint: "[Y/N vastamiseks · muutke suurust täiskaardi jaoks]"  # {Locked="Y/N"}
+
+# ── Agent status (src/agent_check.rs) ───────────────────────────────────────
+agent.status.not_found: "Ei leitud"
+# {Locked="winget","GitHub.Copilot","GitHub","Copilot"} - tool names and command, must run verbatim
+agent.install.running_winget: "Running: winget install GitHub.Copilot"
+agent.install.launch_failed: "Failed to launch winget: %{error}"
+agent.install.winget_exited: "winget exited unexpectedly: %{error}"
+agent.install.winget_failed_code: "winget install failed (exit code %{code})"
+agent.install.unsupported: "Automatic install not supported for %{agent}"
+agent.install.acp_failed: "Agendi %{agent} ACP-serverit ei saanud installida: %{error}"  # Installation failure; %{agent} is the AI agent display name and %{error} is a diagnostic description. {Locked="ACP"}
+agent.custom.auth_hint: "Veenduge, et %{name} on installitud ja teie PATH-is."  # {Locked="PATH"}
+
+# ── Agents view (src/ui/agents_view.rs) ─────────────────────────────────────
+agents.loading: "Laadimine..."
+# {Locked="Enter","Esc","F5","↑","↓","/"} - key combinations, do not translate
+agents.footer_hint: "(↑ ↓ navigeerimiseks • Enter seansi käivitamiseks • Esc väljumiseks • F5 värskendamiseks • / otsimiseks)"
+agents.status.active: "Töötab"
+agents.status.waiting_for_input: "Ootab sisendit"
+agents.status.error: "Viga"
+agents.status.idle: "Jõude"
+# Program status: a terminal program has completed work. This is not process exit or connection closure.
+agents.status.completed: "Lõpetatud"
+# Status badge for a session in use outside Intelligent Terminal's live registrations; detailed activity is not shown.
+agents.status.in_use: "Kasutusel"
+
+# ── Layout welcome hint (src/ui/layout.rs) ──────────────────────────────────
+layout.welcome_hint: "  (Ctrl+Shift+. agendipaneeli kuvamiseks/peitmiseks • Ctrl+Shift+/ agendiseansi kuvamiseks/peitmiseks)"  # {Locked="Ctrl+Shift+.","Ctrl+Shift+/"}
+
+# ── Prompt queue (agent pane) ───────────────────────────────────────────────
+# Pending input has not been sent to the AI agent.
+queue.header: "Järjekorras olevad sõnumid: %{count}"  # Single-line pending count above input; includes user and automatic requests; hidden when empty
+queue.header_one: "Järjekorras olevad sõnumid: %{count}"  # Same count indicator when exactly one request is waiting; %{count} is 1
+queue.full: "Järjekord on täis. Teie sisend on säilitatud."
+queue.enqueued: "Sõnum on lisatud järjekorda."  # Info notification when a user message must wait before being sent to the AI agent
+queue.cancelled: "Tühistati %{count} järjekorras olevat sõnumit. Saate saata uue sõnumi."  # Info notification when waiting requests are discarded after cancellation, failure, or session reset
+queue.session_busy: "Järjekorras olevad sõnumid kuuluvad sellesse vestlusse. Enne seansi või konfiguratsiooni muutmist saatke need või eemaldage need järjekorrast."
+queue.paused_header: "Peatatud: %{count} ootel; ei saadeta automaatselt"  # Pinned heading: automatic sending is stopped
+queue.recall: "Too viimane tagasi"  # Button: restore the newest pending request to the editor
+queue.send_remaining: "Saada ülejäänud"  # Button: resume sending pending requests
+queue.discard: "Eemalda ülejäänud"  # Button: discard pending requests, not the draft or active task
+queue.draft_busy: "Enne järjekorras oleva taotluse tagasitoomist saatke või tühjendage praegune mustand."
+queue.enqueued_paused: "Lisatud peatatud järjekorda. Käivitamiseks valige Saada ülejäänud."
+queue.resubmit: "Vajab uuesti esitamist"  # Prefix: fix evidence expired; recall and submit again
+queue.resume_blocked: "Ootel taotlusi ei saa veel saata. Lahendage ühendusprobleem või lõpetage aktiivne suhtlus; tooge aegunud parandustaotlused tagasi ja esitage need uuesti."
+queue.stopped: "Automaatne saatmine peatatud. Ootel kasutajataotlused on säilitatud."
+queue.capture_failed: "Vea konteksti ei saanud säilitada: %{error}"
+queue.auto: "Automaatne parandus"  # Label for a queued, automatically requested analysis of a failed shell command
+# Auto-fix diagnostic capture errors for the source terminal pane, shown through queue.capture_failed.
+# Capture collects shell context, working directory and output, not a screenshot. %{pane} is a pane ID.
+queue.snapshot_source_required: "Automaatse paranduse jaoks konteksti kogumine nõuab lähtepaneeli selgesõnalist määramist."
+queue.snapshot_source_unavailable: "Automaatse paranduse lähtepaneel %{pane} pole saadaval."
+queue.snapshot_shell_unavailable: "Automaatse paranduse lähtepaneelil %{pane} puudub shelli kontekst."
+queue.snapshot_cwd_unavailable: "Automaatse paranduse lähtepaneelil %{pane} puudub töökataloog."
+queue.snapshot_output_unavailable: "Automaatse paranduse lähtepaneelil %{pane} puudub loetav väljund."
+queue.snapshot_context_changed: "Lähtepaneeli %{pane} käsk muutus enne, kui selle veakonteksti sai salvestada."
+
+# ── Connection state ────────────────────────────────────────────────────────
+# Preparing the AI agent connection, including preflight and reuse of a cached agent.
+connection.starting: "Agendiühenduse ettevalmistamine..."
+connection.reconnecting: "Taasühendamine..."
+# Retiring old AI agent sessions for /restart, before the next connection phases.
+connection.restarting: "Agendi taaskäivitamine..."
+# Connecting the pane to WTA's local coordinator process, not to an AI model.
+connection.coordinator: "Ühendamine kohaliku koordinaatoriga..."
+# Initializing the helper/coordinator connection, including local preparation and AI agent initialization.
+connection.initializing: "Agendiühenduse algväärtustamine..."
+# Refreshing the user's authentication with the AI agent after login; not verifying the agent's identity.
+connection.authenticating: "Kasutaja autentimine agendi juures..."
+# Reading the coordinator's registry snapshot, including existing history; not fetching history from the AI agent.
+connection.syncing_sessions: "Seansiloendi lugemine..."
+# Creating the AI agent session, including local registration; internal agent progress is unknown.
+connection.creating_session: "Agendiseansi loomine..."
+# Applying the requested AI model before the connection is ready. Preserve %{model}.
+connection.selecting_model: "Seansimudeli määramine: %{model}..."  # {Locked="%{model}"}
+# Activity row while connecting to restore a conversation. Keep the actual stage first so narrow panes show it; session_id is shortened to eight characters.
+connection.resuming_stage: "%{stage} (%{session_id} jätkamine)"  # {Locked="%{stage}","%{session_id}"}
+connection.connecting_activity: "Agendiga ühenduse loomine…"
+connection.lost: "Ühendus agendiga katkes. Uuesti ühendamiseks tippige /restart."  # {Locked="/restart"}
+
+# ── System messages (src/app.rs) ────────────────────────────────────────────
+system.close_pane_hint: "Paneeli sulgemiseks vajutage Ctrl+C uuesti"  # {Locked="Ctrl+C"}
+system.selection_copied: "Kopeeritud"  # Brief hint shown after selected terminal text is copied
+system.cancelled: "Tühistatud."
+system.no_prompt_in_flight: "Aktiivset päringut pole."
+system.authentication_failed: "Autentimine nurjus"
+system.stopped_max_tokens: "Vastus katkestati pärast mudeli väljundpiiri saavutamist."
+system.stopped_max_turn_requests: "Agent peatus pärast selle vooru päringupiiri saavutamist."
+system.stopped_refusal: "Agent keeldus selle päringuga jätkamast."
+system.agent_busy: "Agent on sellel vahekaardil hõivatud — oodake, kuni praegune viip lõpeb."
+system.image_clipboard_empty: "Lõikelaual pole kleepimiseks pilti."
+system.image_not_supported: "See agent ei toeta pildisisendit."
+system.image_pasted: "Pilt lisatud (%{label}). Vajutage Enter saatmiseks."  # {Locked="%{label}","Enter"}
+system.resuming_session: "Seansi %{session_id} jätkamine..."
+system.unknown_command: "Tundmatu käsk \"%{command}\" — saadeti viibana. Loendi jaoks tippige /help."  # {Locked="/help"}
+system.busy_use_stop: "Oodake, kuni praegune viip lõpeb, või kasutage esmalt /stop."  # {Locked="/stop"}
+system.cannot_focus_session: "Seanssi %{session_id} ei saa fookusesse võtta: see näib olevat aktiivne, kuid ühtegi paani GUID-i pole veel seotud. Proovige hetke pärast uuesti."
+system.cannot_resume_no_load_session: "Agendipaanil ei saa jätkata: %{agent} ei reklaaminud ACP `loadSession` võimekust."  # {Locked="ACP","loadSession"}
+system.cannot_resume_no_resume_flag: "%{agent} seanssi ei saa jätkata: sellel agendil pole `--resume`-stiilis lippu."  # {Locked="--resume"}
+system.cannot_resume_unknown_agent: "Seanssi %{session_id} ei saa jätkata: selle lähteagent on sellele WTA järgule tundmatu."
+system.cannot_resume_phantom_via_flag: "%{agent} seanssi %{session_id} ei saa jätkata: see käivitati, kuid vestlust ei kogunenud, seega lükkaks %{agent} ise jätkamise tagasi. Rida eemaldatakse."
+system.cannot_resume_phantom_via_load: "%{agent} seanssi %{session_id} ei saa jätkata: see käivitati, kuid vestlust ei kogunenud, seega lükkaks %{agent} laadimise tagasi. Rida eemaldatakse."
+system.fallback.this_agent: "see agent"
+system.fallback.connected_agent: "ühendatud agent"
+
+# ── Runtime CLI output (src/main.rs) ────────────────────────────────────────
+output.no_windows: "Aknaid ei leitud."
+output.no_tabs: "Vahekaarte ei leitud."
+output.no_panes: "Paneele ei leitud."
+output.no_windows_in_list: "Aknaid ei leitud"
+output.no_tabs_in_window: "Vahekaarte ei leitud aknas %{window_id}"
+# {Locked="WINDOW_ID","TAB_ID","PANE_ID","PID","ACTIVE","ROWS","COLS","FOCUSED","TITLE"} - column identifiers, kept ASCII for parsing
+output.header.windows: "WINDOW_ID    TITLE                          FOCUSED"
+output.header.tabs: "TAB_ID     TITLE                          FOCUSED"
+output.header.panes: "PANE_ID    PID      ACTIVE   ROWS       COLS"
+output.active_pane: "Aktiivne paneel: %{pane} (vahekaart: %{tab}, aken: %{window})"
+output.pane_running: "Töötab (PID: %{pid})"  # {Locked="PID"}
+output.pane_exited: "Lõpetatud (kood: %{code}, PID: %{pid})"  # {Locked="PID"}
+output.created_tab: "Loodud vahekaart %{tab_id} (paneel %{pane_id})"
+output.created_pane: "Loodud paneel %{pane_id}"
+output.pane_closed: "Paneel %{pane_id} suletud."
+
+# ── Errors (src/main.rs + src/agent_check.rs) ───────────────────────────────
+error.no_active_pane: "Aktiivset paneeli ei leitud. Kasutage -t paneeli ID määramiseks."  # {Locked="-t"}
+error.wt_com_clsid_not_set: "WT_COM_CLSID not set. Run inside a Windows Terminal pane."  # {Locked="WT_COM_CLSID","Windows Terminal"}
+error.unknown_shell_type: "Unknown shell type '%{shell}'. Use: bash, powershell, cmd, fish"  # {Locked="bash","powershell","cmd","fish"}
+# {Locked="wtcli wait-for"} - command name, do not translate
+error.wtcli_wait_for_spawn: "Failed to spawn wtcli wait-for"
+error.wtcli_wait_for_parse: "Failed to parse wtcli wait-for output"
+error.wtcli_wait_for_failed: "wtcli wait-for failed: %{stderr}"
+
+# ── Hooks status output (src/main.rs) ───────────────────────────────────────
+# {Locked="CLI","PATH","wt-agent-hooks","wta","wta hooks status","%LOCALAPPDATA%","IntelligentTerminal","wta-install-hooks.log"} - tool/CLI names, env vars, log file names
+hooks.bundle_source: "bundle source: %{source}%{path_suffix}"
+hooks.cli_not_on_path: "✗ CLI not on PATH"
+hooks.installed: "✓ installed"
+hooks.marketplace_path_stale: "⚠ marketplace path stale"
+hooks.installed_but_disabled: "⚠ installed but disabled"
+hooks.not_installed: "✗ not installed"
+hooks.uninstall_skipped: "skipped (CLI not on PATH)"
+hooks.install_succeeded: "✓ wt-agent-hooks on paigaldatud %{clis} jaoks"
+
+# ── Relative time and date formatting (src/ui/agents_view.rs) ───────────────
+time.just_now: "just praegu"
+time.minute_singular: "%{count} minut tagasi"
+time.minutes_other: "%{count} minutit tagasi"
+time.hour_singular: "%{count} tund tagasi"
+time.hours_other: "%{count} tundi tagasi"
+time.day_singular: "%{count} päev tagasi"
+time.days_other: "%{count} päeva tagasi"
+
+# ── Slash-command summaries (src/commands.rs) ─────────────────────────────
+# Command names (/help, /clear, etc.) stay English; descriptions translate.
+# {Locked="ACP","Ctrl+Shift+/"} - protocol name and shortcut, do not translate
+commands.help.summary: "Show this command list"
+commands.clear.summary: "Clear the chat scrollback (keeps session)"
+commands.new.summary: "Start a fresh ACP session (drops history)"  # {Locked="ACP"}
+commands.fix.summary: "Diagnose the active terminal and suggest a fix (/fix <hint>)"  # {Locked="/fix","<hint>"}
+commands.restart.summary: "Restart agent"
+commands.stop.summary: "Cancel the in-flight prompt"
+commands.sessions.summary: "Open the historical sessions picker (Ctrl+Shift+/)"  # {Locked="Ctrl+Shift+/"}
+commands.agent.summary: "Valige selle vahekaardi agent (/agent <id> otse vahetamiseks)"  # {Locked="/agent","<id>"}
+
+# ── Soovituse täitmine (src/coordinator.rs) ─────────────────────────────────
+system.choice_execution_failed: "Valik %{choice} nurjus: %{error}"
+
+# ── Agent picker (src/ui/agent_popup.rs) ────────────────────────────────────
+# {Locked="↑","↓","Enter","Esc"} - key names, do not translate
+agent_picker.title: "Valige agent (↑ ↓ • Enter • Esc)"  # Agent means an AI coding agent
+# Shown when no policy-allowed AI agent CLI is installed on the machine.
+system.no_agents: "Selles seadmes ei leitud ühtegi saadavalolevat agendi CLI-d."  # {Locked="CLI"}
+# {agent} is the unrecognized text the user typed after /agent.
+system.agent_unknown: "Tundmatu või kättesaamatu agent %{agent} — tippige /agent saadaolevate mudelite loendi nägemiseks."  # {Locked="/agent"}
+# Shown only when /agent is used outside a Windows Terminal-owned agent pane.
+system.agent_switch_unavailable: "Agendi vahetamine pole väljaspool Windows Terminali vahekaarti saadaval."
+
+# ── Model picker (/model) ───────────────────────────────────────────────────
+commands.model.summary: "Valige selle paani mudel (/model <id> otse vahetamiseks)"  # {Locked="/model","<id>"}
+commands.config.summary: "Konfigureerige see agendiseanss"  # Agent means an AI coding agent; shown for the /config command. {Locked="/config"}
+commands.move.summary: "Teisalda selle vahekaardi agendipaneel (/move <position>)"  # {Locked="/move","<position>"}
+model_picker.title: "Valige mudel (↑ ↓ • Enter • Esc)"  # {Locked="↑","↓","Enter","Esc"}
+system.no_models: "Ühendatud agent ei reklaaminud ühtegi valitavat mudelit."
+system.model_set: "Selle paani mudeliks määrati %{model}."  # {Locked="%{model}"}
+
+# ── Session configuration picker (src/ui/config_popup.rs) ───────────────────
+# {Locked="↑","↓","Enter","Esc","ACP"} - key names and protocol name
+config_picker.title: "Seansi konfigureerimine (↑ ↓ • Enter • Esc)"
+# Shown when /config is used but the AI agent exposed no ACP select options.
+system.no_config_options: "Ühendatud agent ei teavitanud ühestki konfigureeritavast seansisuvandist."
+# {option} is an Agent-provided option name; {error} is the ACP error.
+system.config_update_failed: "Valiku %{option} värskendamine nurjus: %{error}"
+system.yolo_disable_pending: "AI-agendi pakkuja pole kinnitanud, et seanss on nõutud privilegeerimata olekus"  # Shown after the localized failure prefix while prompts remain blocked until the AI agent provider confirms that its privileged session mode is off. Provider means an AI agent provider, not a network provider.
+system.provider_command_blocked_by_policy: "%{command}: Automaatne kinnitamine on teie organisatsiooni poliitikaga keelatud."  # {Locked="%{command}"} Shown when AllowAutomaticApproval blocks a provider-advertised privileged command.
+system.model_unknown: "Tundmatu mudel %{model} — tippige /model saadaolevate mudelite loendi nägemiseks."  # {Locked="%{model}","/model"}
+
+setup.subtitle.wsl_agent_missing: "Me ei leidnud agenti \"%{agent}\" distributsiooni %{distro} sisselogimiskeskkonnast. Kontrollige selle Linuxi kasutaja installi, PATH-i ja kesta profiili ning proovige uuesti."  # WSL login-shell detection; %{agent} is the agent display name, %{distro} is the Linux distribution name. {Locked="PATH"}
