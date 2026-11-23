@@ -9,24 +9,23 @@ features (24-bit colour, Unicode, inline images, clipboard, drag and drop), sess
 and good integration with Gemini, OpenAI, Claude and Grok. MIT-licensed.
 
 ## Status
-Milestone M1 (one working terminal) is mostly there: `smarterterm` opens a window and runs a shell with
-colours, Unicode, keyboard input, paste, scrollback and resize. Spike A answered: the GSK + Pango
-renderer is fine; `wezterm-term` parsing (15-25 MB/s) is the speed ceiling. 22 tests pass, lints and
-`cargo deny` clean. Verified only on a private Xvfb display with the software renderer; never yet run
-on the real desktop. Branch `m1-gtk-window` (off `docs/initial-research`), committed; no `main` branch and no remote yet.
+Milestone M1 (one working terminal) is nearly complete: `smarterterm` opens a window and runs a shell
+with colours, Unicode, inline images (iTerm2, kitty, sixel), keyboard input, mouse selection, copy and
+paste, scrollback and resize. 27 tests pass, lints and `cargo deny` clean. Szymon ran an earlier build
+on the real desktop (GNOME 46, Wayland) on 2026-11-23 and reported that it worked; images and selection
+have only been verified on a private Xvfb display. Branch `m1-gtk-window`, all committed; no `main`
+branch and no remote yet.
 
 ## In progress
 - Nothing half-done.
 
 ## Next
-1. Szymon: try it on the real desktop — `cargo run --release -p st-app` — and report how it looks and
-   feels (HiDPI, Wayland, GPU renderer, 4K throughput are all unverified).
-2. Finish M1 in `st-gtk`: text selection + copy (CLIPBOARD and PRIMARY), paint images (the core already
-   decodes them), IME via `GtkIMMulticontext`, mouse reporting, cursor shapes and blink, per-row render
-   caching, baseline alignment for fallback fonts, procedural box-drawing glyphs, font/zoom settings.
-3. Then M2: tabs, splits, profiles, colour schemes, `settings.json`, actions, command palette (libadwaita).
-4. Spike B: try building upstream `tools/wta` on Linux to measure how much is reusable.
-5. Spike C: LaTeX engines (`mitex`+`typst` vs `mathjax_svg`+`resvg`) on a formula corpus.
+1. Remaining M1 items in `st-gtk`: IME via `GtkIMMulticontext`, mouse reporting to programs (with Shift
+   to select instead), cursor shapes and blink, per-row render caching, procedural box-drawing glyphs,
+   animated images, clearing the selection when its text changes, auto-scroll while dragging, font/zoom.
+2. Then M2: tabs, splits, profiles, colour schemes, `settings.json`, actions, command palette (libadwaita).
+3. Spike B: try building upstream `tools/wta` on Linux to measure how much is reusable.
+4. Spike C: LaTeX engines (`mitex`+`typst` vs `mathjax_svg`+`resvg`) on a formula corpus.
 
 ## Blockers & open questions
 - Port upstream WTA or write a smaller helper to the same design? (Spike B informs this.)
@@ -51,6 +50,10 @@ on the real desktop. Branch `m1-gtk-window` (off `docs/initial-research`), commi
   laid out alone at its column. (rejected for now: own GL renderer in a `GtkGLArea`)
 - 2026-11-23 PTY output: reader thread → bounded `async-channel` → main loop, feeding for at most 8 ms
   before a repaint. The bound gives back-pressure through the kernel's PTY buffer.
+- 2026-11-23 Selection positions are session-wide row numbers (`st_core::Point`), not window rows, so a
+  selection survives scrolling. Words for double click include path/URL punctuation `_-./~:@%+#?=&`.
+- 2026-11-23 Images: one GDK texture per image, cached by content hash and dropped when off screen; each
+  row clips its slice out of the whole image.
 - 2026-11-23 Rust installed with rustup (stable 1.100) at Szymon's approval; apt's newest is 1.89.
 
 ## Gotchas
@@ -62,6 +65,11 @@ on the real desktop. Branch `m1-gtk-window` (off `docs/initial-research`), commi
 - wezterm key codes have no Enter/Tab/Backspace/Escape/Delete variants: they are `Char('\r')`, `'\t'`,
   `'\u{8}'`, `'\u{1b}'`, `'\u{7f}'`.
 - For printable keys GDK's keyval is already the shifted character: drop the shift modifier before encoding.
+- Writing text over cells that show an image removes the image from those cells (correct terminal
+  behaviour; it looked like a kitty placement bug in a test that printed beside the image with `C=1`).
+- GTK's click gesture is cancelled once the pointer moves, so drag selection uses `GestureDrag` and the
+  click gesture only counts presses.
+- Clipboard checks on Xvfb: `xclip -o -selection primary|clipboard` with `DISPLAY=:<n>` while the app runs.
 - Image protocols need the pixel size of the grid in `TerminalSize`, or images get no cells.
 - On Linux, reading a PTY master returns EIO (not EOF) once the child has exited: treat it as end of output.
 - Xvfb has no GPU: run with `GSK_RENDERER=cairo`; the `libEGL warning: DRI3` lines are harmless.
@@ -77,19 +85,23 @@ on the real desktop. Branch `m1-gtk-window` (off `docs/initial-research`), commi
 - Shells started before the rustup install need `. ~/.cargo/env` to find `cargo`.
 
 ## Key paths & commands
-- `crates/st-core/src/lib.rs` — `Emulator` (feed, `frame()`, `key_down`, `paste`, scrollback, zones); 17 tests.
+- `crates/st-core/src/lib.rs` — `Emulator` (feed, `frame()` with image slices, `key_down`, `paste`, `text_between`,
+  `word_at`, scrollback, zones); 22 tests.
 - `crates/st-pty/src/lib.rs` — `spawn`, `Pty`, `Command`; 5 tests running real programs through a PTY.
-- `crates/st-gtk/src/lib.rs` — `TerminalView` widget: painting, keys, paste, scroll, resize. No automated tests yet.
+- `crates/st-gtk/src/lib.rs` — `TerminalView` widget: painting (text, images, selection), keys, mouse selection,
+  copy/paste, scroll, resize. No automated tests yet; checked by screenshots.
 - `crates/st-app/src/main.rs` — the `smarterterm` binary: `cargo run -p st-app [-- -e PROGRAM ARGS]`.
 - `tools/xvfb-shot.sh <display> <seconds> <out.png> [program]` — run on a private Xvfb display and screenshot
   (verified 2026-11-23). Synthetic keys: `python3 -I ~/src/waypointz/tools/xdo.py` with `DISPLAY=:<n>` (XTest; xdotool is not installed).
-- `cargo test --workspace` (22 pass) · `cargo clippy --workspace --all-targets` (clean) · `cargo deny check` (all ok)
+- `cargo test --workspace` (27 pass) · `cargo clippy --workspace --all-targets` (clean) · `cargo deny check` (all ok)
   · `cargo run --release -p st-core --example throughput` — all verified 2026-11-23.
 - `docs/research/initial-research.md` — research, licences, milestones, decisions; section 18 has the spike results.
-- `docs/screenshots/` — test pattern and a bash session, from the Xvfb runs.
+- `docs/screenshots/` — test pattern, bash session, inline images, selection; all from Xvfb runs.
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-23 Inline images painted (iTerm2, kitty, sixel); mouse selection (drag, word, line), Ctrl+Shift+C,
+  primary selection and middle-click paste; fallback-font baseline fixed. Verified by screenshots and `xclip`.
 - 2026-11-23 `st-gtk` + `st-app`: window with a working shell; verified by screenshots: styles and colours,
   Unicode, grid alignment, interactive bash, `less`, resize (24x80 → 33x111), paste, Shift+PageUp scrollback.
 - 2026-11-23 `st-core` frame/keys/paste/scrollback API; throughput example.

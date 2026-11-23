@@ -8,6 +8,7 @@ use std::io::Write;
 use std::sync::Arc;
 
 use wezterm_term::color::{ColorAttribute, ColorPalette, SrgbaTuple};
+use wezterm_term::image::{ImageData, ImageDataType};
 use wezterm_term::{
     Intensity, KeyCode, KeyModifiers, Line, SemanticType, Terminal, TerminalConfiguration,
     TerminalSize, Underline,
@@ -106,16 +107,92 @@ pub struct RenderCell {
     pub style: Style,
 }
 
+/// An image sent by a program with the iTerm2, kitty or sixel protocol.
+///
+/// Cheap to clone. Two values with the same [`id`](Image::id) hold the same pixels, so a renderer
+/// can keep one texture per id.
+#[derive(Clone)]
+pub struct Image(Arc<ImageData>);
+
+/// Decoded pixels: 8-bit RGBA, straight (not premultiplied) alpha, row by row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pixels {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl Image {
+    /// Content hash of the image as it was sent.
+    pub fn id(&self) -> [u8; 32] {
+        self.0.hash()
+    }
+
+    /// Decode to pixels; for an animation, its first frame. `None` if the data is not an image we
+    /// can read. Decoding costs time: call it once per [`id`](Image::id), not once per repaint.
+    pub fn decode(&self) -> Option<Pixels> {
+        let data = self.0.data().clone();
+        match data.decode() {
+            ImageDataType::Rgba8 { data, width, height, .. } => {
+                Some(Pixels { width, height, rgba: data })
+            }
+            ImageDataType::AnimRgba8 { width, height, mut frames, .. } if !frames.is_empty() => {
+                Some(Pixels { width, height, rgba: frames.swap_remove(0) })
+            }
+            _ => None,
+        }
+    }
+}
+
+impl PartialEq for Image {
+    fn eq(&self, other: &Self) -> bool {
+        self.id() == other.id()
+    }
+}
+
+impl std::fmt::Debug for Image {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let id = self.id();
+        write!(f, "Image({:02x}{:02x}{:02x}{:02x}…)", id[0], id[1], id[2], id[3])
+    }
+}
+
+/// The part of an image shown in a horizontal run of cells of one row.
+///
+/// `left`, `top`, `right`, `bottom` select the region of the image as fractions of its size:
+/// (0, 0) is its top-left corner, (1, 1) its bottom-right.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImageSlice {
+    pub col: usize,
+    pub cols: usize,
+    pub image: Image,
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
 /// One visible row. Cells that would draw nothing (blank, default background) are left out.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct RenderRow {
     pub cells: Vec<RenderCell>,
+    pub images: Vec<ImageSlice>,
+}
+
+/// A cell position that stays valid while output scrolls: `row` counts lines from the start of
+/// the session, not from the top of the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Point {
+    pub row: i64,
+    pub col: usize,
 }
 
 /// Everything needed to paint the terminal once.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Frame {
     pub rows: Vec<RenderRow>,
+    /// [`Point::row`] of `rows[0]`.
+    pub top_row: i64,
     /// Cursor cell, if it is visible in this view.
     pub cursor: Option<Cursor>,
     pub default_fg: Rgb,
@@ -283,6 +360,13 @@ impl Emulator {
         screen.scrollback_rows().saturating_sub(screen.physical_rows)
     }
 
+    /// [`Point::row`] of the top row of the view that is `scrolled_back` rows above the live screen.
+    pub fn top_row(&self, scrolled_back: usize) -> i64 {
+        let screen = self.term.screen();
+        let live_top = screen.phys_range(&(0..screen.physical_rows as i64)).start;
+        screen.phys_to_stable_row_index(live_top - scrolled_back.min(self.scrollback_len())) as i64
+    }
+
     /// Build what the renderer needs to paint the view that is `scrolled_back` rows above the
     /// live screen (0 shows the live screen).
     pub fn frame(&self, scrolled_back: usize) -> Frame {
@@ -294,14 +378,37 @@ impl Emulator {
         let scrolled_back = scrolled_back.min(self.scrollback_len());
         let live = screen.phys_range(&(0..screen.physical_rows as i64));
         let range = (live.start - scrolled_back)..(live.end - scrolled_back);
+        let top_row = self.top_row(scrolled_back);
 
         let rows = screen
             .lines_in_phys_range(range)
             .iter()
             .map(|line| {
                 let mut cells = Vec::new();
+                let mut images: Vec<ImageSlice> = Vec::new();
                 for cell in line.visible_cells() {
                     let attrs = cell.attrs();
+                    for part in attrs.images().unwrap_or_default() {
+                        let col = cell.cell_index();
+                        let (left, top) = (part.top_left().x.into_inner(), part.top_left().y.into_inner());
+                        let (right, bottom) =
+                            (part.bottom_right().x.into_inner(), part.bottom_right().y.into_inner());
+                        let image = Image(part.image_data().clone());
+                        // Neighbouring cells showing consecutive parts of one image become one slice.
+                        match images.last_mut() {
+                            Some(prev)
+                                if prev.col + prev.cols == col
+                                    && prev.image == image
+                                    && prev.top == top
+                                    && prev.bottom == bottom
+                                    && (prev.right - left).abs() < 1e-4 =>
+                            {
+                                prev.cols += 1;
+                                prev.right = right;
+                            }
+                            _ => images.push(ImageSlice { col, cols: 1, image, left, top, right, bottom }),
+                        }
+                    }
                     let mut fg: Rgb = palette.resolve_fg(attrs.foreground()).into();
                     let mut bg = match attrs.background() {
                         ColorAttribute::Default => None,
@@ -336,7 +443,7 @@ impl Emulator {
                         style,
                     });
                 }
-                RenderRow { cells }
+                RenderRow { cells, images }
             })
             .collect();
 
@@ -346,7 +453,74 @@ impl Emulator {
         let cursor = (scrolled_back == 0 && visible && pos.y >= 0)
             .then_some(Cursor { x: pos.x, y: pos.y.max(0) as usize });
 
-        Frame { rows, cursor, default_fg, default_bg, cursor_color: palette.cursor_bg.into() }
+        Frame {
+            rows,
+            top_row,
+            cursor,
+            default_fg,
+            default_bg,
+            cursor_color: palette.cursor_bg.into(),
+        }
+    }
+
+    /// The row with the given session-wide index, if it is still in the buffer.
+    fn line_at(&self, row: i64) -> Option<Line> {
+        let screen = self.term.screen();
+        let phys = screen.stable_row_to_phys(row as isize)?;
+        screen.lines_in_phys_range(phys..phys + 1).pop()
+    }
+
+    /// The text between two cells, both included, in either order: what "copy" puts on the
+    /// clipboard. Rows that were wrapped by the terminal are joined without a line break, and
+    /// blanks after the last character of a line are dropped.
+    pub fn text_between(&self, a: Point, b: Point) -> String {
+        let (start, end) = if a <= b { (a, b) } else { (b, a) };
+        let mut out = String::new();
+        for row in start.row..=end.row {
+            let Some(line) = self.line_at(row) else { continue };
+            let first = if row == start.row { start.col } else { 0 };
+            let last = if row == end.row { end.col } else { usize::MAX };
+            let mut text: String = line
+                .visible_cells()
+                .filter(|c| (first..=last).contains(&c.cell_index()))
+                .map(|c| c.str().to_string())
+                .collect();
+            let wrapped = line.last_cell_was_wrapped();
+            if !wrapped {
+                text.truncate(text.trim_end().len());
+            }
+            out.push_str(&text);
+            if row != end.row && !wrapped {
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    /// First and last cell of the word under `at`, for double-click selection. A word is a run
+    /// of letters, digits and the punctuation found in paths, URLs and e-mail addresses; any
+    /// other character is a word of its own.
+    pub fn word_at(&self, at: Point) -> Option<(Point, Point)> {
+        let line = self.line_at(at.row)?;
+        let cells: Vec<(usize, usize, bool)> = line
+            .visible_cells()
+            .map(|c| {
+                let wordy = c.str().chars().all(|ch| ch.is_alphanumeric() || "_-./~:@%+#?=&".contains(ch));
+                (c.cell_index(), c.width().max(1), wordy)
+            })
+            .collect();
+        let hit = cells.iter().position(|&(col, width, _)| (col..col + width).contains(&at.col))?;
+        let (mut first, mut last) = (hit, hit);
+        if cells[hit].2 {
+            while first > 0 && cells[first - 1].2 {
+                first -= 1;
+            }
+            while last + 1 < cells.len() && cells[last + 1].2 {
+                last += 1;
+            }
+        }
+        let end_col = cells[last].0 + cells[last].1 - 1;
+        Some((Point { row: at.row, col: cells[first].0 }, Point { row: at.row, col: end_col }))
     }
 
     /// Send a key press to the program, encoded for the modes it has enabled.
@@ -623,5 +797,74 @@ mod tests {
         assert_eq!(back.cursor, None, "the cursor is below the scrolled view");
         // Asking for more history than exists stops at the oldest row.
         assert_eq!(text(&e.frame(10_000), 0), "line1");
+    }
+
+    #[test]
+    fn frame_carries_image_slices() {
+        let mut e = emu();
+        e.feed(format!("\x1b]1337;File=inline=1;width=4;height=2:{PNG_1X1}\x07").as_bytes());
+        let frame = e.frame(0);
+        // A 4x2-cell image: one slice per row, each spanning the full width and half the height.
+        for (y, (top, bottom)) in [(0.0, 0.5), (0.5, 1.0)].into_iter().enumerate() {
+            let [slice] = frame.rows[y].images.as_slice() else {
+                panic!("row {y} has {} slices", frame.rows[y].images.len());
+            };
+            assert_eq!((slice.col, slice.cols), (0, 4));
+            assert_eq!((slice.left, slice.right), (0.0, 1.0));
+            assert_eq!((slice.top, slice.bottom), (top, bottom));
+        }
+        assert_eq!(frame.rows[0].images[0].image, frame.rows[1].images[0].image);
+        assert!(frame.rows[2].images.is_empty());
+
+        let pixels = frame.rows[0].images[0].image.decode().expect("the PNG decodes");
+        assert_eq!((pixels.width, pixels.height, pixels.rgba.len()), (1, 1, 4));
+    }
+
+    #[test]
+    fn copies_text_between_points() {
+        let mut e = emu();
+        e.feed("alpha beta\r\n日本 gamma   \r\ndelta".as_bytes());
+        let p = |row, col| Point { row, col };
+        assert_eq!(e.text_between(p(0, 6), p(0, 9)), "beta");
+        // Either order; a row taken to its end loses the blanks after its last character.
+        assert_eq!(e.text_between(p(2, 2), p(0, 6)), "beta\n日本 gamma\ndel");
+        // "日" covers columns 0 and 1: it is selected through its first column.
+        assert_eq!(e.text_between(p(1, 0), p(1, 3)), "日本");
+        assert_eq!(e.text_between(p(1, 2), p(1, 3)), "本");
+    }
+
+    #[test]
+    fn copied_text_rejoins_wrapped_lines() {
+        let mut e = Emulator::new(GridSize::new(5, 10), Box::new(std::io::sink()));
+        e.feed(b"0123456789abcde\r\nnext");
+        let all = e.text_between(Point { row: 0, col: 0 }, Point { row: 2, col: 9 });
+        assert_eq!(all, "0123456789abcde\nnext");
+    }
+
+    #[test]
+    fn copies_from_scrollback_by_session_row() {
+        let mut e = emu();
+        for i in 1..=100 {
+            e.feed(format!("line {i}\r\n").as_bytes());
+        }
+        let frame = e.frame(0);
+        assert_eq!(frame.top_row, 77);
+        // Row 0 of the session is "line 1" no matter how far the output has scrolled.
+        assert_eq!(e.text_between(Point { row: 0, col: 0 }, Point { row: 1, col: 99 }), "line 1\nline 2");
+    }
+
+    #[test]
+    fn finds_words_for_double_click() {
+        let mut e = emu();
+        e.feed("see ~/src/st-core/lib.rs:42 (日本語) ok".as_bytes());
+        let word = |col| {
+            let (a, b) = e.word_at(Point { row: 0, col }).unwrap();
+            e.text_between(a, b)
+        };
+        assert_eq!(word(1), "see");
+        assert_eq!(word(10), "~/src/st-core/lib.rs:42");
+        assert_eq!(word(28), "(", "punctuation outside paths is a word of its own");
+        assert_eq!(word(31), "日本語");
+        assert_eq!(e.word_at(Point { row: 0, col: 79 }), None, "nothing past the end of the line");
     }
 }

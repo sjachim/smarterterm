@@ -660,10 +660,21 @@ number to watch, and the reason the engine sits behind `st_core::Emulator`.
 
 Not measured: a 4K window and the GPU renderer. Xvfb has neither; this needs a run on the real desktop.
 
-Known gaps in the spike renderer: no per-row caching (every repaint rebuilds every row); characters
-drawn with a fallback font sit a few pixels low (seen on CJK); box-drawing characters come from the
-font rather than being drawn as geometry; images are decoded by the core but not painted; no text
-selection or copy; no IME; no mouse reporting; the cursor is always a block.
+Added the same day, after Szymon ran it on the real desktop and it worked:
+
+- Inline images are painted, through all three protocols (`docs/screenshots/m1-inline-images.png`).
+  Each image becomes one texture, cached by content hash; a row draws its slice of it.
+- Mouse selection by drag, word (double click) and line (triple click); Ctrl+Shift+C copies;
+  selecting fills the primary selection and middle click pastes it. Verified against the real X
+  clipboards with `xclip`. Positions are session-wide row numbers, so a selection stays on its text
+  while output scrolls.
+- Every piece of text is placed on a common baseline, which fixed the low-sitting fallback-font glyphs.
+
+Still missing in the renderer: per-row caching (every repaint rebuilds every row); box-drawing
+characters come from the font rather than being drawn as geometry; animated images show their first
+frame only; wide glyphs are not centred in their two cells; the selection is not cleared when the text
+under it changes; no auto-scroll while dragging past the edge; no IME; no mouse reporting to programs;
+the cursor is always a block.
 
 ## 19. Sources
 

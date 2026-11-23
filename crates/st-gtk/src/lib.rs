@@ -4,14 +4,15 @@
 //! and paints the grid with GSK render nodes and Pango text.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::io::Read;
 use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use gtk::{gdk, glib, graphene, pango};
+use gtk::{gdk, glib, graphene, gsk, pango};
 
-use st_core::{Emulator, Frame, GridSize, Key, Modifiers, RenderCell, Rgb};
+use st_core::{Emulator, Frame, GridSize, Image, Key, Modifiers, Point, RenderCell, Rgb};
 use st_pty::{Command, Pty, PtyGeometry, Spawned};
 
 const DEFAULT_FONT: &str = "Monospace 11";
@@ -27,6 +28,9 @@ const FEED_BUDGET: Duration = Duration::from_millis(8);
 struct CellMetrics {
     width: f32,
     height: f32,
+    /// Distance from the top of a cell to the text baseline. Every piece of text is placed on
+    /// it, so glyphs from a taller fallback font line up with the main font.
+    baseline: f32,
     /// Extra advance per glyph, in Pango units, that makes the font's own advance land exactly on
     /// the cell grid. Without it a long run of text drifts off the grid by a fraction of a pixel
     /// per character.
@@ -51,6 +55,12 @@ mod imp {
         pub(super) grid: Cell<(usize, usize)>,
         pub(super) scrolled_back: Cell<usize>,
         pub(super) focused: Cell<bool>,
+        /// Selected text as (anchor, head): where the drag started and where it is now.
+        pub(super) selection: Cell<Option<(Point, Point)>>,
+        /// Where the current drag started: its cell and its position in widget pixels.
+        pub(super) drag: Cell<Option<(Point, f64, f64)>>,
+        /// One texture per image on screen; `None` for data that could not be decoded.
+        pub(super) textures: RefCell<HashMap<[u8; 32], Option<gdk::Texture>>>,
         pub(super) title: RefCell<String>,
         pub(super) on_exit: RefCell<Option<ExitCallback>>,
         pub(super) on_title: RefCell<Option<TitleCallback>>,
@@ -65,6 +75,9 @@ mod imp {
                 grid: Cell::new((INITIAL_ROWS, INITIAL_COLS)),
                 scrolled_back: Cell::new(0),
                 focused: Cell::new(false),
+                selection: Cell::new(None),
+                drag: Cell::new(None),
+                textures: RefCell::new(HashMap::new()),
                 title: RefCell::new(String::new()),
                 on_exit: RefCell::new(None),
                 on_title: RefCell::new(None),
@@ -108,6 +121,8 @@ mod imp {
             if self.grid.replace((rows, cols)) == (rows, cols) {
                 return;
             }
+            // Resizing rewraps lines, so the selected cells no longer hold the same text.
+            self.selection.set(None);
             if let Some(session) = self.session.borrow_mut().as_mut() {
                 session.emulator.resize(grid_size(rows, cols, m));
                 // A failed resize only means the program has already gone.
@@ -153,6 +168,23 @@ fn pty_geometry(rows: usize, cols: usize, m: CellMetrics) -> PtyGeometry {
 
 fn rgba(c: Rgb, alpha: f32) -> gdk::RGBA {
     gdk::RGBA::new(c.0 as f32 / 255.0, c.1 as f32 / 255.0, c.2 as f32 / 255.0, alpha)
+}
+
+/// Upload an image to a texture; `None` if it cannot be decoded.
+fn texture_for(image: &Image) -> Option<gdk::Texture> {
+    let pixels = image.decode()?;
+    let stride = pixels.width as usize * 4;
+    if pixels.width == 0 || pixels.rgba.len() < stride * pixels.height as usize {
+        return None;
+    }
+    let texture = gdk::MemoryTexture::new(
+        pixels.width as i32,
+        pixels.height as i32,
+        gdk::MemoryFormat::R8g8b8a8,
+        &glib::Bytes::from_owned(pixels.rgba),
+        stride,
+    );
+    Some(texture.upcast())
 }
 
 /// Whether a cell can share a Pango layout with its neighbours: one ASCII character, one column.
@@ -203,9 +235,13 @@ impl TerminalView {
         let advance = metrics.approximate_digit_width();
         let width = (advance as f32 / scale).ceil().max(1.0);
         let height = (metrics.height() as f32 / scale).ceil().max(1.0);
+        // Centre the font's own line box in the cell, then measure down to its baseline.
+        let line_box = (metrics.ascent() + metrics.descent()) as f32 / scale;
+        let baseline = ((height - line_box) / 2.0 + metrics.ascent() as f32 / scale).round();
         let m = CellMetrics {
             width,
             height,
+            baseline,
             letter_spacing: (width * scale) as i32 - advance,
         };
         imp.metrics.set(Some(m));
@@ -310,11 +346,41 @@ impl TerminalView {
         click.connect_pressed(glib::clone!(
             #[weak(rename_to = view)]
             self,
-            move |_, _, _, _| {
-                view.grab_focus();
-            }
+            move |_, n_press, x, y| view.primary_pressed(n_press, x, y)
         ));
         self.add_controller(click);
+
+        let drag = gtk::GestureDrag::new();
+        drag.connect_drag_begin(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_, x, y| view.imp().drag.set(Some((view.point_at(x, y), x, y)))
+        ));
+        drag.connect_drag_update(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_, dx, dy| view.drag_moved(dx, dy)
+        ));
+        drag.connect_drag_end(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_, _, _| {
+                view.imp().drag.set(None);
+                view.selection_to_primary();
+            }
+        ));
+        self.add_controller(drag);
+
+        let middle = gtk::GestureClick::builder().button(gdk::BUTTON_MIDDLE).build();
+        middle.connect_pressed(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_, _, _, _| {
+                view.grab_focus();
+                view.paste_from(&view.primary_clipboard());
+            }
+        ));
+        self.add_controller(middle);
 
         let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
         scroll.connect_scroll(glib::clone!(
@@ -339,6 +405,67 @@ impl TerminalView {
         self.queue_draw();
     }
 
+    /// The cell under a position in widget pixels.
+    fn point_at(&self, x: f64, y: f64) -> Point {
+        let imp = self.imp();
+        let m = self.cell_metrics();
+        let (rows, cols) = imp.grid.get();
+        let col = ((x / m.width as f64).floor().max(0.0) as usize).min(cols.saturating_sub(1));
+        let row = ((y / m.height as f64).floor().max(0.0) as usize).min(rows.saturating_sub(1));
+        let top = imp
+            .session
+            .borrow()
+            .as_ref()
+            .map_or(0, |s| s.emulator.top_row(imp.scrolled_back.get()));
+        Point { row: top + row as i64, col }
+    }
+
+    /// A click clears the selection, a double click selects a word, a triple click a line.
+    fn primary_pressed(&self, n_press: i32, x: f64, y: f64) {
+        let imp = self.imp();
+        self.grab_focus();
+        let at = self.point_at(x, y);
+        let selection = match n_press {
+            1 => None,
+            2 => imp.session.borrow().as_ref().and_then(|s| s.emulator.word_at(at)),
+            _ => {
+                let last_col = imp.grid.get().1.saturating_sub(1);
+                Some((Point { col: 0, ..at }, Point { col: last_col, ..at }))
+            }
+        };
+        if imp.selection.replace(selection) != selection {
+            self.queue_draw();
+        }
+        self.selection_to_primary();
+    }
+
+    fn drag_moved(&self, dx: f64, dy: f64) {
+        let imp = self.imp();
+        let Some((anchor, x, y)) = imp.drag.get() else { return };
+        let head = self.point_at(x + dx, y + dy);
+        // Leaving the starting cell starts a selection; coming back keeps it (one cell wide).
+        if head == anchor && imp.selection.get().is_none() {
+            return;
+        }
+        if imp.selection.replace(Some((anchor, head))) != Some((anchor, head)) {
+            self.queue_draw();
+        }
+    }
+
+    fn selected_text(&self) -> Option<String> {
+        let imp = self.imp();
+        let (a, b) = imp.selection.get()?;
+        let text = imp.session.borrow().as_ref()?.emulator.text_between(a, b);
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// Selecting text makes it available to middle-click paste, as on any X11 or Wayland desktop.
+    fn selection_to_primary(&self) {
+        if let Some(text) = self.selected_text() {
+            self.primary_clipboard().set_text(&text);
+        }
+    }
+
     /// Move the view `rows` towards older output (negative: towards the live screen).
     fn scroll_by(&self, rows: isize) {
         let imp = self.imp();
@@ -361,7 +488,13 @@ impl TerminalView {
         // Shortcuts the terminal keeps for itself.
         match keyval {
             gdk::Key::V | gdk::Key::v if mods.ctrl && mods.shift => {
-                self.paste_clipboard();
+                self.paste_from(&self.clipboard());
+                return glib::Propagation::Stop;
+            }
+            gdk::Key::C | gdk::Key::c if mods.ctrl && mods.shift => {
+                if let Some(text) = self.selected_text() {
+                    self.clipboard().set_text(&text);
+                }
                 return glib::Propagation::Stop;
             }
             gdk::Key::Page_Up if mods.shift => {
@@ -424,9 +557,9 @@ impl TerminalView {
         glib::Propagation::Stop
     }
 
-    fn paste_clipboard(&self) {
+    fn paste_from(&self, clipboard: &gdk::Clipboard) {
         let view = self.downgrade();
-        self.clipboard().read_text_async(gtk::gio::Cancellable::NONE, move |text| {
+        clipboard.read_text_async(gtk::gio::Cancellable::NONE, move |text| {
             let (Some(view), Ok(Some(text))) = (view.upgrade(), text) else { return };
             if let Some(session) = view.imp().session.borrow_mut().as_mut() {
                 session.emulator.paste(&text);
@@ -445,6 +578,11 @@ impl TerminalView {
             &rgba(frame.default_bg, 1.0),
             &graphene::Rect::new(0.0, 0.0, width, height),
         );
+
+        let selection = imp.selection.get().map(|(a, b)| if a <= b { (a, b) } else { (b, a) });
+        let last_col = imp.grid.get().1.saturating_sub(1);
+        let mut textures = imp.textures.borrow_mut();
+        let mut images_on_screen = Vec::new();
 
         for (y, row) in frame.rows.iter().enumerate() {
             let top = y as f32 * m.height;
@@ -473,6 +611,51 @@ impl TerminalView {
                     ),
                 );
                 i = j;
+            }
+
+            for slice in &row.images {
+                let id = slice.image.id();
+                images_on_screen.push(id);
+                let texture = textures.entry(id).or_insert_with(|| texture_for(&slice.image));
+                let Some(texture) = texture else { continue };
+                let cells = graphene::Rect::new(
+                    slice.col as f32 * m.width,
+                    top,
+                    slice.cols as f32 * m.width,
+                    m.height,
+                );
+                // Place the whole image so that the wanted region lands on these cells, and
+                // clip away the rest.
+                let full_width = cells.width() / (slice.right - slice.left).max(f32::EPSILON);
+                let full_height = cells.height() / (slice.bottom - slice.top).max(f32::EPSILON);
+                let whole = graphene::Rect::new(
+                    cells.x() - slice.left * full_width,
+                    cells.y() - slice.top * full_height,
+                    full_width,
+                    full_height,
+                );
+                snapshot.push_clip(&cells);
+                snapshot.append_scaled_texture(texture, gsk::ScalingFilter::Linear, &whole);
+                snapshot.pop();
+            }
+
+            if let Some((start, end)) = selection {
+                let session_row = frame.top_row + y as i64;
+                if (start.row..=end.row).contains(&session_row) {
+                    let first = if session_row == start.row { start.col } else { 0 };
+                    let last = if session_row == end.row { end.col.min(last_col) } else { last_col };
+                    if first <= last {
+                        snapshot.append_color(
+                            &rgba(frame.default_fg, 0.3),
+                            &graphene::Rect::new(
+                                first as f32 * m.width,
+                                top,
+                                (last - first + 1) as f32 * m.width,
+                                m.height,
+                            ),
+                        );
+                    }
+                }
             }
 
             // Text: adjacent plain-ASCII cells with the same look share one layout.
@@ -523,13 +706,18 @@ impl TerminalView {
                 }
                 layout.set_attributes(Some(&attrs));
 
+                // Put this layout's baseline on the cell's baseline, whatever font it ended up in.
+                let rise = (m.baseline - layout.baseline() as f32 / pango::SCALE as f32).round();
                 snapshot.save();
-                snapshot.translate(&graphene::Point::new(first.col as f32 * m.width, top));
+                snapshot.translate(&graphene::Point::new(first.col as f32 * m.width, top + rise));
                 let alpha = if first.style.dim { 0.6 } else { 1.0 };
                 snapshot.append_layout(&layout, &rgba(first.fg, alpha));
                 snapshot.restore();
             }
         }
+
+        // Forget textures of images that have scrolled away or been erased.
+        textures.retain(|id, _| images_on_screen.contains(id));
 
         if let Some(cursor) = frame.cursor {
             let rect = graphene::Rect::new(

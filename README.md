@@ -4,12 +4,13 @@ A terminal emulator for Linux (Ubuntu first) with native AI-agent integration: a
 counterpart of Microsoft's [Intelligent Terminal](https://github.com/microsoft/intelligent-terminal),
 which is a Windows-only fork of Windows Terminal.
 
-**Status: early.** A single-window terminal runs your shell: colours, Unicode, keyboard input,
-scrollback, paste and resize work. Tabs, panes, images on screen, selection and all agent features
-are still to come. Background and plan:
+**Status: early.** A single-window terminal runs your shell: colours, Unicode, inline images
+(iTerm2, kitty and sixel protocols), keyboard input, mouse selection, copy and paste, scrollback and
+resize work. Tabs, panes, settings and all agent features are still to come. Background and plan:
 [docs/research/initial-research.md](docs/research/initial-research.md).
 
 ![Test pattern rendered by smarterterm](docs/screenshots/m1-test-pattern.png)
+![Inline images through three protocols](docs/screenshots/m1-inline-images.png)
 
 ```bash
 sudo apt install libgtk-4-dev libadwaita-1-dev build-essential
@@ -18,8 +19,12 @@ cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
 ```
 
-Keys the terminal keeps for itself: Ctrl+Shift+V pastes, Shift+PageUp/PageDown and the mouse wheel
-scroll the history.
+Keys and mouse the terminal keeps for itself:
+
+- Ctrl+Shift+C copies the selection, Ctrl+Shift+V pastes.
+- Drag selects; double click selects a word, path or URL; triple click a line. Selecting also fills
+  the primary selection, and middle click pastes it.
+- Shift+PageUp/PageDown and the mouse wheel scroll the history.
 
 Planned:
 
