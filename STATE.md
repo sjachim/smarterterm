@@ -17,9 +17,9 @@ everything since has only been verified on a private Xvfb display. Branch `m2-ta
 `m1-gtk-window`), all committed; no `main` branch and no remote yet.
 
 ## In progress
-- Two background research spikes were started on 2026-11-23; their reports land in
-  `docs/research/spike-b-wta-on-linux.md` and `docs/research/spike-c-latex-engines.md`. If those files
-  are missing or look unfinished, the spikes did not complete and should be rerun.
+- Spike B (how much of upstream's `tools/wta` is reusable on Linux) was started in the background on
+  2026-11-23; its report lands in `docs/research/spike-b-wta-on-linux.md`. If that file is missing or
+  looks unfinished, the spike did not complete and should be rerun.
 
 ## Next
 1. Rest of M2: search in scrollback (Ctrl+Shift+F); reload settings when the file changes; a settings
@@ -34,6 +34,7 @@ everything since has only been verified on a private Xvfb display. Branch `m2-ta
 - Port upstream WTA or write a smaller helper to the same design? (Spike B informs this.)
 - Baseline Ubuntu 24.04 (GTK 4.14, libadwaita 1.5) or newer? Assumed 24.04 until told otherwise.
 - Name and icon; the application id `dev.smarterterm.Smarterterm` is a placeholder.
+- LaTeX: may the KaTeX fonts (SIL OFL 1.1) be bundled in the binary? RaTeX needs them (spike C).
 - Is 15-25 MB/s parsing acceptable long-term, or should a faster engine be evaluated behind `st_core::Emulator`?
 
 ## Decisions
@@ -76,6 +77,9 @@ everything since has only been verified on a private Xvfb display. Branch `m2-ta
   symbol, so bindings are layout-independent.
 - 2026-11-23 Each tab's last-focused pane carries the CSS class `active`; actions run while the focus is
   elsewhere (palette, menus) use it.
+- 2026-11-23 LaTeX engine: RaTeX (`ratex-*` 0.1.16, MIT), per spike C; system LaTeX as an opt-in back end.
+  (rejected: `mitex`+`typst`, broken as published and with two GPL traps; `mathjax_svg`, embeds V8 and
+  downloads 151 MB at build time). Not yet a dependency.
 - 2026-11-23 Szymon's working agreement: progress without asking, subagents welcome, commit locally at
   checkpoints, no pushing (in `CLAUDE.md`).
 - 2026-11-23 Rust installed with rustup (stable 1.100) at Szymon's approval; apt's newest is 1.89.
@@ -136,11 +140,13 @@ everything since has only been verified on a private Xvfb display. Branch `m2-ta
   (verified 2026-11-23). Synthetic keys: `python3 -I ~/src/waypointz/tools/xdo.py` with `DISPLAY=:<n>` (XTest; xdotool is not installed).
 - `cargo test --workspace` (50 pass) · `cargo clippy --workspace --all-targets` (clean) · `cargo deny check` (all ok)
   · `cargo run --release -p st-core --example throughput` — all verified 2026-11-23.
+- `docs/research/spike-c-latex-engines.md` (+ `spike-c/` sample images) — the LaTeX engine comparison.
 - `docs/research/initial-research.md` — research, licences, milestones, decisions; section 18 has the spike results.
 - `docs/screenshots/` — test pattern, bash session, inline images, selection; all from Xvfb runs.
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-23 Spike C: three LaTeX engines built and measured on a 59-formula corpus; RaTeX recommended.
 - 2026-11-23 Actions with Windows Terminal ids, rebindable keys from `settings.json`, command palette; the tab
   scenario re-verified through the bindings table.
 - 2026-11-23 `st-settings`: Windows-Terminal-format settings, generated profiles, 16 bundled colour schemes;

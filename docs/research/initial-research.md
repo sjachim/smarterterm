@@ -342,6 +342,26 @@ Rendering engines, all MIT-compatible:
 Recommendation: spike `mitex` + `typst` against `mathjax_svg` + `resvg` on a formula corpus, pick one
 as the built-in engine, and allow system LaTeX as an opt-in back end.
 
+**Spike result (2026-11-23, [spike-c-latex-engines.md](spike-c-latex-engines.md)):** neither. A third
+engine found during the spike, **RaTeX** 0.1.16 (`ratex-parser`, `ratex-layout`, `ratex-render`; MIT;
+a pure-Rust re-implementation of KaTeX using the KaTeX fonts, SIL OFL 1.1), is the recommendation:
+
+| | mitex + typst | mathjax_svg + resvg | RaTeX |
+|---|---|---|---|
+| Works as published on crates.io | No: needs unreleased definitions and a 3-line patch | Yes | Yes |
+| Build | 2 min 54 s, 318 crates | 40 s, 113 crates, downloads a 151 MB V8 library | 21 s, 72 crates |
+| Added binary size | about 40 MB | about 37 MB | about 6 MB |
+| First formula / later ones | 20 ms / 0.5 ms | 157 ms / 5-8 ms | 1 ms / 0.15-0.6 ms |
+| Memory after 2000 formulas | 80 MB | 522 MB | 7 MB |
+| Licence traps beyond `cargo deny` | a GPL Typst package and a GPL font behind a feature flag | none found | none found |
+
+All three were legible at one terminal row (18 px) and report a baseline offset. RaTeX's limits: it
+covers KaTeX's command set rather than full LaTeX, it is young (first release March 2026, still
+0.1.x), and non-ASCII text inside `\text{}` needs a fallback font to be configured. System LaTeX stays
+the opt-in back end for what it cannot do. The terminal must cap image size itself whichever engine
+is used. Bundling the KaTeX fonts (OFL 1.1, a font licence, not a code licence) in the binary is a
+decision for Szymon.
+
 Markdown: parse with `pulldown-cmark` (MIT) or `comrak` (BSD-2-Clause); highlight code with `syntect`
 (MIT); lay out headings, lists, tables, block quotes and code blocks with Pango into the block's cell
 rectangle. Inside the agent pane's TUI, `tui-markdown` (MIT/Apache) is what upstream uses.
@@ -503,7 +523,9 @@ NOTICE file ship with binaries.
 | ratatui / crossterm / tui-markdown | 0.30 / 0.29 / 0.3.13 | MIT (ratatui, crossterm **unverified**), MIT OR Apache-2.0 |
 | image, icy_sixel, resvg | 0.25.10 / 0.7.0 / 0.50.0 | MIT OR Apache-2.0 |
 | pulldown-cmark / comrak / syntect | 0.13.6 / 1.2.0 / 5.3.0 | MIT / BSD-2-Clause / MIT |
-| typst / mitex / mathjax_svg | 0.15.1 / 0.2.4 / 3.2.0 | Apache-2.0 |
+| typst / mitex / mathjax_svg | 0.15.1 / 0.2.4 / 3.2.0 | Apache-2.0 (evaluated in spike C, not chosen) |
+| ratex-parser / ratex-layout / ratex-render | 0.1.16 | MIT; KaTeX fonts SIL OFL 1.1 (recommended by spike C, not yet a dependency) |
+| libadwaita (bindings) / async-channel / shell-words / serde / serde_json | 0.9.2 / 2.5.0 / 1.1.1 / 1.0 / 1.0 | MIT; the rest MIT OR Apache-2.0 |
 | genai / rig-core / async-openai | 0.7.5 / 0.47.0 / 0.43.0 | MIT OR Apache-2.0 / MIT / MIT |
 | oo7 | 0.7.3 | MIT |
 | rustix-openpty | 0.2.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
