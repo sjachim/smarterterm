@@ -425,14 +425,20 @@ fn show_title(tabs: &adw::TabView, pane: &TerminalView) {
 
 /// Start `command` in a new terminal wired to this window's tabs.
 pub(crate) fn new_terminal(tabs: &adw::TabView, command: &Command, options: &TerminalOptions) -> Option<TerminalView> {
-    let pane = match TerminalView::spawn(command, options) {
+    // With sessions kept running the program goes under a session host; otherwise on a PTY of ours.
+    let started = if current_settings().keep_running {
+        crate::hosted::start(command, options)
+    } else {
+        TerminalView::spawn(command, options).map_err(|err| format!("{err:#}"))
+    };
+    let pane = match started {
         Ok(pane) => pane,
         Err(err) => {
             // Said in the window as well: stderr is rarely seen.
-            eprintln!("smarterterm: {err:#}");
+            eprintln!("smarterterm: {err}");
             let toasts = tabs.ancestor(adw::ToastOverlay::static_type()).and_downcast::<adw::ToastOverlay>();
             if let Some(toasts) = toasts {
-                toasts.add_toast(adw::Toast::builder().title(format!("{err:#}")).timeout(15).build());
+                toasts.add_toast(adw::Toast::builder().title(err.as_str()).timeout(15).build());
             }
             return None;
         }
@@ -792,7 +798,8 @@ pub(crate) fn add_page(tabs: &adw::TabView, content: &gtk::Widget, pane: &Termin
 /// A pane tree as it is on screen, for remembering.
 fn describe(widget: &gtk::Widget) -> Option<Node> {
     if let Some(pane) = widget.downcast_ref::<TerminalView>() {
-        return Some(Node::Pane { profile: pane.profile(), cwd: pane.working_directory() });
+        let session = crate::hosted::is_hosted(pane).then(|| pane.id());
+        return Some(Node::Pane { profile: pane.profile(), cwd: pane.working_directory(), session });
     }
     let paned = widget.downcast_ref::<gtk::Paned>()?;
     let down = paned.orientation() == gtk::Orientation::Vertical;
@@ -834,10 +841,16 @@ fn snapshot(window: &adw::ApplicationWindow, tabs: &adw::TabView) -> SavedWindow
 /// Returns the tree and its first pane; `None` if not even one pane could be started.
 fn rebuild(tabs: &adw::TabView, settings: &Settings, node: &Node) -> Option<(gtk::Widget, TerminalView)> {
     match node {
-        Node::Pane { profile, cwd } => {
+        Node::Pane { profile, cwd, session } => {
             // A profile that is gone gives way to the default; a directory that is gone to the
             // profile's own.
             let profile = settings.profiles.iter().find(|p| p.name == *profile).unwrap_or(settings.default_profile());
+            // A session that is still running is shown again as it is now.
+            let kept = session.as_deref().and_then(|id| crate::hosted::reattach(id, &options_for(settings, profile)));
+            if let Some(pane) = kept {
+                wire_terminal(tabs, &pane);
+                return Some((pane.clone().upcast(), pane));
+            }
             let cwd = cwd.clone().filter(|dir| dir.is_dir());
             let pane = new_terminal(tabs, &command_for(profile, cwd), &options_for(settings, profile))?;
             Some((pane.clone().upcast(), pane))
@@ -1572,8 +1585,9 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
             {
                 layout::save(&snapshot(window, &tabs));
             }
+            // Programs that can outlive the window are let go, the others end.
             for pane in panes::terminals(&tabs) {
-                pane.kill();
+                pane.release();
             }
             glib::Propagation::Proceed
         }

@@ -4,6 +4,7 @@
 
 mod agent;
 mod control;
+mod hosted;
 mod layout;
 mod palette;
 mod panes;

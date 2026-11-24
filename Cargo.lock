@@ -2464,6 +2464,7 @@ dependencies = [
  "st-gtk",
  "st-proto",
  "st-pty",
+ "st-session",
  "st-settings",
  "st-tmux",
 ]
