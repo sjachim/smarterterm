@@ -6,6 +6,7 @@ mod agent;
 mod control;
 mod palette;
 mod panes;
+mod search;
 mod shell_integration;
 mod window;
 

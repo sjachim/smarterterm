@@ -43,6 +43,8 @@ Keys are Windows Terminal's defaults, and can be changed in the settings file:
 | Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste (also Ctrl+Insert / Shift+Insert) |
 | Ctrl+Plus / Ctrl+Minus / Ctrl+0 | Font size up / down / reset |
 | Shift+PageUp/PageDown, Ctrl+Shift+Home/End | Scroll the history |
+| Ctrl+Shift+F | Find in the screen and history: Enter goes to the previous match, Shift+Enter to the next; `Aa` matches case, `.*` reads a regular expression |
+| Ctrl+Shift+Z / Ctrl+Shift+X | Scroll to the previous / next prompt (needs shell integration) |
 | Ctrl+Shift+, | Open the settings file (created from a template if missing) |
 | Ctrl+Shift+. | Show or hide the agent pane (also the button at the left of the status bar) |
 | Ctrl+Shift+I | Move the keyboard between the agent pane and the terminal |

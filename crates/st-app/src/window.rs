@@ -13,6 +13,7 @@ use st_pty::Command;
 use st_settings::{Action, KeyChord, Profile, Settings, Side};
 
 use crate::palette::CommandPalette;
+use crate::search::SearchBar;
 use crate::panes::{self, Direction, Removed, Split};
 
 /// A window as the control socket sees it.
@@ -140,6 +141,8 @@ window.smarterterm .statusbar button { min-height: 22px; padding: 0 6px; margin:
 window.smarterterm .palette { background: #2c2c2c; border: 1px solid #454545; border-radius: 8px;
   padding: 8px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.6); }
 window.smarterterm .palette list { background: transparent; }
+window.smarterterm .searchbar { padding: 4px 6px; }
+window.smarterterm .searchbar button { min-height: 26px; min-width: 26px; padding: 0 4px; }
 window.smarterterm .palette row { padding: 6px 8px; border-radius: 4px; }
 ";
 
@@ -546,6 +549,7 @@ struct Ctx {
     tabs: adw::TabView,
     profiles_button: gtk::MenuButton,
     palette: Rc<CommandPalette>,
+    search: Rc<SearchBar>,
     settings: Rc<Settings>,
 }
 
@@ -779,6 +783,11 @@ fn run(ctx: &Ctx, action: Action) -> bool {
                 ctx.palette.open();
             }
         }
+        Action::Find => match &pane {
+            Some(pane) => ctx.search.open(pane),
+            None => return false,
+        },
+        Action::FindNext | Action::FindPrev if ctx.search.is_open() => ctx.search.step(action == Action::FindNext),
         Action::OpenAgentPane => toggle_agent_pane(ctx),
         Action::FocusAgentPane => focus_agent_pane(ctx),
         Action::TriggerAutofix => trigger_autofix(ctx),
@@ -796,6 +805,8 @@ fn run(ctx: &Ctx, action: Action) -> bool {
                 Action::ScrollDownPage => pane.scroll_pages(-1),
                 Action::ScrollToTop => pane.scroll_to_top(),
                 Action::ScrollToBottom => pane.scroll_to_bottom(),
+                Action::PrevPrompt => return pane.jump_to_prompt(false),
+                Action::NextPrompt => return pane.jump_to_prompt(true),
                 Action::AdjustFontSize(points) => pane.adjust_font_size(points),
                 Action::ResetFontSize => pane.reset_font_size(),
                 _ => return false,
@@ -864,6 +875,9 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
     let palette = CommandPalette::new(settings);
     let content = gtk::Overlay::builder().child(&toasts).build();
     content.add_overlay(palette.widget());
+    // So does the search box, at the top right as in Windows Terminal.
+    let search = SearchBar::new();
+    content.add_overlay(search.widget());
     // The status bar, as in upstream: the error indicator sits at its left.
     let status = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
@@ -952,12 +966,16 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
     tabs.connect_selected_page_notify(glib::clone!(
         #[weak]
         window,
+        #[weak]
+        search,
         move |tabs| {
             let Some(page) = tabs.selected_page() else { return };
             window.set_title(Some(&page.title()));
             let selected = pane_root(&page).map_or(0, |root| tab_id(&root));
             crate::control::emit("tab_changed", json!({ "tab_id": selected.to_string(), "window_id": window_id(tabs).to_string() }));
             refresh_status(tabs);
+            // A search belongs to the pane it was started in.
+            search.close();
             let terminals = panes::terminals(&page.child());
             if !terminals.iter().any(|pane| pane.has_focus())
                 && let Some(pane) = active_pane(tabs)
@@ -986,8 +1004,18 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         tabs: tabs.clone(),
         profiles_button: profiles.clone(),
         palette: palette.clone(),
+        search: search.clone(),
         settings: settings.clone(),
     });
+    search.connect_closed(glib::clone!(
+        #[weak]
+        ctx,
+        move || {
+            if let Some(pane) = active_pane(&ctx.tabs) {
+                panes::focus_later(&pane);
+            }
+        }
+    ));
     // The palette holds the context weakly: the context owns the palette.
     palette.connect_run(glib::clone!(
         #[weak]

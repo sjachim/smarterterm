@@ -79,6 +79,14 @@ pub enum Action {
     ScrollDownPage,
     ScrollToTop,
     ScrollToBottom,
+    /// Open the search box for the active pane.
+    Find,
+    /// Go to the next match towards newer output, or towards older output.
+    FindNext,
+    FindPrev,
+    /// Scroll to the prompt above the view, or the one below (needs shell integration).
+    PrevPrompt,
+    NextPrompt,
     /// Change the font size by a number of points.
     AdjustFontSize(i32),
     ResetFontSize,
@@ -116,6 +124,11 @@ impl Action {
             Action::ScrollDownPage => "Terminal.ScrollDownPage".into(),
             Action::ScrollToTop => "Terminal.ScrollToTop".into(),
             Action::ScrollToBottom => "Terminal.ScrollToBottom".into(),
+            Action::Find => "Terminal.FindText".into(),
+            Action::FindNext => "Terminal.FindNext".into(),
+            Action::FindPrev => "Terminal.FindPrev".into(),
+            Action::PrevPrompt => "Terminal.ScrollToPreviousMark".into(),
+            Action::NextPrompt => "Terminal.ScrollToNextMark".into(),
             Action::AdjustFontSize(d) if *d >= 0 => "Terminal.IncreaseFontSize".into(),
             Action::AdjustFontSize(_) => "Terminal.DecreaseFontSize".into(),
             Action::ResetFontSize => "Terminal.ResetFontSize".into(),
@@ -154,6 +167,11 @@ impl Action {
             "ScrollDownPage" => Action::ScrollDownPage,
             "ScrollToTop" => Action::ScrollToTop,
             "ScrollToBottom" => Action::ScrollToBottom,
+            "FindText" => Action::Find,
+            "FindNext" => Action::FindNext,
+            "FindPrev" => Action::FindPrev,
+            "ScrollToPreviousMark" => Action::PrevPrompt,
+            "ScrollToNextMark" => Action::NextPrompt,
             "IncreaseFontSize" => Action::AdjustFontSize(1),
             "DecreaseFontSize" => Action::AdjustFontSize(-1),
             "ResetFontSize" => Action::ResetFontSize,
@@ -213,6 +231,15 @@ impl Action {
             "scrollDownPage" => Action::ScrollDownPage,
             "scrollToTop" => Action::ScrollToTop,
             "scrollToBottom" => Action::ScrollToBottom,
+            "find" => Action::Find,
+            "findMatch" => match text("direction") {
+                Some("prev" | "previous") => Action::FindPrev,
+                _ => Action::FindNext,
+            },
+            "scrollToMark" => match text("direction") {
+                Some("next") => Action::NextPrompt,
+                _ => Action::PrevPrompt,
+            },
             "adjustFontSize" => Action::AdjustFontSize(number("delta")? as i32),
             "resetFontSize" => Action::ResetFontSize,
             _ => return None,
@@ -254,6 +281,11 @@ impl Action {
             Action::ScrollDownPage => "Scroll down a page".into(),
             Action::ScrollToTop => "Scroll to the top of the history".into(),
             Action::ScrollToBottom => "Scroll to the bottom".into(),
+            Action::Find => "Find".into(),
+            Action::FindNext => "Find next".into(),
+            Action::FindPrev => "Find previous".into(),
+            Action::PrevPrompt => "Scroll to the previous prompt".into(),
+            Action::NextPrompt => "Scroll to the next prompt".into(),
             Action::AdjustFontSize(d) if *d >= 0 => "Increase font size".into(),
             Action::AdjustFontSize(_) => "Decrease font size".into(),
             Action::ResetFontSize => "Reset font size".into(),
@@ -291,6 +323,11 @@ impl Action {
             Action::ScrollDownPage,
             Action::ScrollToTop,
             Action::ScrollToBottom,
+            Action::Find,
+            Action::FindNext,
+            Action::FindPrev,
+            Action::PrevPrompt,
+            Action::NextPrompt,
             Action::AdjustFontSize(1),
             Action::AdjustFontSize(-1),
             Action::ResetFontSize,
@@ -440,6 +477,10 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("alt+left", "Terminal.MoveFocusLeft"),
     ("alt+right", "Terminal.MoveFocusRight"),
     ("alt+up", "Terminal.MoveFocusUp"),
+    ("ctrl+shift+f", "Terminal.FindText"),
+    // Windows Terminal binds no keys to these two; kitty's are used.
+    ("ctrl+shift+z", "Terminal.ScrollToPreviousMark"),
+    ("ctrl+shift+x", "Terminal.ScrollToNextMark"),
     ("ctrl+shift+c", "Terminal.CopyToClipboard"),
     ("ctrl+insert", "Terminal.CopyToClipboard"),
     ("ctrl+shift+v", "Terminal.PasteFromClipboard"),
@@ -639,5 +680,21 @@ mod tests {
         assert_eq!(Action::NewTab(Some(5)).title(&["Bash"]), "New tab: profile 6");
         assert_eq!(Action::SplitPane(Side::Down).title(&[]), "Split pane down");
         assert_eq!(Action::palette(2).len(), Action::palette(0).len() + 2);
+    }
+
+    #[test]
+    fn search_and_prompt_actions_have_ids_commands_and_keys() {
+        for action in [Action::Find, Action::FindNext, Action::FindPrev, Action::PrevPrompt, Action::NextPrompt] {
+            assert_eq!(Action::from_id(&action.id()), Some(action));
+        }
+        let command = |value: Value| Action::from_command(&value);
+        assert_eq!(command(json!("find")), Some(Action::Find));
+        assert_eq!(command(json!({ "action": "findMatch", "direction": "prev" })), Some(Action::FindPrev));
+        assert_eq!(command(json!({ "action": "findMatch", "direction": "next" })), Some(Action::FindNext));
+        assert_eq!(command(json!({ "action": "scrollToMark", "direction": "previous" })), Some(Action::PrevPrompt));
+        assert_eq!(command(json!({ "action": "scrollToMark", "direction": "next" })), Some(Action::NextPrompt));
+        let keys = KeyBindings::default();
+        assert_eq!(keys.action_for(&KeyChord::parse("ctrl+shift+f").unwrap()), Some(Action::Find));
+        assert_eq!(keys.action_for(&KeyChord::parse("ctrl+shift+z").unwrap()), Some(Action::PrevPrompt));
     }
 }

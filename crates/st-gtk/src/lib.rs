@@ -16,7 +16,8 @@ use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, gsk, pango};
 
 use st_core::{Emulator, GridSize, Key, Modifiers, MouseAction, MouseButton, Point};
-pub use st_core::{CursorShape, Options as EmulatorOptions, Palette, Rgb};
+pub use st_core::{CursorShape, Options as EmulatorOptions, Palette, Rgb, SearchQuery};
+use st_core::{Match, SEARCH_MATCH_LIMIT};
 use st_pty::{Command, Pty, PtyGeometry, Spawned};
 
 const DEFAULT_FONT: &str = "Monospace 11";
@@ -88,6 +89,25 @@ type FocusCallback = Box<dyn Fn()>;
 type MarkCallback = Box<dyn Fn(&str)>;
 type MenuCallback = Box<dyn Fn(f64, f64)>;
 
+/// A search and what it found.
+pub(crate) struct Search {
+    query: SearchQuery,
+    /// In the order of the text, oldest first.
+    pub(crate) matches: Vec<Match>,
+    /// The match the view was last moved to.
+    pub(crate) current: Option<usize>,
+}
+
+/// Where a search stands, for the search box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchStatus {
+    /// Index of the match being shown, counted from the oldest.
+    pub current: Option<usize>,
+    pub total: usize,
+    /// There are more matches than are kept; `total` is the newest of them.
+    pub capped: bool,
+}
+
 mod imp {
     use super::*;
 
@@ -133,6 +153,8 @@ mod imp {
         pub(super) on_focus: RefCell<Option<FocusCallback>>,
         pub(super) on_mark: RefCell<Option<MarkCallback>>,
         pub(super) on_menu: RefCell<Option<MenuCallback>>,
+        /// The search being shown, if the search box is open on this terminal.
+        pub(super) search: RefCell<Option<Search>>,
     }
 
     impl Default for TerminalView {
@@ -166,6 +188,7 @@ mod imp {
                 on_focus: RefCell::new(None),
                 on_mark: RefCell::new(None),
                 on_menu: RefCell::new(None),
+                search: RefCell::new(None),
             }
         }
     }
@@ -400,6 +423,65 @@ impl TerminalView {
     /// Return to the profile's font size.
     pub fn reset_font_size(&self) {
         self.zoom(0);
+    }
+
+    /// Find `query` in the terminal's text, history included, highlight every match and show
+    /// the one nearest the bottom of the view. `Err` is a message about the query itself (a
+    /// regular expression that does not parse).
+    pub fn search(&self, query: &SearchQuery) -> Result<SearchStatus, String> {
+        let matches = self.find(query)?;
+        // Start from the newest match that is not below what is on screen.
+        let bottom = self.view_top() + self.imp().grid.get().0 as i64 - 1;
+        let current = matches.iter().rposition(|m| m.start.row <= bottom).or(matches.len().checked_sub(1));
+        Ok(self.show_search(Search { query: query.clone(), matches, current }))
+    }
+
+    /// Move to the next match (towards newer output) or the previous one, wrapping round at
+    /// the ends. The text is searched again first, since the program may have printed more.
+    /// `None` when no search is showing.
+    pub fn search_step(&self, forward: bool) -> Option<SearchStatus> {
+        let (query, at) = {
+            let search = self.imp().search.borrow();
+            let search = search.as_ref()?;
+            (search.query.clone(), search.current.and_then(|i| search.matches.get(i)).map(|m| m.start))
+        };
+        let matches = self.find(&query).ok()?;
+        let current = match (at, matches.len()) {
+            (_, 0) => None,
+            (None, n) => Some(if forward { 0 } else { n - 1 }),
+            (Some(at), n) => Some(if forward {
+                matches.iter().position(|m| m.start > at).unwrap_or(0)
+            } else {
+                matches.iter().rposition(|m| m.start < at).unwrap_or(n - 1)
+            }),
+        };
+        Some(self.show_search(Search { query, matches, current }))
+    }
+
+    /// Remove the search highlights.
+    pub fn clear_search(&self) {
+        if self.imp().search.take().is_some() {
+            self.queue_draw();
+        }
+    }
+
+    /// Scroll so that the prompt above the view (or, going forward, the next one below its top)
+    /// is the first row. Needs the shell's prompt marks; returns false when there is no such
+    /// prompt. Going forward past the last prompt returns to the live screen.
+    pub fn jump_to_prompt(&self, forward: bool) -> bool {
+        let top = self.view_top();
+        let Some((prompts, live_top)) = self.with_emulator(|e| (e.prompts(), e.top_row(0))) else { return false };
+        let target = if forward {
+            prompts.iter().copied().find(|row| *row > top)
+        } else {
+            prompts.iter().copied().rfind(|row| *row < top)
+        };
+        match target {
+            Some(row) => self.scroll_to_back((live_top - row).max(0) as usize),
+            None if forward && self.imp().scrolled_back.get() > 0 => self.scroll_to_back(0),
+            None => return false,
+        }
+        true
     }
 
     /// Scroll the history by lines; positive is towards older output.
@@ -922,6 +1004,52 @@ impl TerminalView {
         if let Some(text) = self.selected_text() {
             self.primary_clipboard().set_text(&text);
         }
+    }
+
+    fn find(&self, query: &SearchQuery) -> Result<Vec<Match>, String> {
+        self.with_emulator(|e| e.search(query))
+            .unwrap_or_else(|| Ok(Vec::new()))
+            .map_err(|err| err.message().to_string())
+    }
+
+    /// Store a search, bring its current match into view and report where it stands.
+    fn show_search(&self, search: Search) -> SearchStatus {
+        let status = SearchStatus {
+            current: search.current,
+            total: search.matches.len(),
+            capped: search.matches.len() >= SEARCH_MATCH_LIMIT,
+        };
+        let row = search.current.and_then(|i| search.matches.get(i)).map(|m| m.start.row);
+        self.imp().search.replace(Some(search));
+        if let Some(row) = row {
+            self.reveal_row(row);
+        }
+        self.queue_draw();
+        status
+    }
+
+    /// [`Point::row`] of the first row on screen.
+    fn view_top(&self) -> i64 {
+        let back = self.imp().scrolled_back.get();
+        self.with_emulator(|e| e.top_row(back)).unwrap_or(0)
+    }
+
+    /// Show the view that is `back` rows above the live screen.
+    fn scroll_to_back(&self, back: usize) {
+        let limit = self.with_emulator(|e| e.scrollback_len()).unwrap_or(0);
+        self.imp().scrolled_back.set(back.min(limit));
+        self.queue_draw();
+    }
+
+    /// Scroll, if needed, so that a row of the session is on screen, a third of the way down.
+    fn reveal_row(&self, row: i64) {
+        let rows = self.imp().grid.get().0 as i64;
+        let top = self.view_top();
+        if (top..top + rows).contains(&row) {
+            return;
+        }
+        let live_top = self.with_emulator(|e| e.top_row(0)).unwrap_or(0);
+        self.scroll_to_back((live_top - (row - rows / 3)).max(0) as usize);
     }
 
     /// Move the view `rows` towards older output (negative: towards the live screen).

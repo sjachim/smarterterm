@@ -225,6 +225,37 @@ impl TerminalView {
             }
         }
 
+        // Search matches: every one marked, the current one more strongly.
+        if let Some(search) = imp.search.borrow().as_ref() {
+            let bottom = frame.top_row + frame.rows.len() as i64 - 1;
+            let from = search.matches.partition_point(|m| m.end.row < frame.top_row);
+            for (index, found) in search.matches.iter().enumerate().skip(from) {
+                if found.start.row > bottom {
+                    break;
+                }
+                let color = if search.current == Some(index) {
+                    gdk::RGBA::new(1.0, 0.55, 0.0, 0.6)
+                } else {
+                    gdk::RGBA::new(1.0, 0.85, 0.2, 0.3)
+                };
+                for row in found.start.row.max(frame.top_row)..=found.end.row.min(bottom) {
+                    let first = if row == found.start.row { found.start.col } else { 0 };
+                    let last = if row == found.end.row { found.end.col.min(last_col) } else { last_col };
+                    if first <= last {
+                        snapshot.append_color(
+                            &color,
+                            &graphene::Rect::new(
+                                first as f32 * m.width,
+                                (row - frame.top_row) as f32 * m.height,
+                                (last - first + 1) as f32 * m.width,
+                                m.height,
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+
         // Forget what has scrolled away or been erased.
         cache.retain(|key, _| rows_on_screen.contains(key));
         textures.retain(|id, _| images_on_screen.contains(id));
