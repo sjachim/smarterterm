@@ -1,0 +1,3 @@
+# Recorded output of tmux, compared byte for byte: escape characters and "\r\n" included. Git must
+# not convert line ends in these or show them as text.
+*.bin binary
