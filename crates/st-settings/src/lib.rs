@@ -9,6 +9,7 @@
 
 mod actions;
 mod agent;
+pub mod edit;
 mod jsonc;
 
 use std::path::{Path, PathBuf};

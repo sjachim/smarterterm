@@ -52,6 +52,7 @@ Keys are Windows Terminal's defaults, and can be changed in the settings file:
 | Ctrl+Shift+F | Find in the screen and history: Enter goes to the previous match, Shift+Enter to the next; `Aa` matches case, `.*` reads a regular expression |
 | Ctrl+Shift+Z / Ctrl+Shift+X | Scroll to the previous / next prompt (needs shell integration) |
 | Ctrl+Shift+S | Sidebar: the tabs as a list at the left, each with its state (running, failed, idle, what the agent is doing), directory and git branch |
+| Ctrl+, | Settings window: default profile, colour scheme, font, cursor, the agent and its pane, start-up |
 | Ctrl+Shift+, | Open the settings file (created from a template if missing) |
 | Ctrl+Shift+. | Show or hide the agent pane (also the button at the left of the status bar) |
 | Ctrl+Shift+I | Move the keyboard between the agent pane and the terminal |
@@ -205,6 +206,11 @@ In IPython the same is done through its events and renderers. `"shellIntegration
 profile turns it off.
 
 ## Settings
+
+Ctrl+, opens a settings window for what is changed most often. It writes to the same file, one
+value at a time, and leaves the rest of the file, your comments included, exactly as it was.
+
+![The settings window](docs/screenshots/m10-settings-window.png)
 
 `~/.config/smarterterm/settings.json` uses Windows Terminal's format (JSON with comments). Without
 the file, smarterterm offers a profile for each shell it finds (bash, zsh, fish, nushell, …), for
