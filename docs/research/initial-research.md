@@ -535,6 +535,9 @@ NOTICE file ship with binaries.
 | rustix-openpty | 0.2.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | unicode-width, unicode-segmentation | 0.2.3 / 1.13.3 | MIT OR Apache-2.0 |
 | regex (search in scrollback, `st-core`) | 1.13.2 | MIT OR Apache-2.0; its engine crates `regex-automata` and `regex-syntax` (same licence) were already in the tree through `fancy-regex` |
+| pulldown-cmark, and behind it unicase (its other two dependencies, bitflags and memchr, were already in the tree) | 0.13.6 / 2.10.0 | MIT / MIT OR Apache-2.0. The Markdown parser of `st-rich` since 2026-11-24, with its default features off (no HTML renderer, no command-line program, so no `getopts` and no `pulldown-cmark-escape`). Tables, strikethrough, task lists, footnotes, GitHub alerts, YAML front matter and `$…$` math are options of the parser, not Cargo features: nothing more is pulled in for them |
+| unicode-width (a dependency of `st-rich` since 2026-11-24: the columns a text takes when Markdown is wrapped) | 0.2.3 | MIT OR Apache-2.0 |
+| syntect with `default-fancy` (evaluated on 2026-11-24 for highlighting code blocks in `stmd`, **not added**) | 5.3.0 | MIT, and every one of the 48 packages it resolves to passes `deny.toml`. Measured in a scratch crate: 12.7 s more for a release build (105 s of CPU time), 3.5 MB more in the binary. Left out for another reason: its `default-syntaxes` and `default-themes` features compile Sublime Text's syntax definitions and a set of colour themes into the binary (dumps of 368 KB and 5 KB in the crate's `assets/`), and the crate carries no licence text for them. Bundling third-party material under its own licence needs Szymon's decision, as the KaTeX fonts did. Two of its dependencies, `bincode` 1.3.3 and `yaml-rust` 0.4.5, are flagged as unmaintained (RUSTSEC-2025-0141, RUSTSEC-2024-0320) |
 
 ### 13.1 Licence check of the chosen stack (2026-11-23)
 

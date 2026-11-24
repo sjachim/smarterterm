@@ -1,16 +1,23 @@
 //! Rich content for smarterterm, rendered without a display.
 //!
-//! A terminal shows text; this crate turns the things text cannot show into pixels the terminal
-//! can place like an inline image. For now that is one thing: a LaTeX formula, through
-//! [`render_math`]. Nothing here knows about GTK or about the rest of smarterterm, so it can run
-//! on a worker thread and be tested without a display.
+//! A terminal shows text; this crate turns the things text cannot show into something it can.
+//! A LaTeX formula becomes pixels the terminal can place like an inline image, through
+//! [`render_math`]. A Markdown document becomes text with escape sequences, laid out for a
+//! terminal of a given width, through [`render_markdown`]; its formulas go through `render_math`.
+//! Nothing here knows about GTK or about the rest of smarterterm, so it can run on a worker
+//! thread and be tested without a display.
+//!
+//! [`inline_image`] and [`tty`] hold what the command-line programs `stex` and `stmd` share:
+//! the escape sequence for an inline image, and asking the terminal for its cell size.
+//!
+//! # Formulas
 //!
 //! The engine is RaTeX, a Rust re-implementation of KaTeX, with the KaTeX fonts compiled in
 //! (`docs/research/spike-c-latex-engines.md` has the comparison that led to it). It understands
 //! KaTeX's command set, which is smaller than LaTeX's: `\R` and similar names are predefined and
 //! cannot be defined again with `\newcommand`, and there are no packages to load.
 //!
-//! # Characters the bundled fonts do not have
+//! ## Characters the bundled fonts do not have
 //!
 //! The KaTeX fonts hold Latin letters, Greek, the mathematical symbols and the accents TeX has
 //! commands for. An accented letter typed directly is taken apart into letter and accent, so
@@ -45,8 +52,14 @@
 //! - RaTeX prints one line on standard error when it picks the font
 //!   (`[ratex-unicode-font] found via builtin path: …`).
 
+pub mod inline_image;
+pub mod markdown;
+pub mod tty;
+
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+
+pub use markdown::{MarkdownOptions, MarkdownTheme, Styling, contains_math, render_markdown};
 
 use ratex_layout::{LayoutOptions, layout, to_display_list, validate_layout};
 use ratex_render::{RenderOptions, render_to_png};
