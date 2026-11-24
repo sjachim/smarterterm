@@ -160,6 +160,10 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
   pane's folder (`--agent-source-cwd`); a pane's shell starts in `$HOME`, so a test with a scratch home must
   `cd` into a trusted folder before opening the agent pane. `gemini --acp --debug` prints what it does
   with the server on stderr, but only when it exits.
+- Test real agents through their **built-in** ids (`"acpAgent": "claude"`), not as custom commands: a custom
+  agent skips the helper's install check, which is how a Windows-only lookup (`claude.exe`) got past the night
+  run. With a scratch home, put wrappers named `npx` and `gemini` first on `PATH` that restore `HOME` and the
+  session bus for the agent only.
 - The app runs `target/release/wta` when it exists, before `target/debug/wta`: a helper change is not
   tested through the app until `tools/build-wta.sh --release` has run.
 - To see what an agent does with the helper's tools without the GUI: drive `gemini --acp` by hand over
@@ -295,6 +299,8 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-24 Szymon's first run on Wayland: features fine, agent pane failed ("Claude is not installed"). The
+  helper looked for `claude.exe` only; fixed, and the built-in Claude and Codex agents verified on Xvfb.
 - 2026-11-24 (morning) Gemini and the "run this command" card: the agent session starts in the pane's folder
   (`chat_command` passes `--agent-source-cwd`), and the helper recognises Gemini's permission request for its
   own tool. Verified on Xvfb with Gemini CLI 0.68: `gti log --oneline -1`, Ctrl+Alt+., the card, Enter, and

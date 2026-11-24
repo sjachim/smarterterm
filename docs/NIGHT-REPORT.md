@@ -3,6 +3,22 @@
 What happened while Szymon was away. Newest run first. Each entry says what was done, how it was
 verified, what failed or is unverified, and what needs him.
 
+## First try on the desktop, 2026-11-24 about 09:50
+
+Szymon started the release build on his Wayland desktop. Tabs, panes and the other features he
+tried worked. **The agent pane did not**: "Agent not found. Your agent "Claude" is not installed."
+
+- Cause: the vendored helper looked for Claude Code only as `claude.exe`. Claude is also the
+  default agent when no settings file exists, so the agent pane failed out of the box.
+- **Why the night run missed it (my mistake):** the tests ran Claude and Codex as *custom* agents
+  (`"acpAgent": "custom:…"` with the `npx` command spelled out), because the test home was a scratch
+  one. That path skips the helper's "is it installed" check. The night report's "Claude and Codex
+  through their adapters" was true only for that form; the built-in `"claude"` and `"codex"`
+  choices had never been run.
+- Fixed in the helper (local change 7 in `VENDORED.md`) and verified on Xvfb with the built-in
+  choices, the real login reaching only the agent: `"acpAgent": "claude"` and `"codex"` each
+  answered a prompt, and with no `acpAgent` at all the pane connects (to Claude).
+
 ## Follow-up of 2026-11-24, morning (about 08:25 to 09:00)
 
 Asked for by Szymon: find out why Gemini ignores the "run this command" tool.

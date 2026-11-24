@@ -188,6 +188,9 @@ fn find_claude_executable_in_path(
             directory.join("claude.exe"),
             directory.join(r"node_modules\@anthropic-ai\claude-code\bin\claude.exe"),
         ];
+        // smarterterm: outside Windows the program is plain `claude`.
+        #[cfg(not(windows))]
+        candidates.push(directory.join("claude"));
         if let Some(package) = sdk_platform_package {
             candidates.push(
                 directory
@@ -231,6 +234,8 @@ fn find_configured_native_executable(
         .extension()
         .and_then(OsStr::to_str)
         .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
+    // smarterterm: outside Windows an executable has no extension to check.
+    let is_exe = is_exe || cfg!(not(windows));
     (is_exe && is_file(&path)).then_some(path)
 }
 

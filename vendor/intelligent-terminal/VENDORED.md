@@ -43,6 +43,9 @@ Why it is here, and what was measured before deciding: `docs/research/spike-b-wt
    card asks the user anyway. Upstream recognises those requests by their title. Gemini CLI 0.68
    titles them with the command itself and names server and tool in the tool call's `_meta`
    (`gemini-cli.mcp`), so that is recognised too; without it a Gemini user was asked twice.
+7. `src/agent_check.rs`: outside Windows, Claude Code is looked for as `claude` on `PATH` (upstream
+   looks for `claude.exe` only), and `CLAUDE_CODE_EXECUTABLE` need not end in `.exe`. Without this
+   the built-in Claude agent was "not installed" on Linux, which is also the default agent.
 
 ## Building and testing
 
