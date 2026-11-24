@@ -1,6 +1,6 @@
 //! The smarterterm application.
 //!
-//! Usage: `smarterterm [-e PROGRAM [ARGS...]]`. Without `-e` the first tab runs `$SHELL`.
+//! Usage: `smarterterm [-e PROGRAM [ARGS...]]`. Without `-e` the first tab runs the default profile.
 
 mod agent;
 mod control;
@@ -22,17 +22,45 @@ use st_pty::Command;
 const APP_ID: &str = "dev.smarterterm.Smarterterm";
 
 /// The program for the first tab: what follows `-e`, if anything.
-fn command_from_args() -> Option<Command> {
-    let mut args = std::env::args().skip(1);
-    if args.next().as_deref() == Some("-e")
-        && let Some(program) = args.next()
-    {
-        return Some(Command::new(program).args(args));
+const USAGE: &str = "usage: smarterterm [-e PROGRAM [ARGS...]]
+
+  -e PROGRAM [ARGS...]   run PROGRAM in the first tab instead of the default profile
+  -h, --help             show this and exit
+  -V, --version          show the version and exit
+
+Settings: ~/.config/smarterterm/settings.json (Ctrl+Shift+, opens it).
+From a pane or a script, `stctl` inspects and drives the running terminal.";
+
+/// What the command line asks for.
+#[derive(Debug, PartialEq)]
+enum Invocation {
+    /// Open a window, running this program in its first tab if one was given.
+    Window(Option<(String, Vec<String>)>),
+    /// Print this and leave, with this exit code.
+    Say(String, u8),
+}
+
+fn invocation(mut args: impl Iterator<Item = String>) -> Invocation {
+    match args.next().as_deref() {
+        None => Invocation::Window(None),
+        Some("-e") => match args.next() {
+            Some(program) => Invocation::Window(Some((program, args.collect()))),
+            None => Invocation::Say(format!("smarterterm: -e needs a program to run\n{USAGE}"), 2),
+        },
+        Some("-h" | "--help") => Invocation::Say(USAGE.to_string(), 0),
+        Some("-V" | "--version") => Invocation::Say(format!("smarterterm {}", env!("CARGO_PKG_VERSION")), 0),
+        Some(other) => Invocation::Say(format!("smarterterm: unknown option {other}\n{USAGE}"), 2),
     }
-    None
 }
 
 fn main() -> glib::ExitCode {
+    let program = match invocation(std::env::args().skip(1)) {
+        Invocation::Window(program) => program,
+        Invocation::Say(text, code) => {
+            if code == 0 { println!("{text}") } else { eprintln!("{text}") }
+            return glib::ExitCode::from(code);
+        }
+    };
     let app = adw::Application::builder()
         .application_id(APP_ID)
         // Every launch is its own process for now; one shared process comes with the daemon.
@@ -51,7 +79,29 @@ fn main() -> glib::ExitCode {
         agent::stop();
         control::stop();
     });
-    app.connect_activate(move |app| window::open(app, &settings, command_from_args()));
+    app.connect_activate(move |app| {
+        let command = program.clone().map(|(program, args)| Command::new(program).args(args));
+        window::open(app, &settings, command);
+    });
     // We parse our own arguments; GTK gets none.
     app.run_with_args::<&str>(&[])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Invocation {
+        invocation(args.iter().map(|arg| arg.to_string()))
+    }
+
+    #[test]
+    fn the_command_line_is_a_program_to_run_or_a_question() {
+        assert_eq!(parse(&[]), Invocation::Window(None));
+        assert_eq!(parse(&["-e", "htop", "-d", "5"]), Invocation::Window(Some(("htop".into(), vec!["-d".into(), "5".into()]))));
+        assert!(matches!(parse(&["--version"]), Invocation::Say(text, 0) if text.starts_with("smarterterm ")));
+        assert!(matches!(parse(&["--help"]), Invocation::Say(text, 0) if text.contains("-e PROGRAM")));
+        assert!(matches!(parse(&["-e"]), Invocation::Say(_, 2)));
+        assert!(matches!(parse(&["--frobnicate"]), Invocation::Say(text, 2) if text.contains("--frobnicate")));
+    }
 }
