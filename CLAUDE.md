@@ -32,6 +32,23 @@ with MIT.
 - Still ask before anything that touches the machine outside this repository (installing system
   packages, changing dotfiles) or that cannot be undone.
 
+### Unattended runs (Szymon, 2026-11-24)
+
+Szymon does not want to shepherd the work. When he leaves it running:
+
+- Work through the queue in `STATE.md` in one long run. Do not stop to report after each piece
+  or to ask a question.
+- A decision that would need him: take the safest default, record the question and the choice in
+  `docs/OPEN-QUESTIONS.md`, and carry on with something that does not depend on it.
+- Keep `docs/NIGHT-REPORT.md` current as you go (newest run first): what was done, what was
+  verified and how, what failed, what needs him. It is what he reads first.
+- Standing permissions he gave for this: real agent CLIs may be run for testing (Claude, Codex,
+  Gemini, with their accounts and quota, including the npm ACP adapters via `npx`), but sparingly,
+  a few short prompts per check; the KaTeX fonts (SIL OFL 1.1) may be bundled.
+- Unchanged limits: no pushing, no sudo, no system packages, no dotfile changes, never the real
+  desktop or his open smarterterm windows (use Xvfb and a private `XDG_RUNTIME_DIR`), never kill
+  processes you did not start. Stop and write it up if free disk space falls below 10 GB.
+
 ## Build and test
 
 Rust comes from rustup (`~/.cargo/bin`; run `. ~/.cargo/env` in a shell that predates the install).
