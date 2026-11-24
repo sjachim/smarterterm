@@ -426,20 +426,27 @@ fn show_title(tabs: &adw::TabView, pane: &TerminalView) {
 /// Start `command` in a new terminal wired to this window's tabs.
 pub(crate) fn new_terminal(tabs: &adw::TabView, command: &Command, options: &TerminalOptions) -> Option<TerminalView> {
     // With sessions kept running the program goes under a session host; otherwise on a PTY of ours.
+    let say = |text: &str| {
+        // Said in the window as well: stderr is rarely seen.
+        eprintln!("smarterterm: {text}");
+        if let Some(toasts) = tabs.ancestor(adw::ToastOverlay::static_type()).and_downcast::<adw::ToastOverlay>() {
+            toasts.add_toast(adw::Toast::builder().title(text).timeout(15).build());
+        }
+    };
+    let plain = || TerminalView::spawn(command, options).map_err(|err| format!("{err:#}"));
     let started = if current_settings().keep_running {
-        crate::hosted::start(command, options)
+        // A pane that cannot be hosted (no `sthost`, no runtime directory) is still a pane.
+        crate::hosted::start(command, options).or_else(|err| {
+            say(&format!("this pane will not outlive the window: {err}"));
+            plain()
+        })
     } else {
-        TerminalView::spawn(command, options).map_err(|err| format!("{err:#}"))
+        plain()
     };
     let pane = match started {
         Ok(pane) => pane,
         Err(err) => {
-            // Said in the window as well: stderr is rarely seen.
-            eprintln!("smarterterm: {err}");
-            let toasts = tabs.ancestor(adw::ToastOverlay::static_type()).and_downcast::<adw::ToastOverlay>();
-            if let Some(toasts) = toasts {
-                toasts.add_toast(adw::Toast::builder().title(err.as_str()).timeout(15).build());
-            }
+            say(&err);
             return None;
         }
     };
