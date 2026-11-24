@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session && tools/build-wta.sh --release   #
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 55 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 56 checks
 ```
 
 To have it in the applications menu, `tools/install-local.sh` copies the release programs into
@@ -229,7 +229,10 @@ the window. If tmux has sessions you choose one (or a new one); if it has none, 
 tmux pane a pane, laid out and sized as tmux has them. Splitting (Alt+Shift+Plus / Minus) and
 closing a pane (Ctrl+Shift+W) are done by tmux, and so is a new tab opened from one of these tabs
 (Ctrl+Shift+T): it is a new window of the session. Dragging the divider between two panes asks
-tmux to resize them. Windows made or renamed elsewhere appear and are renamed here. Closing such a tab, or the window, only leaves the session: its programs keep
+tmux to resize them. Windows made or renamed elsewhere appear and are renamed here. A pane that
+prints faster than the connection carries (over a slow SSH link, say) is paused by tmux after ten
+seconds behind and then shown afresh from its current screen, instead of tmux dropping the
+whole session; what it printed in between is skipped. Closing such a tab, or the window, only leaves the session: its programs keep
 running in tmux, and attaching again shows them with their history. This is tmux's control mode,
 the same mechanism iTerm2 uses.
 

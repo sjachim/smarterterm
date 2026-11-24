@@ -36,6 +36,12 @@ Szymon answered "Yes, carry on" to settings window rows and tmux extras.
   the batching (it is the right shape and the smoke test passes with it) but did not measure
   the release build without it, so I cannot say how much it gained.
 
+- **tmux flow control.** The app now asks tmux to pause a pane that is ten seconds behind,
+  rather than letting tmux drop the whole session, and resumes such a pane at once with its
+  current screen. Smoke check: the test pauses the pane from outside and types; the output
+  shows. Run against the previous code the same check fails (the pane stayed silent for
+  good), so it tests what it should.
+
 ## Afternoon run, 2026-11-24 from 14:30
 
 Szymon said "continue working"; his own window (started 11:43) has been idle since 11:47 and is

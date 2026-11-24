@@ -24,7 +24,7 @@ prompt integration, LaTeX formulas (`stex`), Markdown (`stmd`), program status (
 and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-377 tests and the 55 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+377 tests and the 56 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -45,7 +45,7 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 3. Settings window, what is left: changing keys in the window (they are listed, not edited), a colour
    scheme editor, a profile's font and cursor, adding and removing profiles.
 4. tmux, beyond the first version: a session picker, `tmux -CC` typed in a pane (and so over SSH), flow
-   control (`pause-after`).
+   control is done (`pause-after` 10 s, paused panes resumed with a fresh screen).
 5. Hosted sessions, beyond the first version (`st-app/src/hosted.rs`): a list of background sessions
    (sidebar), per-tab "keep running" as upstream has it, what to show for a session another window took,
    images in snapshots, signal handling and a peer check in `sthost` (spike D's open questions).
@@ -310,6 +310,8 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-24 (evening) tmux flow control: `pause-after=10` on attach; a `%pause` is answered by `continue`
+  and the pane's screen fetched again (`Update::Resynced`). Smoke check pauses the pane from outside.
 - 2026-11-24 (evening) tmux output is taken in batches on the main loop (8 ms, one feed per pane per batch).
   A flood of 3 million lines in a tmux pane: 5 s in the release build, window responsive (plain pane: 1.7 s).
 - 2026-11-24 (evening) Dragging the divider between tmux panes resizes them in tmux (`follow_divider` in

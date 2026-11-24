@@ -263,6 +263,11 @@ if command -v tmux >/dev/null; then
     x move $at 300 sleep 0.2 down 1 sleep 0.2 move $((at - 60)) 300 sleep 0.1 move $((at - 150)) 300 sleep 0.3 up 1 sleep 1.5
     check "dragging the divider resizes the panes in tmux" sh -c "[ \$(tmux -S '$work/tmux.sock' list-panes -F '#{pane_width}' | head -1) -lt $((left - 5)) ]"
     shot tmux
+    # Flow control: tmux pauses a pane this client has fallen behind on. Paused from outside here.
+    client=$(tm list-clients -F '#{client_name} #{client_control_mode}' | awk '$2 == 1 { print $1 }' | head -1)
+    tm refresh-client -t "$client" -A "$(tm display -p -t "$client" '#{pane_id}'):pause"; sleep 0.3
+    x type "echo after-a-pause" key Return sleep 1.2
+    check "a pane tmux paused is resumed and shows output again" screen_has "after-a-pause"
     tm new-window -d; sleep 1.5
     check "a window made elsewhere appears as a tab" is "$(count tabs)" $((tabs_before + 2))
     x key ctrl+shift+w sleep 1.5

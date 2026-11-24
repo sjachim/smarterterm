@@ -19,13 +19,17 @@ use gtk::glib;
 use st_gtk::{Backend, TerminalOptions, TerminalView};
 use st_settings::Settings;
 use st_tmux::{
-    Attach, Config, Event, Handle, Layout, LayoutKind, Notification, PaneId, Server, Session, Snapshot, WindowId,
+    Attach, Config, Event, Handle, Layout, LayoutKind, Notification, PaneId, PaneState, Server, Session, Snapshot, WindowId,
     WindowInfo, commands,
 };
 
 use crate::panes;
 use crate::window;
 
+/// Seconds a pane may fall behind before tmux pauses it (`pause-after`) instead of throwing
+/// the whole client out. A paused pane is resumed at once and its screen fetched again: what it
+/// printed meanwhile is skipped, the screen is what it is now.
+const PAUSE_AFTER: u32 = 10;
 /// How long output from tmux is collected before the panes are fed and the window gets its turn.
 const BATCH_BUDGET: Duration = Duration::from_millis(8);
 /// Rows of each pane's history fetched when attaching.
@@ -62,6 +66,8 @@ enum Request {
 /// What the worker tells the main loop.
 enum Update {
     Started(Box<Snapshot>),
+    /// A pane tmux had paused, resumed: its screen as it is now, to replace what is shown.
+    Resynced(Box<PaneState>),
     Windows(Vec<WindowInfo>),
     Said(Notification),
     Closed(String),
@@ -328,6 +334,9 @@ fn worker(mut session: Session, requests: std::sync::mpsc::Receiver<Request>, up
             return;
         }
     }
+    // Flow control: a pane that floods the connection is paused rather than the client dropped.
+    // A tmux without it (before 3.2) says no, and the client works as before.
+    session.call(&commands::pause_after(Some(PAUSE_AFTER))).ok();
     loop {
         match requests.try_recv() {
             Ok(Request::Windows) => {
@@ -345,6 +354,16 @@ fn worker(mut session: Session, requests: std::sync::mpsc::Receiver<Request>, up
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
         }
         match session.next_event_timeout(Duration::from_millis(50)) {
+            Ok(Some(Event::Notification(Notification::Pause { pane }))) => {
+                // Resume first, then take the screen: output after the picture flows again,
+                // and what is already in the picture is not shown twice (`pane_state` sees to it).
+                if session.call(&commands::continue_pane(pane)).is_ok()
+                    && let Ok(state) = session.pane_state(pane, HISTORY)
+                    && !send(Update::Resynced(Box::new(state)))
+                {
+                    return;
+                }
+            }
             Ok(Some(Event::Notification(notification))) => {
                 if !send(Update::Said(notification)) {
                     return;
@@ -395,6 +414,16 @@ fn apply(update: Update) {
             }
         }
         Update::Said(notification) => said(notification),
+        Update::Resynced(state) => {
+            let view = CLIENT.with_borrow(|client| client.as_ref().and_then(|client| client.panes.get(&state.info.id).cloned()));
+            if let Some(view) = view {
+                // A clean terminal first: the picture is drawn onto an empty one.
+                let mut bytes = b"\x1bc\x1b[3J".to_vec();
+                bytes.extend_from_slice(&state.replay());
+                let (rows, cols) = view.grid();
+                view.feed_snapshot(rows, cols, &bytes);
+            }
+        }
         Update::Closed(reason) => {
             let Some(client) = CLIENT.take() else { return };
             let reason = reason.trim();
