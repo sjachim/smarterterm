@@ -139,6 +139,8 @@ mod imp {
         /// Exit code of the last command the shell reported as finished (OSC 133;D); cleared
         /// when the next command starts.
         pub(super) last_command: Cell<Option<i32>>,
+        /// Between the shell's "command runs" and "command ended" marks.
+        pub(super) running: Cell<bool>,
         pub(super) font: RefCell<pango::FontDescription>,
         /// The profile's font size in Pango units, which Ctrl+0 returns to.
         pub(super) base_font_size: Cell<i32>,
@@ -190,6 +192,7 @@ mod imp {
                 profile: RefCell::new(String::new()),
                 exit_code: Cell::new(None),
                 last_command: Cell::new(None),
+                running: Cell::new(false),
                 font: RefCell::new(pango::FontDescription::from_string(DEFAULT_FONT)),
                 base_font_size: Cell::new(0),
                 metrics: Cell::new(None),
@@ -448,6 +451,12 @@ impl TerminalView {
     /// its exit code, or `None` while a command is running or before the first one has ended.
     pub fn last_command_exit_code(&self) -> Option<i32> {
         self.imp().last_command.get()
+    }
+
+    /// Whether the shell has said a command is running (shell integration). False for a
+    /// shell that reports nothing.
+    pub fn command_running(&self) -> bool {
+        self.imp().running.get()
     }
 
     /// The last `max_lines` lines of output as plain text, history included.
@@ -763,8 +772,12 @@ impl TerminalView {
             // asking for it gets the new answer.
             if mark == "C" {
                 imp.last_command.set(None);
+                imp.running.set(true);
             } else if let Some(code) = mark.strip_prefix("D;") {
                 imp.last_command.set(code.parse().ok());
+                imp.running.set(false);
+            } else if mark == "A" {
+                imp.running.set(false);
             }
             if let Some(f) = imp.on_mark.borrow().as_ref() {
                 f(mark);

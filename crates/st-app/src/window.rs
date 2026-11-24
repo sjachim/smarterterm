@@ -14,6 +14,7 @@ use st_settings::{Action, KeyChord, PanePosition, Profile, Settings, Side};
 
 use crate::palette::CommandPalette;
 use crate::search::SearchBar;
+use crate::sidebar::{self, TabSummary, Tone};
 use crate::panes::{self, Direction, Removed, Split};
 
 /// A window as the control socket sees it.
@@ -225,6 +226,17 @@ window.smarterterm .palette { background: #2c2c2c; border: 1px solid #454545; bo
   padding: 8px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.6); }
 window.smarterterm .palette list { background: transparent; }
 window.smarterterm .searchbar { padding: 4px 6px; }
+window.smarterterm .st-sidebar { background: #1a1a1a; border-right: 1px solid #2b2b2b; padding: 6px; }
+window.smarterterm .st-sidebar .sidebar-header { padding: 2px 6px; }
+window.smarterterm .st-sidebar list { background: transparent; }
+window.smarterterm .st-sidebar row { padding: 6px 8px; border-radius: 6px; margin: 1px 0; }
+window.smarterterm .st-sidebar row:selected { background: #2d2d2d; }
+window.smarterterm .st-sidebar .sidebar-status, window.smarterterm .st-sidebar .sidebar-place { font-size: 0.85em; }
+window.smarterterm .st-sidebar .sidebar-status.quiet { color: #9a9a9a; }
+window.smarterterm .st-sidebar .sidebar-status.busy { color: #6ccb5f; }
+window.smarterterm .st-sidebar .sidebar-status.attention { color: #f9c23c; }
+window.smarterterm .st-sidebar .sidebar-close { min-height: 20px; min-width: 20px; padding: 0; opacity: 0; }
+window.smarterterm .st-sidebar row:hover .sidebar-close, window.smarterterm .st-sidebar row:selected .sidebar-close { opacity: 1; }
 window.smarterterm .searchbar button { min-height: 26px; min-width: 26px; padding: 0 4px; }
 window.smarterterm .palette row { padding: 6px 8px; border-radius: 4px; }
 ";
@@ -337,6 +349,7 @@ fn show_title(tabs: &adw::TabView, pane: &TerminalView) {
     let Some(page) = panes::root_of(pane).and_then(|root| page_of(tabs, &root)) else { return };
     let title = title_for(pane);
     page.set_title(&title);
+    refresh_sidebar(tabs);
     if tabs.selected_page().as_ref() == Some(&page)
         && let Some(window) = tabs.root().and_downcast::<gtk::Window>()
     {
@@ -500,6 +513,36 @@ fn show_context_menu(pane: &TerminalView, x: f64, y: f64) {
     popover.popup();
 }
 
+/// Bring the sidebar's list up to date, if it is showing.
+fn refresh_sidebar(tabs: &adw::TabView) {
+    let Some(root) = tabs.root() else { return };
+    let Some(side) = find_named(root.upcast_ref(), "st-sidebar").and_downcast::<gtk::Box>() else { return };
+    if !side.is_visible() {
+        return;
+    }
+    let summaries = (0..tabs.n_pages())
+        .map(|index| {
+            let page = tabs.nth_page(index);
+            let root = pane_root(&page);
+            let terminals = root.as_ref().map(panes::terminals).unwrap_or_default();
+            let pane = terminals.iter().find(|pane| pane.has_css_class(ACTIVE)).or(terminals.first());
+            let fix = root.as_ref().and_then(|root| FIX_STATES.with_borrow(|states| states.get(&tab_id(root)).cloned()));
+            let failed = pane.and_then(|pane| pane.last_command_exit_code()).filter(|code| *code != 0);
+            // What the agent helper says comes first; then what the shell reports.
+            let (status, tone) = match (fix, failed) {
+                (Some(FixState::Detected { summary, .. }), _) => (summary, Tone::Attention),
+                (Some(FixState::Pending { .. }), _) => ("The agent is looking at a failure".to_string(), Tone::Busy),
+                (Some(FixState::Review), _) => ("The agent has an answer".to_string(), Tone::Attention),
+                (None, Some(code)) => (format!("Command failed (exit {code})"), Tone::Attention),
+                (None, None) if pane.is_some_and(|pane| pane.command_running()) => ("Running".to_string(), Tone::Busy),
+                (None, None) => ("Idle".to_string(), Tone::Quiet),
+            };
+            TabSummary { title: page.title().to_string(), status, tone, cwd: pane.and_then(|pane| pane.working_directory()), page }
+        })
+        .collect();
+    sidebar::refresh(&side, tabs, summaries);
+}
+
 /// Show in the status bar where the selected tab stands with a failed command: what the agent
 /// helper reports if it is running, otherwise a warning with the exit code of the active pane's
 /// last command if that failed. Nothing when all is well, or when error detection is off.
@@ -535,6 +578,7 @@ fn refresh_status(tabs: &adw::TabView) {
         }
         (None, None) => None,
     };
+    refresh_sidebar(tabs);
     pill.set_visible(shown.is_some());
     let Some((icon_name, label, failed)) = shown else { return };
     for widget in [&icon, &text] {
@@ -681,6 +725,8 @@ struct Ctx {
     toasts: adw::ToastOverlay,
     tabs: adw::TabView,
     profiles_button: gtk::MenuButton,
+    tab_bar: adw::TabBar,
+    sidebar: gtk::Box,
     palette: Rc<CommandPalette>,
     search: Rc<SearchBar>,
 }
@@ -968,6 +1014,12 @@ fn run(ctx: &Ctx, action: Action) -> bool {
         Action::TriggerAutofix => trigger_autofix(ctx),
         Action::OpenNewTabDropdown => ctx.profiles_button.popup(),
         Action::OpenSettingsFile => open_settings_file(ctx),
+        Action::ToggleSidebar => {
+            let show = !ctx.sidebar.is_visible();
+            ctx.sidebar.set_visible(show);
+            ctx.tab_bar.set_visible(!show);
+            refresh_sidebar(tabs);
+        }
         // The rest act on the active terminal.
         _ => {
             let Some(pane) = pane else { return false };
@@ -1086,10 +1138,35 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         .build();
     status.append(&pill);
 
+    // The sidebar, when shown, lists the tabs at the left and the tab strip goes away.
+    let side = sidebar::build(&tabs);
+    side.set_widget_name("st-sidebar");
+    let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    body.append(&side);
+    content.set_hexpand(true);
+    body.append(&content);
+    for signal in ["page-attached", "page-detached", "page-reordered"] {
+        tabs.connect_local(signal, true, glib::clone!(
+            #[weak]
+            tabs,
+            #[upgrade_or]
+            None,
+            move |_| {
+                // After the change has been made, not during it.
+                glib::idle_add_local_once(glib::clone!(
+                    #[weak]
+                    tabs,
+                    move || refresh_sidebar(&tabs)
+                ));
+                None
+            }
+        ));
+    }
+
     let layout = adw::ToolbarView::new();
     layout.add_top_bar(&title_bar);
     layout.add_bottom_bar(&status);
-    layout.set_content(Some(&content));
+    layout.set_content(Some(&body));
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
@@ -1185,6 +1262,8 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         toasts: toasts.clone(),
         tabs: tabs.clone(),
         profiles_button: profiles.clone(),
+        tab_bar: tab_bar.clone(),
+        sidebar: side.clone(),
         palette: palette.clone(),
         search: search.clone(),
     });

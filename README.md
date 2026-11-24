@@ -17,6 +17,7 @@ failed command. A settings UI, the sidebar and agent session management are stil
 ![Inline images through three protocols](docs/screenshots/m1-inline-images.png)
 ![Two tabs, the second split into three panes](docs/screenshots/m2-tabs-panes.png)
 ![The agent pane answering, with the error indicator in the status bar](docs/screenshots/m5-agent-pane-gemini.png)
+![The sidebar listing three tabs with their states](docs/screenshots/m6-sidebar.png)
 
 ```bash
 sudo apt install libgtk-4-dev libadwaita-1-dev build-essential
@@ -45,6 +46,7 @@ Keys are Windows Terminal's defaults, and can be changed in the settings file:
 | Shift+PageUp/PageDown, Ctrl+Shift+Home/End | Scroll the history |
 | Ctrl+Shift+F | Find in the screen and history: Enter goes to the previous match, Shift+Enter to the next; `Aa` matches case, `.*` reads a regular expression |
 | Ctrl+Shift+Z / Ctrl+Shift+X | Scroll to the previous / next prompt (needs shell integration) |
+| Ctrl+Shift+S | Sidebar: the tabs as a list at the left, each with its state (running, failed, idle, what the agent is doing), directory and git branch |
 | Ctrl+Shift+, | Open the settings file (created from a template if missing) |
 | Ctrl+Shift+. | Show or hide the agent pane (also the button at the left of the status bar) |
 | Ctrl+Shift+I | Move the keyboard between the agent pane and the terminal |
@@ -188,7 +190,7 @@ Mouse in a terminal:
 Planned:
 
 - Windows-Terminal-style tabs, panes, profiles, colour schemes, command palette and `settings.json`
-- Sidebar with tab and agent status, agent session management
+- Agent session management, the sidebar's "agents only" filter and recent sessions
 - Modern terminal features: 24-bit colour, full Unicode, inline images (iTerm2, kitty, sixel),
   hyperlinks, shell integration, clipboard and drag and drop
 - Session persistence: built-in detach/attach, tmux control-mode integration, GNU screen discovery

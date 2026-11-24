@@ -7,6 +7,7 @@ mod control;
 mod palette;
 mod panes;
 mod search;
+mod sidebar;
 mod shell_integration;
 mod window;
 
