@@ -49,6 +49,12 @@ fn locate(program: &str, variable: &str, build_dirs: &[&str]) -> Option<PathBuf>
         .and_then(|path| std::env::split_paths(&path).map(|dir| dir.join(program)).find(|p| p.is_file()))
 }
 
+/// A tool that ships with smarterterm (`stex`, say): named by `variable`, or beside our
+/// executable, or on `PATH`.
+pub fn locate_tool(program: &str, variable: &str) -> Option<PathBuf> {
+    locate(program, variable, &[])
+}
+
 fn locate_wta() -> Result<PathBuf, String> {
     const BUILDS: [&str; 2] = [
         "vendor/intelligent-terminal/tools/wta/target/release",

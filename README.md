@@ -142,6 +142,21 @@ package. Letters those fonts lack, such as ł, ę and ą inside `\text{…}`, ar
 the system and left out if it has none; name a font that has them with
 `RATEX_UNICODE_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf`.
 
+## The Python prompt
+
+A profile that runs `python3` gets the same treatment as a shell, through `PYTHONSTARTUP` (your
+own start-up file still runs first): prompts are marked, so a statement that raises lights the
+error indicator and can be handed to the agent, and values that have a picture are shown as one:
+
+- `plt.show()` draws the figures inline (a small matplotlib backend, unless `MPLBACKEND` is set);
+- images (Pillow, anything with `_repr_png_`) appear inline;
+- sympy expressions, and anything else with `_repr_latex_`, are typeset with `stex`.
+
+![A formula, a plot and an exception at the Python prompt](docs/screenshots/m9-python-prompt.png)
+
+Not for IPython yet, which has its own display machinery. `"shellIntegration": false` in the
+profile turns it off.
+
 ## Settings
 
 `~/.config/smarterterm/settings.json` uses Windows Terminal's format (JSON with comments). Without
