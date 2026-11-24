@@ -6,6 +6,7 @@ it is settled and recorded in `STATE.md`.
 
 | Date | Question | Default taken | What changes if you choose otherwise |
 |---|---|---|---|
+| 2026-11-24 | Name and icon are still placeholders. I drew an icon (`data/dev.smarterterm.Smarterterm.svg`, a prompt with a spark) so that the launcher entry has one. | Kept the name `smarterterm` and the application id `dev.smarterterm.Smarterterm`. | Replace the SVG; renaming touches the id, the state and config directory names and the socket directory. |
 | 2026-11-24 | Syntax highlighting in `stmd` code blocks? `syntect` passes the licence check but compiles Sublime Text's syntax definitions and themes into the binary without their licence texts (3.5 MB, 48 packages). | Left out: code blocks are shown plain. | Add the dependency and a NOTICE entry for the bundled definitions, as was done for the KaTeX fonts. |
 | 2026-11-24 | Keys for "previous / next prompt": Windows Terminal binds none. | Ctrl+Shift+Z / Ctrl+Shift+X, as kitty does. | Two lines in `st-settings/src/actions.rs`, or your own `keybindings`. |
 | 2026-11-24 | When several agents are installed and none is chosen, which is used? | The first found in this order: Claude, Codex, Gemini, Grok, Copilot, OpenCode. On this machine that is Claude, through `npx`. | The order of `KNOWN_AGENTS`, or set `"acpAgent"`. |

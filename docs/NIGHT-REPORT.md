@@ -83,6 +83,18 @@ Status: in progress. This section is rewritten as the run goes on.
 - Checks at the last commit: 316 tests pass, the smoke test's 28 checks pass, `cargo clippy` and `cargo deny check` clean. The
   vendored crate's own test suite was not re-run after its two small changes.
 
+### May surprise you
+
+- Leaving a shell with Ctrl+D or `exit` right after a command that failed leaves the pane up with
+  "[process exited with code N]" until Enter. That is Windows Terminal's `closeOnExit: automatic`:
+  the shell exits with the status of its last command. `"closeOnExit": "always"` in
+  `profiles.defaults` turns it off.
+- The profile menu now also lists Claude Code, Codex, Gemini CLI and Grok (the programs themselves
+  in a tab). Hide any with `{ "name": "Grok", "hidden": true }`.
+- Ctrl+Shift+A, K, F, S, Z, X and / are now taken by the terminal (select all, clear, find, sidebar,
+  previous and next prompt, agent sessions). Any can be freed with `{ "keys": "…", "id": null }`.
+- The settings file is now reloaded when saved; before, a restart was needed.
+
 ### Found, not fixed
 
 - **Gemini does not get the "run this command" tool.** With Gemini the same failed-command request
