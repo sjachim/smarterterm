@@ -142,6 +142,9 @@ Mouse in a terminal:
 - Drag selects; double click selects a word, path or URL; triple click a line. Selecting also fills
   the primary selection, and middle click pastes it.
 - The wheel scrolls the history.
+- The right button opens a menu: copy, paste, split, close, the agent pane, the command palette.
+- Files dragged onto a terminal are pasted as their paths, quoted where a shell needs it; dragged
+  text is pasted as it is.
 - While a program uses the mouse itself (vim, htop, tmux), hold Shift to select text instead.
 
 Planned:

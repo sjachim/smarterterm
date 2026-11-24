@@ -301,6 +301,11 @@ pub(crate) fn new_terminal(tabs: &adw::TabView, command: &Command, options: &Ter
             close_pane(&tabs, &pane);
         }
     ));
+    pane.connect_context_menu(glib::clone!(
+        #[weak]
+        pane,
+        move |x, y| show_context_menu(&pane, x, y)
+    ));
     // Shell-integration marks go out as events: this is how tools learn that a command failed.
     pane.connect_shell_mark(glib::clone!(
         #[weak]
@@ -314,6 +319,46 @@ pub(crate) fn new_terminal(tabs: &adw::TabView, command: &Command, options: &Ter
         }
     ));
     Some(pane)
+}
+
+/// The menu of the secondary mouse button, at that position in a pane. Its entries are actions
+/// of the window (`win.run`, see [`open`]), carried out on the pane that was clicked.
+fn show_context_menu(pane: &TerminalView, x: f64, y: f64) {
+    let section = |actions: &[Action]| {
+        let menu = gio::Menu::new();
+        for action in actions {
+            let item = gio::MenuItem::new(Some(&action.title(&[])), None);
+            item.set_action_and_target_value(Some("win.run"), Some(&action.id().to_variant()));
+            menu.append_item(&item);
+        }
+        menu
+    };
+    let menu = gio::Menu::new();
+    menu.append_section(None, &section(&[Action::Copy, Action::Paste]));
+    menu.append_section(None, &section(&[Action::SplitPane(Side::Right), Action::SplitPane(Side::Down), Action::ClosePane]));
+    menu.append_section(None, &section(&[Action::OpenAgentPane, Action::TriggerAutofix, Action::CommandPalette]));
+
+    let popover = gtk::PopoverMenu::from_model(Some(&menu));
+    popover.set_parent(pane);
+    popover.set_has_arrow(false);
+    popover.set_halign(gtk::Align::Start);
+    popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    // The popover belongs to this one click. It is taken off the pane once it has closed and
+    // the chosen entry has run, and the keyboard goes back to the pane.
+    popover.connect_closed(glib::clone!(
+        #[weak]
+        pane,
+        move |popover| {
+            let popover = popover.clone();
+            glib::idle_add_local_once(move || {
+                popover.unparent();
+                if pane.is_visible() && pane.root().is_some() {
+                    pane.grab_focus();
+                }
+            });
+        }
+    ));
+    popover.popup();
 }
 
 /// Show in the status bar where the selected tab stands with a failed command: what the agent
@@ -971,6 +1016,18 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         ctx,
         move |_| trigger_autofix(&ctx)
     ));
+    // Any action by its id: what menus use.
+    let run_action = gio::SimpleAction::new("run", Some(glib::VariantTy::STRING));
+    run_action.connect_activate(glib::clone!(
+        #[weak]
+        ctx,
+        move |_, id| {
+            if let Some(action) = id.and_then(|v| v.get::<String>()).and_then(|id| Action::from_id(&id)) {
+                run(&ctx, action);
+            }
+        }
+    ));
+    window.add_action(&run_action);
 
     // Bound keys are looked at before the terminal sees them.
     let keys = gtk::EventControllerKey::new();

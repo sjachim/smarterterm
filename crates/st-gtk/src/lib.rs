@@ -86,6 +86,7 @@ type ExitCallback = Box<dyn Fn(u32)>;
 type TitleCallback = Box<dyn Fn(&str)>;
 type FocusCallback = Box<dyn Fn()>;
 type MarkCallback = Box<dyn Fn(&str)>;
+type MenuCallback = Box<dyn Fn(f64, f64)>;
 
 mod imp {
     use super::*;
@@ -131,6 +132,7 @@ mod imp {
         pub(super) on_title: RefCell<Option<TitleCallback>>,
         pub(super) on_focus: RefCell<Option<FocusCallback>>,
         pub(super) on_mark: RefCell<Option<MarkCallback>>,
+        pub(super) on_menu: RefCell<Option<MenuCallback>>,
     }
 
     impl Default for TerminalView {
@@ -163,6 +165,7 @@ mod imp {
                 on_title: RefCell::new(None),
                 on_focus: RefCell::new(None),
                 on_mark: RefCell::new(None),
+                on_menu: RefCell::new(None),
             }
         }
     }
@@ -205,6 +208,14 @@ mod imp {
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
             self.obj().fit_grid(width, height);
+            // A popover attached to the terminal (a context menu) is laid out by its parent.
+            let mut child = self.obj().first_child();
+            while let Some(widget) = child {
+                if let Some(popover) = widget.downcast_ref::<gtk::Popover>() {
+                    popover.present();
+                }
+                child = widget.next_sibling();
+            }
         }
 
         fn snapshot(&self, snapshot: &gtk::Snapshot) {
@@ -294,6 +305,17 @@ impl TerminalView {
     /// `"A"` prompt, `"B"` input, `"C"` command running, `"D;<exit code>"` command ended.
     pub fn connect_shell_mark(&self, f: impl Fn(&str) + 'static) {
         self.imp().on_mark.replace(Some(Box::new(f)));
+    }
+
+    /// Call `f` with the pointer position (widget pixels) when the secondary button is clicked
+    /// and the program is not handling the mouse itself: the place for a context menu.
+    pub fn connect_context_menu(&self, f: impl Fn(f64, f64) + 'static) {
+        self.imp().on_menu.replace(Some(Box::new(f)));
+    }
+
+    /// Whether any text is selected.
+    pub fn has_selection(&self) -> bool {
+        self.imp().selection.get().is_some()
     }
 
     /// Call `f` when the terminal receives keyboard focus.
@@ -689,6 +711,45 @@ impl TerminalView {
             }
         ));
         self.add_controller(scroll);
+
+        // Files and text dragged onto the terminal are pasted: files as their paths.
+        let drop = gtk::DropTarget::new(glib::Type::INVALID, gdk::DragAction::COPY);
+        drop.set_types(&[gdk::FileList::static_type(), String::static_type()]);
+        drop.connect_drop(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            #[upgrade_or]
+            false,
+            move |_, value, _, _| view.dropped(value)
+        ));
+        self.add_controller(drop);
+    }
+
+    /// Paste what was dropped on the terminal: the paths of files, quoted for a shell and
+    /// each followed by a space so that several read as arguments, or text as it is.
+    fn dropped(&self, value: &glib::Value) -> bool {
+        let text = if let Ok(files) = value.get::<gdk::FileList>() {
+            let paths: Vec<String> = files
+                .files()
+                .iter()
+                .map(|file| match file.path() {
+                    Some(path) => quote_for_shell(&path.to_string_lossy()),
+                    None => quote_for_shell(&file.uri()),
+                })
+                .collect();
+            if paths.is_empty() {
+                return false;
+            }
+            paths.join(" ") + " "
+        } else if let Ok(text) = value.get::<String>() {
+            text
+        } else {
+            return false;
+        };
+        self.grab_focus();
+        self.with_emulator(|e| e.paste(&text));
+        self.input_started();
+        true
     }
 
     fn focus_changed(&self, focused: bool) {
@@ -803,6 +864,12 @@ impl TerminalView {
             });
         } else if press.button == MouseButton::Left {
             self.selection_to_primary();
+        } else if press.button == MouseButton::Right
+            && let Some(show_menu) = self.imp().on_menu.borrow().as_ref()
+        {
+            // On release: a menu opened on the press would take the pointer away in the middle
+            // of the click.
+            show_menu(press.x, press.y);
         }
     }
 
@@ -938,5 +1005,27 @@ impl TerminalView {
             view.with_emulator(|e| e.paste(&text));
             view.input_started();
         });
+    }
+}
+
+/// `text` as one word of a shell command line: unchanged if it is made of characters no shell
+/// treats specially, otherwise in single quotes. Understood by bash, zsh, fish and other
+/// POSIX-like shells.
+pub fn quote_for_shell(text: &str) -> String {
+    let plain = !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c));
+    if plain { text.to_string() } else { format!("'{}'", text.replace('\'', r"'\''")) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quote_for_shell;
+
+    #[test]
+    fn paths_are_quoted_only_when_a_shell_would_misread_them() {
+        assert_eq!(quote_for_shell("/home/u/notes.txt"), "/home/u/notes.txt");
+        assert_eq!(quote_for_shell("/home/u/My Documents/a (1).pdf"), "'/home/u/My Documents/a (1).pdf'");
+        assert_eq!(quote_for_shell("it's $HOME"), r"'it'\''s $HOME'");
+        assert_eq!(quote_for_shell("~/x"), "'~/x'");
+        assert_eq!(quote_for_shell(""), "''");
     }
 }
