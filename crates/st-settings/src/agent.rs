@@ -18,26 +18,46 @@ pub struct KnownAgent {
     pub program: &'static str,
     /// The command that starts it speaking ACP on its standard input and output.
     pub acp_command: &'static str,
+    /// Whether upstream's helper knows the agent by this id. One it does not know is handed
+    /// to it as a custom agent (`custom:<id>`), which it runs just the same.
+    pub in_helper_registry: bool,
+}
+
+impl KnownAgent {
+    /// The id the helper is given for this agent.
+    fn helper_id(&self) -> String {
+        if self.in_helper_registry { self.id.to_string() } else { format!("custom:{}", self.id) }
+    }
 }
 
 /// The agents with built-in support, in the order they are tried when none is chosen.
 /// Commands are the ones upstream uses (its agent registry, pinned adapter versions included).
-pub const KNOWN_AGENTS: [KnownAgent; 5] = [
+pub const KNOWN_AGENTS: [KnownAgent; 6] = [
     KnownAgent {
         id: "claude",
         name: "Claude",
         program: "claude",
         acp_command: "npx -y @agentclientprotocol/claude-agent-acp@0.65.0",
+        in_helper_registry: true,
     },
     KnownAgent {
         id: "codex",
         name: "Codex",
         program: "codex",
         acp_command: "npx -y @agentclientprotocol/codex-acp@1.1.13",
+        in_helper_registry: true,
     },
-    KnownAgent { id: "gemini", name: "Gemini", program: "gemini", acp_command: "gemini --acp" },
-    KnownAgent { id: "copilot", name: "GitHub Copilot", program: "copilot", acp_command: "copilot --acp --stdio" },
-    KnownAgent { id: "opencode", name: "OpenCode", program: "opencode", acp_command: "opencode acp" },
+    KnownAgent { id: "gemini", name: "Gemini", program: "gemini", acp_command: "gemini --acp", in_helper_registry: true },
+    // Not in upstream's registry: xAI's own command-line agent speaks ACP on `agent stdio`.
+    KnownAgent { id: "grok", name: "Grok", program: "grok", acp_command: "grok agent stdio", in_helper_registry: false },
+    KnownAgent {
+        id: "copilot",
+        name: "GitHub Copilot",
+        program: "copilot",
+        acp_command: "copilot --acp --stdio",
+        in_helper_registry: true,
+    },
+    KnownAgent { id: "opencode", name: "OpenCode", program: "opencode", acp_command: "opencode acp", in_helper_registry: true },
 ];
 
 /// Where the agent pane docks.
@@ -106,14 +126,14 @@ impl AgentSettings {
                 if !installed(agent) {
                     return Err(format!("{} is selected but the `{}` command is not installed", agent.name, agent.program));
                 }
-                Ok(ResolvedAgent { id: agent.id.into(), name: agent.name.into(), command: with_model(agent.acp_command) })
+                Ok(ResolvedAgent { id: agent.helper_id(), name: agent.name.into(), command: with_model(agent.acp_command) })
             }
             None => {
                 let agent = KNOWN_AGENTS.iter().find(|a| installed(a)).ok_or_else(|| {
                     let programs: Vec<_> = KNOWN_AGENTS.iter().map(|a| a.program).collect();
                     format!("no agent is installed; smarterterm looks for {}", programs.join(", "))
                 })?;
-                Ok(ResolvedAgent { id: agent.id.into(), name: agent.name.into(), command: with_model(agent.acp_command) })
+                Ok(ResolvedAgent { id: agent.helper_id(), name: agent.name.into(), command: with_model(agent.acp_command) })
             }
         }
     }
@@ -140,6 +160,14 @@ mod tests {
         let agent = AgentSettings::default().resolve(&machine).unwrap();
         assert_eq!((agent.id.as_str(), agent.name.as_str()), ("codex", "Codex"));
         assert_eq!(agent.command, "npx -y @agentclientprotocol/codex-acp@1.1.13");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_agent_the_helper_does_not_know_is_passed_as_a_custom_one() {
+        let (machine, dir) = machine_with(&["grok"]);
+        let agent = AgentSettings { agent: Some("grok".into()), ..Default::default() }.resolve(&machine).unwrap();
+        assert_eq!((agent.id.as_str(), agent.name.as_str(), agent.command.as_str()), ("custom:grok", "Grok", "grok agent stdio"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

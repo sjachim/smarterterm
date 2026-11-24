@@ -431,7 +431,7 @@ authentication.
 | Anthropic | Claude Code through the ACP adapter |
 | OpenAI | Codex CLI through the ACP adapter |
 | Google | Gemini CLI, native ACP |
-| xAI | No first-party ACP agent confirmed **(unverified)**. Reach Grok through OpenCode (multi-provider) or through layer 2 |
+| xAI | The Grok CLI (`grok` 1.0.92) speaks ACP natively: `grok agent stdio`. Verified 2026-11-24 with one prompt in the agent pane; it is the known agent `"grok"`. Also reachable through OpenCode or layer 2 |
 | Any | GitHub Copilot CLI, OpenCode, `custom:<command>` |
 
 **Layer 2: a built-in agent**, `smarterterm-agent`, that is itself an ACP *agent* and talks straight
@@ -887,7 +887,8 @@ Upstream's chat helper runs docked under each tab's panes.
   hiding the pane is reported with `set_agent_state {pane_open}`, which is how the helper decides
   between answering in the pane and announcing `review`. `--no-autofix` unless `autoFixEnabled`.
 - **Verified on Xvfb**: a chat turn carrying the terminal's contents with the mock agent, with
-  Gemini CLI 0.68 (`gemini --acp`) and with Claude (`npx @agentclientprotocol/claude-agent-acp@0.65.0`);
+  Gemini CLI 0.68 (`gemini --acp`), Claude (`npx @agentclientprotocol/claude-agent-acp@0.65.0`), Codex
+  (`npx @agentclientprotocol/codex-acp@1.1.13`) and Grok CLI 1.0.92 (`grok agent stdio`);
   the whole failed-command sequence with the mock agent (`docs/screenshots/m5-fix-flow-mock.png`);
   no `wta` process left after `kill -9` of the terminal.
 - **Sides**: `agentPanePosition` docks the pane at the bottom (default), top, left or right; the tab's

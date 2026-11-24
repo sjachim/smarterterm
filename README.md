@@ -69,7 +69,7 @@ Protocol and to smarterterm through `stctl`.
 
 | Setting | Meaning |
 |---|---|
-| `"acpAgent"` | `"claude"`, `"codex"`, `"gemini"`, `"copilot"`, `"opencode"`, or `"custom:<name>"`. Without it, the first of these found installed. Claude and Codex run through their ACP adapters with `npx`. |
+| `"acpAgent"` | `"claude"`, `"codex"`, `"gemini"`, `"grok"`, `"copilot"`, `"opencode"`, or `"custom:<name>"`. Without it, the first of these found installed. Claude and Codex run through their ACP adapters with `npx`; the others speak ACP themselves. |
 | `"acpCustomCommand"` | The command line of a custom agent that speaks ACP on its standard input and output. |
 | `"acpModel"` | Passed to the agent as `--model`; not tried with a real agent yet. |
 | `"agentPanePosition"` | `"bottom"` (default), `"top"`, `"left"` or `"right"`: the side of the tab the pane docks on. |
@@ -78,8 +78,8 @@ Protocol and to smarterterm through `stctl`.
 | `"agentSessionManagement"` | `false` (default). `true` lets the helper install its hooks into the agents' own configuration (`~/.claude`, `~/.codex`, `~/.gemini`) to track their sessions. |
 
 Failures are noticed through shell integration (below), so this works in bash and zsh, and in fish
-and nushell, which emit the marks themselves. Checked so far with Gemini CLI 0.68 and with Claude
-through `@agentclientprotocol/claude-agent-acp`, on a private test display.
+and nushell, which emit the marks themselves. Checked so far, with one prompt each on a private
+test display: Gemini CLI 0.68, Claude and Codex through their adapters, and Grok CLI 1.0.92.
 
 ## Controlling it from the command line
 
