@@ -47,6 +47,10 @@ only being listened to.
   - One false alarm on the way: my new fish check made a later smoke check fail. Cause was the
     check itself (it left fish with a failing status, so the pane rightly stayed open), not the
     product. Fixed; 48 of 48 pass.
+- **Dragging a selection past the edge scrolls.** Hold the button with the pointer above or
+  below the pane and the view scrolls, the selection following; further out is faster. Verified
+  on a private display in both directions (`seq 1 300`, 74 and 86 lines selected from a pane of
+  26 rows); smoke check added.
 - **A slip, checked and harmless:** I ran the helper's own test suite once with the real home
   directory instead of a scratch one (its notes ask for a scratch home because some tests install
   hook bundles under the home). Result was the usual 3,026 pass / 90 fail. I then listed every file

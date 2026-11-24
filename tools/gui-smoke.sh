@@ -123,6 +123,9 @@ x type "echo out-one; echo out-two" key Return sleep 0.5 key ctrl+shift+o sleep 
 check "Ctrl+Shift+O selects the last command's output" is "$(DISPLAY=:$n xclip -o -selection clipboard)" "$(printf 'out-one\nout-two')"
 x type "seq 1 40" key Return sleep 0.5 key ctrl+shift+a sleep 0.3 key ctrl+shift+c sleep 0.3
 check "select all and copy put the history on the clipboard" sh -c "[ \$(DISPLAY=:$n xclip -o -selection clipboard | wc -l) -ge 40 ]"
+x type "seq 1 200" key Return sleep 0.5
+x move 300 300 down 1 sleep 0.1 move 300 200 sleep 0.1 move 300 20 sleep 1.5 move 300 200 sleep 0.2 up 1 sleep 0.2 key ctrl+shift+c sleep 0.3
+check "dragging a selection past the top edge scrolls the view" sh -c "DISPLAY=:$n xclip -o -selection clipboard > '$work/dragged'; grep -qx 150 '$work/dragged' && ! grep -q smoke-one '$work/dragged'"
 printf '\033]52;c;c21va2Utb3NjNTI=\007' > "$work/osc52"
 x type "cat $work/osc52" key Return sleep 0.6
 check "a program can set the clipboard (OSC 52)" sh -c "DISPLAY=:$n xclip -o -selection clipboard | grep -q smoke-osc52"

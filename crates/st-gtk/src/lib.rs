@@ -29,6 +29,8 @@ const INITIAL_COLS: usize = 80;
 const WHEEL_ROWS: f64 = 3.0;
 /// How long one batch of program output may be processed before the screen is repainted.
 const FEED_BUDGET: Duration = Duration::from_millis(8);
+/// How often the view scrolls while a selection is dragged beyond its top or bottom edge.
+const AUTOSCROLL_EVERY: Duration = Duration::from_millis(50);
 /// Half of the cursor's blink period.
 const BLINK_INTERVAL: Duration = Duration::from_millis(530);
 
@@ -199,6 +201,10 @@ mod imp {
         /// The text that was selected, to notice when the program overwrites it.
         pub(super) selected: RefCell<String>,
         pub(super) press: Cell<Option<Press>>,
+        /// Where the pointer is while a selection is being dragged, in widget pixels.
+        pub(super) drag_at: Cell<Option<(f64, f64)>>,
+        /// The timer that scrolls while the pointer is held beyond the top or bottom edge.
+        pub(super) autoscroll: RefCell<Option<glib::SourceId>>,
         /// Last pointer position in widget pixels.
         pub(super) pointer: Cell<(f64, f64)>,
         /// One texture per image on screen; `None` for data that could not be decoded.
@@ -253,6 +259,8 @@ mod imp {
                 selection: Cell::new(None),
                 selected: RefCell::new(String::new()),
                 press: Cell::new(None),
+                drag_at: Cell::new(None),
+                autoscroll: RefCell::new(None),
                 pointer: Cell::new((0.0, 0.0)),
                 textures: RefCell::new(HashMap::new()),
                 rows: RefCell::new(HashMap::new()),
@@ -1349,10 +1357,49 @@ impl TerminalView {
             if head != press.anchor || imp.selection.get().is_some() {
                 self.set_selection(Some((press.anchor, head)));
             }
+            // Held beyond the top or bottom edge, the view scrolls and the selection follows.
+            imp.drag_at.set(Some((x, y)));
+            if (y < 0.0 || y >= f64::from(self.height())) && imp.autoscroll.borrow().is_none() {
+                let view = self.downgrade();
+                let timer = glib::timeout_add_local(AUTOSCROLL_EVERY, move || match view.upgrade() {
+                    Some(view) if view.autoscroll() => glib::ControlFlow::Continue,
+                    Some(view) => {
+                        // Returning Break ends the timer; only forget it.
+                        view.imp().autoscroll.take();
+                        glib::ControlFlow::Break
+                    }
+                    None => glib::ControlFlow::Break,
+                });
+                imp.autoscroll.replace(Some(timer));
+            }
         }
     }
 
+    /// One step of scrolling during a drag. Returns false when there is nothing more to do:
+    /// the button was released, or the pointer is back inside.
+    fn autoscroll(&self) -> bool {
+        let imp = self.imp();
+        let (Some(press), Some((x, y))) = (imp.press.get(), imp.drag_at.get()) else { return false };
+        let height = f64::from(self.height());
+        let beyond = if y < 0.0 {
+            y
+        } else if y >= height {
+            y - height + 1.0
+        } else {
+            return false;
+        };
+        // Faster the further out the pointer is: a line per step at the edge, up to ten.
+        let lines = (1.0 + beyond.abs() / 20.0).min(10.0) as isize;
+        self.scroll_by(if beyond < 0.0 { lines } else { -lines });
+        self.set_selection(Some((press.anchor, self.point_at(x, y))));
+        true
+    }
+
     fn button_released(&self) {
+        self.imp().drag_at.set(None);
+        if let Some(timer) = self.imp().autoscroll.take() {
+            timer.remove();
+        }
         let Some(press) = self.imp().press.take() else { return };
         if press.reported {
             let (col, row) = press.cell;
