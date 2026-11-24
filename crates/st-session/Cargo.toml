@@ -1,0 +1,19 @@
+[package]
+name = "st-session"
+description = "smarterterm's session host: programs that keep running on their PTY while no window is attached"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "sthost"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+# Only `setsid`, so that a host outlives the terminal it was started from.
+nix.workspace = true
+st-core = { path = "../st-core" }
+st-pty = { path = "../st-pty" }

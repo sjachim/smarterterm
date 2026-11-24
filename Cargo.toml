@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/st-core", "crates/st-pty", "crates/st-settings", "crates/st-proto", "crates/st-gtk", "crates/st-app", "crates/stctl", "crates/st-rich", "crates/stex"]
+members = ["crates/st-core", "crates/st-pty", "crates/st-settings", "crates/st-proto", "crates/st-gtk", "crates/st-app", "crates/stctl", "crates/st-rich", "crates/stex", "crates/st-session"]
 # Upstream's agent orchestrator, vendored. It is its own Cargo package with its own lock file and is
 # built from its directory; see vendor/intelligent-terminal/VENDORED.md.
 exclude = ["vendor"]
@@ -40,3 +40,6 @@ ratex-types = "=0.1.16"
 png = "0.17"
 base64 = "0.22"
 nix = { version = "0.29", default-features = false, features = ["poll", "process", "term"] }
+# Same repository and commit as wezterm-term, which already builds it. st-core needs the name of
+# the keyboard encoding type the engine returns, to write a terminal's state out as a snapshot.
+termwiz = { version = "0.24.0", git = "https://github.com/wezterm/wezterm", rev = "89e01990a5ad0b30e67d84d68b2fc4ad4eb71276", default-features = false }

@@ -18,9 +18,11 @@ use wezterm_term::{
 
 mod commands;
 mod search;
+mod snapshot;
 
 pub use commands::CommandBlock;
 pub use search::{Match, SEARCH_MATCH_LIMIT, SearchError, SearchQuery};
+pub use snapshot::Snapshot;
 
 /// Name reported to programs that ask which terminal they run in (XTVERSION).
 pub const TERM_PROGRAM: &str = "smarterterm";

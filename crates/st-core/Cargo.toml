@@ -11,5 +11,7 @@ publish.workspace = true
 # The engine's clipboard interface returns anyhow's result type.
 anyhow.workspace = true
 regex.workspace = true
+# Only for the type of the keyboard encoding, which wezterm-term returns but does not re-export.
+termwiz.workspace = true
 wezterm-surface.workspace = true
 wezterm-term.workspace = true
