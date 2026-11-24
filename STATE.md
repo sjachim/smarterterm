@@ -1,5 +1,5 @@
 # STATE — smarterterm (Intelligent Terminal for Ubuntu, GTK4 + Rust)
-Updated: 2026-11-24 (afternoon run) · by Claude Code (Fable 5.2)
+Updated: 2026-11-24 (evening) · by Claude Code (Fable 5.2)
 
 ## Goal
 A Linux (Ubuntu first) terminal emulator in Rust + GTK4 that matches Microsoft's Intelligent Terminal
@@ -21,10 +21,11 @@ fixes on 2026-11-24: the session now starts in the pane's folder, and the helper
 permission request for its own tool). Search, prompt jumping, a right-click
 menu, drag and drop, `closeOnExit`, live settings reload, OSC 52/9/777/8, a sidebar, Python and IPython
 prompt integration, LaTeX formulas (`stex`), Markdown (`stmd`), program status (OSC 7501), layout restore
-and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode) were added in the night of
+and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode; also from `tmux -CC` typed in a
+pane, locally or over `ssh -t`) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-377 tests and the 56 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+383 tests and the 61 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -44,8 +45,9 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
    Szymon trying it on the real desktop.
 3. Settings window, what is left: changing keys in the window (they are listed, not edited), a colour
    scheme editor, adding and removing profiles.
-4. tmux, beyond the first version: a session picker, `tmux -CC` typed in a pane (and so over SSH), flow
-   control is done (`pause-after` 10 s, paused panes resumed with a fresh screen).
+4. tmux, what is left: more than one session at a time (a second `tmux -CC` is detached at once), `-CC` in a
+   hosted pane (`keepSessionsRunning`: its output does not pass the detector), a setting to turn the
+   detection off. Done: session picker, flow control, `tmux -CC` typed in a pane (also over `ssh -t`).
 5. Hosted sessions, beyond the first version (`st-app/src/hosted.rs`): a list of background sessions
    (sidebar), per-tab "keep running" as upstream has it, what to show for a session another window took,
    images in snapshots, signal handling and a peer check in `sthost` (spike D's open questions).
@@ -310,6 +312,11 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-24 tmux -CC typed in a pane (also at the end of `ssh -t`): its session opens as tabs, the pane
+  becomes the gateway (a notice; Escape detaches; shell back afterwards). `st_core::control_mode::Gate`
+  splits the pane's output; the keyboard is held back from the PTY meanwhile. Verified on Xvfb, also
+  behind `script` (an extra PTY layer as ssh adds), a second -CC while one shows, and a killed client.
+  5 smoke checks (61). Not tried over a real ssh connection.
 - 2026-11-24 (evening) tmux flow control: `pause-after=10` on attach; a `%pause` is answered by `continue`
   and the pane's screen fetched again (`Update::Resynced`). Smoke check pauses the pane from outside.
 - 2026-11-24 (evening) tmux output is taken in batches on the main loop (8 ms, one feed per pane per batch).

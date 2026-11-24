@@ -508,6 +508,14 @@ pub(crate) fn new_terminal(tabs: &adw::TabView, command: &Command, options: &Ter
 /// Connect a terminal to the window it is in: titles, focus, the menu, notifications, what
 /// happens when its program ends. For any terminal that becomes a pane, whatever it shows.
 pub(crate) fn wire_terminal(tabs: &adw::TabView, pane: &TerminalView) {
+    // `tmux -CC` typed in the pane, here or over ssh: its session opens as tabs.
+    pane.connect_control_mode(glib::clone!(
+        #[weak]
+        tabs,
+        #[weak]
+        pane,
+        move |event| crate::tmux::control_event(&tabs, &pane, event)
+    ));
     // A tab shows the title of the pane that has the focus.
     pane.connect_title_changed(glib::clone!(
         #[weak]

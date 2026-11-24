@@ -248,7 +248,12 @@ exit. The time in every `%begin` is this machine's clock.
 ## 10. Not done
 
 - Nothing above the protocol: no domain, no widgets, no key or mouse mapping.
-- `ssh` transport and a PTY transport for `-CC`: the hooks are there (`from_streams`), no code.
+- `ssh` transport of our own (`ssh host tmux -C`, pipes): not done. `tmux -CC` typed in a pane, also
+  at the end of `ssh -t`, is done (2026-11-24): `st_core::control_mode::Gate` splits the pane's output
+  at `ESC P 1000 p` / `ESC \\`, and the protocol half goes to `Session::from_streams` with the pane's
+  PTY as tmux's input. tmux never prints a raw ESC inside the protocol, so the first `ESC \\` is the
+  end. A client that dies without it (killed, broken connection) shows up as a line that does not
+  start with `%`, which ends control mode on our side.
 - Subscriptions (`refresh-client -B`), `%subscription-changed`, `%paste-buffer-*`, `%message`,
   `%config-error`: reported as `Notification::Other`.
 - tmux older than 3.6a has not been run. The parser also accepts `%session-renamed NAME` without

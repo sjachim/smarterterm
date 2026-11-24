@@ -16,6 +16,7 @@ use wezterm_term::{
     TerminalConfiguration, TerminalSize, Underline,
 };
 
+pub mod control_mode;
 mod commands;
 mod search;
 mod snapshot;

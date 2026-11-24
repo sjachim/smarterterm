@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session && tools/build-wta.sh --release   #
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 56 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 61 checks
 ```
 
 To have it in the applications menu, `tools/install-local.sh` copies the release programs into
@@ -236,10 +236,15 @@ whole session; what it printed in between is skipped. Closing such a tab, or the
 running in tmux, and attaching again shows them with their history. This is tmux's control mode,
 the same mechanism iTerm2 uses.
 
+The other way in is to type `tmux -CC` in a pane, with whatever else you would give tmux
+(`tmux -CC new -A -s work`, `tmux -CC attach`), also on another machine: `ssh -t host tmux -CC attach`.
+The session opens as tabs as above, and the pane you typed it in says so; Escape in that pane
+detaches, and the shell is back once tmux has gone.
+
 ![A tmux session as a tab with two panes](docs/screenshots/m8-tmux-tabs.png)
 
-First version: one session at a time, on this machine's tmux only; no mouse resizing of tmux
-panes, no copy mode. Inline images and shell-integration marks pass through tmux
+Limits: one session at a time (a second `tmux -CC` is detached at once); no copy mode;
+`tmux -CC` is not recognised in a pane kept by a session host (`keepSessionsRunning`). Inline images and shell-integration marks pass through tmux
 only as far as tmux lets them.
 
 ## The Python prompt

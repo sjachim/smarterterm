@@ -3,6 +3,29 @@
 What happened while Szymon was away. Newest run first. Each entry says what was done, how it was
 verified, what failed or is unverified, and what needs him.
 
+## Evening, 2026-11-24 from 19:30: tmux -CC in a pane
+
+Szymon picked this over the key editor.
+
+- **`tmux -CC` typed in any pane opens its session as tabs**, also at the end of `ssh -t`, as
+  iTerm2 does. The pane's output is split at the sequence tmux opens control mode with
+  (`ESC P 1000 p`) and the one it closes it with (`ESC \`): the part between goes to the same
+  tmux client "Attach to tmux" uses, with the pane's PTY as tmux's input. Meanwhile the pane
+  shows one line ("the session is shown in its own tabs. Esc here detaches"), the keyboard no
+  longer reaches the PTY (tmux would read keys as commands), and Escape detaches. Once tmux has
+  gone the pane is the shell's again and gets the focus.
+- Verified on a private display with a private tmux server: plain `tmux -CC new`, the same behind
+  `script` (an extra pseudo-terminal, the way `ssh -t` adds one), a second `tmux -CC` while one
+  is shown (detached at once with a notice), and a client killed with SIGKILL, which never
+  sends its closing sequence (the tabs close, the pane comes back, typing works). 5 smoke checks,
+  61 in all, all pass; 6 unit tests for the splitter, including every way two reads can cut a
+  session. Output speed unchanged in a release build (`seq 1 3000000` 1.75 s, was 1.7 s).
+- **Not verified:** a real `ssh -t` to another machine (none at hand that I may use); tmux older
+  than 3.6a.
+- **Needs you:** two new rows in `docs/OPEN-QUESTIONS.md`. The detection reacts to the sequence
+  whoever prints it, so `cat` of a file that holds it would make us send tmux commands into the
+  pane (as iTerm2 would). Also a second `tmux -CC` while one session is shown gets detached.
+
 ## Evening run, 2026-11-24 from 17:00
 
 Szymon answered "Yes, carry on" to settings window rows and tmux extras.

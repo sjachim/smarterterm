@@ -3,12 +3,15 @@
 //! [`TerminalView`] runs a program on a PTY, keeps an [`st_core::Emulator`] fed with its output,
 //! and paints the grid with GSK render nodes and Pango text.
 
+mod control;
 mod render;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
@@ -19,6 +22,10 @@ use st_core::{Emulator, GridSize, Key, Modifiers, MouseAction, MouseButton, Poin
 pub use st_core::{CursorShape, Options as EmulatorOptions, Palette, ProgramState, ProgramStatus, Rgb, SearchQuery};
 use st_core::{Match, SEARCH_MATCH_LIMIT};
 use st_pty::{Command, Pty, PtyGeometry, Spawned};
+
+pub use control::{ControlClient, ControlEvent};
+use control::{ProgramInput, Switch};
+use st_core::control_mode::{Gate, Piece};
 
 const DEFAULT_FONT: &str = "Monospace 11";
 const MIN_FONT_PT: i32 = 6;
@@ -150,6 +157,15 @@ type FocusCallback = Box<dyn Fn()>;
 type MarkCallback = Box<dyn Fn(&str)>;
 type MenuCallback = Box<dyn Fn(f64, f64)>;
 type AttentionCallback = Box<dyn Fn(Option<(&str, &str)>)>;
+type ControlCallback = Box<dyn Fn(ControlEvent)>;
+
+/// What the thread reading a program's output hands to the main loop, in order.
+enum Chunk {
+    Output(Vec<u8>),
+    /// A tmux control-mode client has started; this is what it prints.
+    ControlStarted(std::io::PipeReader),
+    ControlEnded,
+}
 
 /// A search and what it found.
 pub(crate) struct Search {
@@ -237,6 +253,12 @@ mod imp {
         pub(super) ended: Cell<bool>,
         /// The search being shown, if the search box is open on this terminal.
         pub(super) search: RefCell<Option<Search>>,
+        /// The program's input, shared with a control-mode client it starts.
+        pub(super) program_input: RefCell<Option<ProgramInput>>,
+        pub(super) switch: Arc<Switch>,
+        /// The program runs a tmux control-mode client, whose session is shown elsewhere.
+        pub(super) control: Cell<bool>,
+        pub(super) on_control: RefCell<Option<ControlCallback>>,
     }
 
     impl Default for TerminalView {
@@ -283,6 +305,10 @@ mod imp {
                 killed: Cell::new(false),
                 ended: Cell::new(false),
                 search: RefCell::new(None),
+                program_input: RefCell::new(None),
+                switch: Arc::new(Switch::default()),
+                control: Cell::new(false),
+                on_control: RefCell::new(None),
             }
         }
     }
@@ -408,8 +434,10 @@ impl TerminalView {
         imp.keep_open.set(options.keep_open);
 
         let Spawned { pty, output, input } = st_pty::spawn(&command, pty_geometry(rows, cols, m))?;
+        let input = ProgramInput::new(input);
+        imp.program_input.replace(Some(input.clone()));
         let emulator =
-            Emulator::with_options(grid_size(rows, cols, m), input, options.emulator.clone());
+            Emulator::with_options(grid_size(rows, cols, m), Box::new(input), options.emulator.clone());
         imp.session.replace(Some(Session { emulator, backend: Box::new(pty) }));
         view.start_reading(output);
         Ok(view)
@@ -436,7 +464,7 @@ impl TerminalView {
 
     /// Output of what an [attached](Self::attach) terminal shows, in the order it was produced.
     pub fn feed_output(&self, bytes: &[u8]) {
-        let (_, nothing_waiting) = async_channel::bounded::<Vec<u8>>(1);
+        let (_, nothing_waiting) = async_channel::bounded::<Chunk>(1);
         self.feed(bytes, &nothing_waiting);
     }
 
@@ -964,14 +992,63 @@ impl TerminalView {
     fn start_reading(&self, mut output: Box<dyn Read + Send>) {
         // Bounded, so a program that prints faster than we can parse is slowed down by the
         // kernel's PTY buffer instead of filling memory.
-        let (tx, rx) = async_channel::bounded::<Vec<u8>>(32);
+        let (tx, rx) = async_channel::bounded::<Chunk>(32);
+        let switch = Arc::clone(&self.imp().switch);
         std::thread::Builder::new()
             .name("pty-reader".into())
             .spawn(move || {
                 let mut buf = vec![0u8; 64 * 1024];
+                let mut gate = Gate::new();
+                // Where a control-mode client's output goes while it runs.
+                let mut client: Option<std::io::PipeWriter> = None;
                 // Reading fails with EIO once the program has exited.
                 while let Ok(n) = output.read(&mut buf) {
-                    if n == 0 || tx.send_blocking(buf[..n].to_vec()).is_err() {
+                    if n == 0 {
+                        break;
+                    }
+                    if switch.abandon.swap(false, Ordering::SeqCst) && gate.abandon() {
+                        client = None;
+                    }
+                    if !gate.in_control_mode() && !switch.enabled.load(Ordering::SeqCst) {
+                        if tx.send_blocking(Chunk::Output(buf[..n].to_vec())).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    let mut screen = Vec::new();
+                    let mut chunks = Vec::new();
+                    for piece in gate.split(&buf[..n]) {
+                        match piece {
+                            Piece::Terminal(bytes) => screen.extend_from_slice(bytes),
+                            Piece::Started => {
+                                if !screen.is_empty() {
+                                    chunks.push(Chunk::Output(std::mem::take(&mut screen)));
+                                }
+                                if let Ok((reader, writer)) = std::io::pipe() {
+                                    client = Some(writer);
+                                    chunks.push(Chunk::ControlStarted(reader));
+                                }
+                            }
+                            // Protocol nobody reads any more (the client was let go) is dropped
+                            // until its end, rather than shown.
+                            Piece::Control(bytes) => {
+                                if client.as_mut().is_some_and(|client| client.write_all(bytes).is_err()) {
+                                    client = None;
+                                }
+                            }
+                            Piece::Ended => {
+                                client = None;
+                                if !screen.is_empty() {
+                                    chunks.push(Chunk::Output(std::mem::take(&mut screen)));
+                                }
+                                chunks.push(Chunk::ControlEnded);
+                            }
+                        }
+                    }
+                    if !screen.is_empty() {
+                        chunks.push(Chunk::Output(screen));
+                    }
+                    if chunks.into_iter().any(|chunk| tx.send_blocking(chunk).is_err()) {
                         break;
                     }
                 }
@@ -982,7 +1059,20 @@ impl TerminalView {
         glib::spawn_future_local(async move {
             while let Ok(chunk) = rx.recv().await {
                 let Some(view) = view.upgrade() else { return };
-                view.feed(&chunk, &rx);
+                let mut next = Some(chunk);
+                while let Some(chunk) = next.take() {
+                    next = match chunk {
+                        Chunk::Output(bytes) => view.feed(&bytes, &rx),
+                        Chunk::ControlStarted(reader) => {
+                            view.control_started(reader);
+                            None
+                        }
+                        Chunk::ControlEnded => {
+                            view.control_ended();
+                            None
+                        }
+                    };
+                }
             }
             if let Some(view) = view.upgrade() {
                 view.program_exited();
@@ -990,18 +1080,75 @@ impl TerminalView {
         });
     }
 
-    fn feed(&self, first: &[u8], rx: &async_channel::Receiver<Vec<u8>>) {
+    fn control_started(&self, reader: std::io::PipeReader) {
         let imp = self.imp();
+        let Some(input) = imp.program_input.borrow().clone() else { return };
+        input.hold(true);
+        imp.control.set(true);
+        let client = ControlClient { output: Box::new(reader), input: Box::new(input.for_client()) };
+        if let Some(f) = imp.on_control.borrow().as_ref() {
+            f(ControlEvent::Started(client));
+        }
+    }
+
+    fn control_ended(&self) {
+        let imp = self.imp();
+        if !imp.control.replace(false) {
+            return;
+        }
+        if let Some(input) = imp.program_input.borrow().as_ref() {
+            input.hold(false);
+        }
+        if let Some(f) = imp.on_control.borrow().as_ref() {
+            f(ControlEvent::Ended);
+        }
+    }
+
+    /// Show what tmux control-mode clients started by the program print to `f` instead of
+    /// the screen (see [`ControlEvent`]). Without this, their protocol is shown as text.
+    pub fn connect_control_mode(&self, f: impl Fn(ControlEvent) + 'static) {
+        self.imp().on_control.replace(Some(Box::new(f)));
+        self.imp().switch.enabled.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the program runs a tmux control-mode client.
+    pub fn in_control_mode(&self) -> bool {
+        self.imp().control.get()
+    }
+
+    /// Take the terminal back from a control-mode client that has not said it ended, as
+    /// when the connection to it broke: what the program prints next is shown again, and the
+    /// keyboard reaches it. No [`ControlEvent::Ended`] follows.
+    pub fn leave_control_mode(&self) {
+        let imp = self.imp();
+        if !imp.control.replace(false) {
+            return;
+        }
+        imp.switch.abandon.store(true, Ordering::SeqCst);
+        if let Some(input) = imp.program_input.borrow().as_ref() {
+            input.hold(false);
+        }
+    }
+
+    /// Feed output to the emulator, with whatever more is already waiting. Something other
+    /// than output that was found waiting is returned, to be handled next.
+    fn feed(&self, first: &[u8], rx: &async_channel::Receiver<Chunk>) -> Option<Chunk> {
+        let imp = self.imp();
+        let mut held = None;
         let (new_title, moved, marks, requests) = {
             let mut session = imp.session.borrow_mut();
-            let Some(session) = session.as_mut() else { return };
+            let session = session.as_mut()?;
             session.emulator.feed(first);
             // Take whatever else is already waiting, up to a time budget, so that a flood of
             // output costs one repaint per budget instead of one per chunk.
             let started = Instant::now();
             while started.elapsed() < FEED_BUDGET {
                 match rx.try_recv() {
-                    Ok(chunk) => session.emulator.feed(&chunk),
+                    Ok(Chunk::Output(chunk)) => session.emulator.feed(&chunk),
+                    Ok(other) => {
+                        held = Some(other);
+                        break;
+                    }
                     Err(_) => break,
                 }
             }
@@ -1073,6 +1220,7 @@ impl TerminalView {
             }
         }
         self.queue_draw();
+        held
     }
 
     fn program_exited(&self) {
@@ -1552,6 +1700,14 @@ impl TerminalView {
                 || (mods.ctrl && matches!(keyval, gdk::Key::d | gdk::Key::D));
             if dismiss && let Some(f) = self.imp().on_dismiss.borrow().as_ref() {
                 f();
+            }
+            return glib::Propagation::Stop;
+        }
+        // tmux reads the program's input as commands: the only key that means something
+        // asks to leave its session.
+        if self.imp().control.get() {
+            if keyval == gdk::Key::Escape && let Some(f) = self.imp().on_control.borrow().as_ref() {
+                f(ControlEvent::Escape);
             }
             return glib::Propagation::Stop;
         }

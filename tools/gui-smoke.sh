@@ -54,6 +54,10 @@ shell_panes() { # the panes that are not agent panes: those a layout remembers
 pane_id() { # pane_id shell|agent [index]
     st --json list-panes | python3 -I -c "import sys,json; p=[p['session_id'] for p in json.load(sys.stdin)['panes'] if p['is_agent_pane']==('$1'=='agent')]; print(p[${2:-0}])"
 }
+focused_pane() { # the active pane of the tab in view
+    local tab; tab=$(st --json list-tabs | python3 -I -c "import sys,json; d=json.load(sys.stdin); d=d['tabs'] if isinstance(d,dict) else d; print([t['tab_id'] for t in d if t['is_active']][0])")
+    st --json list-panes | python3 -I -c "import sys,json; p=[p for p in json.load(sys.stdin)['panes'] if str(p['tab_id'])=='$tab' and not p['is_agent_pane']]; print(([q for q in p if q['is_active']] or p)[0]['session_id'])"
+}
 screen_has() { st capture-pane ${2:+-t "$2"} -l 400 | grep -qF -- "$1"; }
 events_have() { grep -qF -- "$1" "$work/events.jsonl"; }
 is() { [ "$1" = "$2" ]; }
@@ -279,6 +283,20 @@ if command -v tmux >/dev/null; then
     tm kill-server; sleep 1.5
     check "the tabs go when the session ends" is "$(count tabs)" "$tabs_before"
     x click 300 200 sleep 0.3
+
+    # `tmux -CC` typed in a pane, behind a second terminal as at the end of `ssh -t` (script
+    # stands in for ssh). The pane is the gateway: Escape in it detaches.
+    gateway=$(focused_pane)
+    x type "script -qfc 'tmux -S $work/tmux.sock -CC new -A -s typed' /dev/null" key Return sleep 4
+    check "tmux -CC typed in a pane opens the session as a tab" is "$(count tabs)" $((tabs_before + 1))
+    check "and the pane says so instead of showing the protocol" sh -c "'$bin/stctl' capture-pane -t '$gateway' | grep -q 'shown in its own tabs' && ! '$bin/stctl' capture-pane -t '$gateway' | grep -q '%begin'"
+    x type "echo typed-via-cc" key Return sleep 1
+    check "typing reaches that session" sh -c "tmux -S '$work/tmux.sock' capture-pane -p -t typed | grep -q '^typed-via-cc'"
+    x key ctrl+Page_Up sleep 0.6 key Escape sleep 2.5
+    check "Escape in the pane detaches: the tab goes, the session stays" is "$(count tabs)/$(tm list-clients | wc -l)/$(tm ls | grep -c typed)" "$tabs_before/0/1"
+    x type "echo shell-is-back" key Return sleep 0.6
+    check "and the pane is the shell's again" screen_has "shell-is-back" "$gateway"
+    tm kill-server; sleep 0.5
 fi
 
 # ---- the layout comes back ----

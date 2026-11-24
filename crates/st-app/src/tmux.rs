@@ -7,6 +7,11 @@
 //!
 //! A worker thread owns the connection and passes what tmux says to the main loop; what the
 //! user types goes straight to tmux from whichever thread has it.
+//!
+//! The connection is a tmux client of our own ("Attach to tmux"), or one the user started in a
+//! pane with `tmux -CC`, also on another machine at the end of `ssh -t`. That pane is then the
+//! gateway: it shows a line saying where the session went, Escape in it detaches, and it shows
+//! the shell again once tmux has gone.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -16,7 +21,7 @@ use std::time::Duration;
 use adw::prelude::*;
 use gtk::glib;
 
-use st_gtk::{Backend, TerminalOptions, TerminalView};
+use st_gtk::{Backend, ControlClient, ControlEvent, TerminalOptions, TerminalView};
 use st_settings::Settings;
 use st_tmux::{
     Attach, Config, Event, Handle, Layout, LayoutKind, Notification, PaneId, PaneState, Server, Session, Snapshot, WindowId,
@@ -55,6 +60,8 @@ struct Client {
     size: (u32, u32),
     /// A window was asked for from this terminal: when it comes, its tab is the one to show.
     awaiting_window: bool,
+    /// The pane whose program is the tmux client, when the user started it there.
+    gateway: Option<glib::WeakRef<TerminalView>>,
 }
 
 /// What the main loop asks of the worker, which alone may wait for tmux's answers.
@@ -233,14 +240,76 @@ fn attach_to(tabs: &adw::TabView, settings: &Settings, name: &str) {
     let mut config = Config::new(server(), Attach::NewOrExisting { name: name.into() });
     let size = client_size(tabs, &options);
     config.size = Some(size);
-    let session = match Session::spawn(&config) {
-        Ok(session) => session,
-        Err(err) => return say(tabs, &format!("tmux could not be started: {err}")),
-    };
+    match Session::spawn(&config) {
+        Ok(session) => start(tabs, options, session, size, None),
+        Err(err) => say(tabs, &format!("tmux could not be started: {err}")),
+    }
+}
+
+/// What happens to a pane's program as a tmux control-mode client (`tmux -CC`).
+pub fn control_event(tabs: &adw::TabView, pane: &TerminalView, event: ControlEvent) {
+    let is_gateway = |client: &Client| client.gateway.as_ref().and_then(|gateway| gateway.upgrade()).as_ref() == Some(pane);
+    match event {
+        ControlEvent::Started(ControlClient { output, mut input }) => {
+            if CLIENT.with_borrow(|client| client.is_some()) {
+                // One session at a time: this one is left at once, and what it says on the
+                // way out is read so that its end reaches the pane.
+                std::thread::spawn(move || std::io::copy(&mut { output }, &mut std::io::sink()));
+                input.write_all(format!("{}\n", commands::detach()).as_bytes()).ok();
+                return say(tabs, "tmux: a session is already shown in tabs, so the one started in this pane was detached");
+            }
+            let settings = window::current_settings();
+            // The tabs look like the pane the session came from.
+            let name = pane.profile();
+            let profile = settings.profiles.iter().find(|profile| profile.name == name).unwrap_or(settings.default_profile());
+            let options = window::options_for(&settings, profile);
+            let size = client_size(tabs, &options);
+            match Session::from_streams(output, input) {
+                Ok(session) => {
+                    pane.feed_output(GATEWAY_NOTICE.as_bytes());
+                    start(tabs, options, session, size, Some(pane));
+                }
+                Err(err) => {
+                    pane.leave_control_mode();
+                    say(tabs, &format!("tmux could not be shown: {err}"));
+                }
+            }
+        }
+        ControlEvent::Escape => {
+            if CLIENT.with_borrow(|client| client.as_ref().is_some_and(is_gateway)) {
+                detach(None);
+            }
+            // A client that does not answer (the connection to it broke) is let go after a while.
+            glib::timeout_add_local_once(
+                LEAVE_AFTER,
+                glib::clone!(
+                    #[weak]
+                    pane,
+                    move || {
+                        if pane.in_control_mode() {
+                            pane.leave_control_mode();
+                            pane.feed_output(b"\r\n[tmux did not answer; the pane was taken back]\r\n");
+                        }
+                    }
+                ),
+            );
+        }
+        // The worker sees the end of the client's output too, and closes the tabs.
+        ControlEvent::Ended => {}
+    }
+}
+
+/// What the pane that runs `tmux -CC` shows while its session is in tabs.
+const GATEWAY_NOTICE: &str = "\r\n\x1b[2m[tmux: the session is shown in its own tabs. Esc here detaches; it keeps running.]\x1b[0m\r\n";
+/// How long a control-mode client may take to leave when asked before its pane is taken back.
+const LEAVE_AFTER: Duration = Duration::from_secs(3);
+
+/// Show the session a tmux client is attached to, in tabs of `tabs`.
+fn start(tabs: &adw::TabView, options: TerminalOptions, session: Session, size: (u32, u32), gateway: Option<&TerminalView>) {
     let handle = session.handle();
     let (requests, for_worker) = std::sync::mpsc::channel();
     let (updates, incoming) = async_channel::unbounded();
-    let spawned = std::thread::Builder::new().name("tmux-client".into()).spawn(move || worker(session, for_worker, updates));
+    let spawned = std::thread::Builder::new().name("tmux-client".into()).spawn(move || worker(session, size, for_worker, updates));
     if spawned.is_err() {
         return say(tabs, "tmux could not be attached: no thread for it");
     }
@@ -254,6 +323,7 @@ fn attach_to(tabs: &adw::TabView, settings: &Settings, name: &str) {
         active: HashMap::new(),
         size,
         awaiting_window: false,
+        gateway: gateway.map(|pane| pane.downgrade()),
     }));
     glib::spawn_future_local(async move {
         while let Ok(first) = incoming.recv().await {
@@ -321,8 +391,14 @@ fn feed_panes(output: &mut Vec<(PaneId, Vec<u8>)>) {
 
 /// The connection's own thread: the first picture of the session, then tmux's notifications
 /// as they come, with the main loop's requests answered in between.
-fn worker(mut session: Session, requests: std::sync::mpsc::Receiver<Request>, updates: async_channel::Sender<Update>) {
+fn worker(mut session: Session, size: (u32, u32), requests: std::sync::mpsc::Receiver<Request>, updates: async_channel::Sender<Update>) {
     let send = |update: Update| updates.send_blocking(update).is_ok();
+    // The size first, so that the panes are captured as they will be shown. A client that
+    // came from a pane would otherwise have that pane's size.
+    if let Err(err) = session.call(&commands::client_size(size.0, size.1)) {
+        send(Update::Closed(err.to_string()));
+        return;
+    }
     match session.snapshot(HISTORY) {
         Ok(snapshot) => {
             if !send(Update::Started(Box::new(snapshot))) {
@@ -441,6 +517,18 @@ fn said(notification: Notification) {
         return;
     }
     match notification {
+        // Every line tmux prints outside a reply is a notification. Plain text means the
+        // client in a pane has gone without leaving control mode (killed, or the connection
+        // behind it broke) and this is what the pane printed next: it gets its screen back.
+        Notification::Other { name, rest } if name.is_empty() => {
+            let gateway = CLIENT.with_borrow(|client| client.as_ref().and_then(|client| client.gateway.as_ref()?.upgrade()));
+            let Some(gateway) = gateway else { return };
+            gateway.leave_control_mode();
+            gateway.feed_output(format!("{rest}\r\n").as_bytes());
+            if let Some(client) = CLIENT.take() {
+                close_tabs(&client, Some("the tmux client in the pane stopped without detaching"));
+            }
+        }
         Notification::LayoutChange { window, layout, .. } => {
             if let Ok(layout) = Layout::parse(&layout) {
                 show_layout(window, &layout);
@@ -679,7 +767,8 @@ fn close_window(window: WindowId) {
     }
 }
 
-/// Close the tabs that showed the session, saying why if there is something to say.
+/// Close the tabs that showed the session, saying why if there is something to say. The pane
+/// the session was started from, if it was, is shown again.
 fn close_tabs(client: &Client, reason: Option<&str>) {
     let Some(tabs) = client.tabs.upgrade() else { return };
     if let Some(reason) = reason {
@@ -689,6 +778,12 @@ fn close_tabs(client: &Client, reason: Option<&str>) {
         if let Some(page) = window::page_of(&tabs, root) {
             tabs.close_page(&page);
         }
+    }
+    if let Some(gateway) = client.gateway.as_ref().and_then(|gateway| gateway.upgrade()) {
+        if let Some(page) = panes::root_of(&gateway).and_then(|root| window::page_of(&tabs, &root)) {
+            tabs.set_selected_page(&page);
+        }
+        panes::focus_later(&gateway);
     }
 }
 
