@@ -40,6 +40,8 @@ fn main() -> glib::ExitCode {
     let settings = std::rc::Rc::new(st_settings::Settings::load());
     // The control socket must exist before the first pane starts, so its program is told of it.
     app.connect_startup(|_| {
+        // Found once the icon is installed (tools/install-local.sh); the theme's default until then.
+        gtk::Window::set_default_icon_name(APP_ID);
         control::start();
         window::watch_settings();
     });

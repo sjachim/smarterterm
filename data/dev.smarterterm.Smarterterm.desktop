@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=smarterterm
+GenericName=Terminal
+Comment=A terminal with an AI agent pane
+Exec=smarterterm
+Icon=dev.smarterterm.Smarterterm
+Terminal=false
+Categories=System;TerminalEmulator;GTK;
+Keywords=shell;prompt;command;commandline;agent;
+StartupNotify=true
+StartupWMClass=dev.smarterterm.Smarterterm
