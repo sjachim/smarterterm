@@ -67,6 +67,7 @@ Protocol and to smarterterm through `stctl`.
 | `"acpAgent"` | `"claude"`, `"codex"`, `"gemini"`, `"copilot"`, `"opencode"`, or `"custom:<name>"`. Without it, the first of these found installed. Claude and Codex run through their ACP adapters with `npx`. |
 | `"acpCustomCommand"` | The command line of a custom agent that speaks ACP on its standard input and output. |
 | `"acpModel"` | Passed to the agent as `--model`; not tried with a real agent yet. |
+| `"agentPanePosition"` | `"bottom"` (default), `"top"`, `"left"` or `"right"`: the side of the tab the pane docks on. |
 | `"autoErrorDetectionEnabled"` | `true` (default): a failed command shows a warning in the status bar. |
 | `"autoFixEnabled"` | `false` (default): the agent is asked about a failure only when you press Ctrl+Alt+. or click the warning. `true`: it is asked about every failed command by itself. |
 | `"agentSessionManagement"` | `false` (default). `true` lets the helper install its hooks into the agents' own configuration (`~/.claude`, `~/.codex`, `~/.gemini`) to track their sessions. |
@@ -187,7 +188,7 @@ Mouse in a terminal:
 Planned:
 
 - Windows-Terminal-style tabs, panes, profiles, colour schemes, command palette and `settings.json`
-- Sidebar with tab and agent status, agent session management, the agent pane on other sides
+- Sidebar with tab and agent status, agent session management
 - Modern terminal features: 24-bit colour, full Unicode, inline images (iTerm2, kitty, sixel),
   hyperlinks, shell integration, clipboard and drag and drop
 - Session persistence: built-in detach/attach, tmux control-mode integration, GNU screen discovery

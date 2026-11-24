@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 
 use st_pty::Command;
-use st_settings::{Machine, ResolvedAgent, Settings};
+use st_settings::{Machine, PanePosition, ResolvedAgent, Settings};
 
 /// The running master, if the agent pane has been used.
 struct Master {
@@ -156,6 +156,13 @@ pub fn chat_command(settings: &Settings, tab_id: u32, window_id: u64) -> Result<
     if !settings.agent.auto_fix || !settings.agent.error_detection {
         args.push("--no-autofix".into());
     }
+    let side = match settings.agent.pane_position {
+        PanePosition::Top => "top",
+        PanePosition::Bottom => "bottom",
+        PanePosition::Left => "left",
+        PanePosition::Right => "right",
+    };
+    args.extend(["--initial-pane-position".into(), side.into()]);
     let mut command = Command::new(wta.to_string_lossy()).args(args);
     command.env = environment(&stctl);
     Ok(command)

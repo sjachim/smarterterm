@@ -10,7 +10,7 @@ use serde_json::json;
 
 use st_gtk::{CursorShape, EmulatorOptions, KeepOpen, Palette, Rgb, TerminalOptions, TerminalView};
 use st_pty::Command;
-use st_settings::{Action, KeyChord, Profile, Settings, Side};
+use st_settings::{Action, KeyChord, PanePosition, Profile, Settings, Side};
 
 use crate::palette::CommandPalette;
 use crate::search::SearchBar;
@@ -177,7 +177,9 @@ fn show_warnings(toasts: &adw::ToastOverlay, settings: &Settings) {
 /// The pane tree of a tab. A tab's content is a vertical `Paned`: the pane tree above, and the
 /// agent pane below once it has been opened.
 pub(crate) fn pane_root(page: &adw::TabPage) -> Option<adw::Bin> {
-    page.child().downcast::<gtk::Paned>().ok()?.start_child().and_downcast()
+    let container = page.child().downcast::<gtk::Paned>().ok()?;
+    // The agent pane may be docked on either side of it.
+    [container.start_child(), container.end_child()].into_iter().flatten().find_map(|child| child.downcast().ok())
 }
 
 /// The tab that holds a pane tree.
@@ -187,7 +189,8 @@ pub(crate) fn page_of(tabs: &adw::TabView, root: &adw::Bin) -> Option<adw::TabPa
 
 /// A tab's agent pane, if it has been opened (it may be hidden).
 pub(crate) fn agent_pane(page: &adw::TabPage) -> Option<TerminalView> {
-    page.child().downcast::<gtk::Paned>().ok()?.end_child().and_downcast()
+    let container = page.child().downcast::<gtk::Paned>().ok()?;
+    [container.start_child(), container.end_child()].into_iter().flatten().find_map(|child| child.downcast().ok())
 }
 
 /// A tab's id in the control protocol. It is kept in the widget name of the tab's content.
@@ -210,7 +213,10 @@ window.smarterterm tabbar tab { min-height: 32px; margin: 6px 0 0 0; border-radi
 window.smarterterm tabbar tab:selected { background: #0c0c0c; }
 window.smarterterm windowcontrols { margin: 0 6px; }
 window.smarterterm paned > separator { background: #2b2b2b; min-width: 1px; min-height: 1px; }
-window.smarterterm .agent-pane { border-top: 2px solid #0078d4; }
+window.smarterterm .agent-pane.dock-bottom { border-top: 2px solid #0078d4; }
+window.smarterterm .agent-pane.dock-top { border-bottom: 2px solid #0078d4; }
+window.smarterterm .agent-pane.dock-right { border-left: 2px solid #0078d4; }
+window.smarterterm .agent-pane.dock-left { border-right: 2px solid #0078d4; }
 window.smarterterm .statusbar { background: #0c0c0c; border-top: 1px solid #2b2b2b; min-height: 28px; padding: 0 10px; }
 window.smarterterm .statusbar label { font-size: 0.9em; }
 window.smarterterm .statusbar .failed { color: #f9c23c; }
@@ -735,6 +741,8 @@ fn open_settings_file(ctx: &Ctx) {
 
 /// Rows the agent pane gets when it is first opened.
 const AGENT_PANE_ROWS: i32 = 12;
+/// Columns it gets when docked at the left or right.
+const AGENT_PANE_COLUMNS: i32 = 60;
 
 /// Show the selected tab's agent pane, starting it on first use; hide it if it is showing.
 /// Hiding keeps the conversation: the helper keeps running and comes back as it was.
@@ -785,18 +793,55 @@ fn toggle_agent_pane(ctx: &Ctx) {
             if let Some(root) = container.root() {
                 root.set_focus(gtk::Widget::NONE);
             }
-            container.set_end_child(gtk::Widget::NONE);
+            if container.start_child().is_some_and(|child| child.is::<TerminalView>()) {
+                container.set_start_child(gtk::Widget::NONE);
+            } else {
+                container.set_end_child(gtk::Widget::NONE);
+            }
             clear_fix_state(&tabs, tab);
             if let Some(shell) = active_pane(&tabs) {
                 panes::focus_later(&shell);
             }
         }
     ));
-    let rows_height = pane.measure(gtk::Orientation::Vertical, -1).1 * AGENT_PANE_ROWS / 24;
-    container.set_end_child(Some(&pane));
-    container.set_resize_end_child(false);
+    // Dock it on the side the settings name. Its size is its own, the tab's panes get the rest.
+    let side = settings.agent.pane_position;
+    let (orientation, before) = match side {
+        PanePosition::Bottom => (gtk::Orientation::Vertical, false),
+        PanePosition::Top => (gtk::Orientation::Vertical, true),
+        PanePosition::Right => (gtk::Orientation::Horizontal, false),
+        PanePosition::Left => (gtk::Orientation::Horizontal, true),
+    };
+    let (whole, own) = if orientation == gtk::Orientation::Vertical {
+        (container.height(), pane.measure(gtk::Orientation::Vertical, -1).1 * AGENT_PANE_ROWS / 24)
+    } else {
+        (container.width(), pane.measure(gtk::Orientation::Horizontal, -1).1 * AGENT_PANE_COLUMNS / 80)
+    };
+    let own = own.min(whole * 2 / 3);
+    pane.add_css_class(match side {
+        PanePosition::Bottom => "dock-bottom",
+        PanePosition::Top => "dock-top",
+        PanePosition::Right => "dock-right",
+        PanePosition::Left => "dock-left",
+    });
+    container.set_orientation(orientation);
+    if before {
+        // The tab's panes move to the other half; their focus must not be left dangling.
+        if let Some(window) = container.root() {
+            window.set_focus(gtk::Widget::NONE);
+        }
+        container.set_start_child(gtk::Widget::NONE);
+        container.set_end_child(Some(&root));
+        container.set_start_child(Some(&pane));
+        container.set_position(own);
+    } else {
+        container.set_end_child(Some(&pane));
+        container.set_position(whole - own);
+    }
+    container.set_resize_start_child(!before);
+    container.set_shrink_start_child(false);
+    container.set_resize_end_child(before);
     container.set_shrink_end_child(false);
-    container.set_position((container.height() - rows_height).max(container.height() / 3));
     panes::focus_later(&pane);
 }
 

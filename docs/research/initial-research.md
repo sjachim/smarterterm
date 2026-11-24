@@ -890,7 +890,9 @@ Upstream's chat helper runs docked under each tab's panes.
   Gemini CLI 0.68 (`gemini --acp`) and with Claude (`npx @agentclientprotocol/claude-agent-acp@0.65.0`);
   the whole failed-command sequence with the mock agent (`docs/screenshots/m5-fix-flow-mock.png`);
   no `wta` process left after `kill -9` of the terminal.
-- **Not done**: the pane on other sides (`agentPanePosition`), the helper's session view, `agent-hook`
+- **Sides**: `agentPanePosition` docks the pane at the bottom (default), top, left or right; the tab's
+  content is one `GtkPaned` whose orientation and child order follow it.
+- **Not done**: the helper's session view, `agent-hook`
   and `get-settings` in `stctl` (needed for hooks and for custom model providers). `acpModel` is passed
   to the agent as `--model` but has not been tried with a real agent.
 
