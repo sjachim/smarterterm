@@ -72,6 +72,47 @@ pub enum CursorShape {
     EmptyBox,
 }
 
+/// What happens to a pane when its program ends. Names are Windows Terminal's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CloseOnExit {
+    /// Close if the program ended well (exit code 0); otherwise stay, showing the exit code.
+    /// Windows Terminal's `"automatic"` and `"graceful"`.
+    #[default]
+    Automatic,
+    /// Close whatever the exit code.
+    Always,
+    /// Stay until dismissed.
+    Never,
+}
+
+impl<'de> Deserialize<'de> for CloseOnExit {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = CloseOnExit;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("\"automatic\", \"graceful\", \"always\" or \"never\"")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<CloseOnExit, E> {
+                match value {
+                    "automatic" | "graceful" => Ok(CloseOnExit::Automatic),
+                    "always" => Ok(CloseOnExit::Always),
+                    "never" => Ok(CloseOnExit::Never),
+                    other => Err(E::invalid_value(serde::de::Unexpected::Str(other), &self)),
+                }
+            }
+
+            // Older Windows Terminal settings: true closed on a clean exit, false never.
+            fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<CloseOnExit, E> {
+                Ok(if value { CloseOnExit::Automatic } else { CloseOnExit::Never })
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Font {
     pub face: String,
@@ -95,6 +136,7 @@ pub struct Profile {
     /// Whether smarterterm loads its shell integration into the profile's shell, so that
     /// prompts, command results and the working directory are reported. On unless turned off.
     pub shell_integration: bool,
+    pub close_on_exit: CloseOnExit,
     /// Where a generated profile came from (for example `smarterterm.shells`); `None` for
     /// profiles written by the user.
     pub source: Option<String>,
@@ -263,6 +305,7 @@ struct RawProfile {
     cursor_shape: Option<CursorShape>,
     history_size: Option<usize>,
     shell_integration: Option<bool>,
+    close_on_exit: Option<CloseOnExit>,
     hidden: Option<bool>,
     source: Option<String>,
 }
@@ -371,6 +414,7 @@ impl RawProfile {
             cursor_shape: self.cursor_shape.or(base.cursor_shape),
             history_size: self.history_size.or(base.history_size),
             shell_integration: self.shell_integration.or(base.shell_integration),
+            close_on_exit: self.close_on_exit.or(base.close_on_exit),
             hidden: self.hidden.or(base.hidden),
             source: self.source.or_else(|| base.source.clone()),
         }
@@ -397,6 +441,7 @@ impl RawProfile {
             cursor_shape: self.cursor_shape.unwrap_or(CursorShape::Bar),
             history_size: self.history_size.unwrap_or(DEFAULT_HISTORY),
             shell_integration: self.shell_integration.unwrap_or(true),
+            close_on_exit: self.close_on_exit.unwrap_or_default(),
             source: self.source,
         }
     }
@@ -764,5 +809,23 @@ mod tests {
         let settings = Settings::parse("", &Machine::default());
         assert_eq!(settings.profiles.len(), 1);
         assert_eq!(settings.default_profile().commandline, None, "meaning: run the login shell");
+    }
+
+    #[test]
+    fn close_on_exit_takes_windows_terminals_names_and_the_old_booleans() {
+        let text = r#"{ "profiles": { "defaults": { "closeOnExit": "always" }, "list": [
+            { "name": "A", "commandline": "a" },
+            { "name": "B", "commandline": "b", "closeOnExit": "never" },
+            { "name": "C", "commandline": "c", "closeOnExit": "graceful" },
+            { "name": "D", "commandline": "d", "closeOnExit": false }
+        ] } }"#;
+        let settings = Settings::parse(text, &machine());
+        assert_eq!(settings.warnings, Vec::<String>::new());
+        let by_name = |name: &str| settings.profiles.iter().find(|p| p.name == name).unwrap().close_on_exit;
+        assert_eq!(by_name("A"), CloseOnExit::Always, "from the defaults");
+        assert_eq!(by_name("B"), CloseOnExit::Never);
+        assert_eq!(by_name("C"), CloseOnExit::Automatic);
+        assert_eq!(by_name("D"), CloseOnExit::Never);
+        assert_eq!(Settings::parse("", &machine()).default_profile().close_on_exit, CloseOnExit::Automatic);
     }
 }

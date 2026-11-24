@@ -8,7 +8,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use serde_json::json;
 
-use st_gtk::{CursorShape, EmulatorOptions, Palette, Rgb, TerminalOptions, TerminalView};
+use st_gtk::{CursorShape, EmulatorOptions, KeepOpen, Palette, Rgb, TerminalOptions, TerminalView};
 use st_pty::Command;
 use st_settings::{Action, KeyChord, Profile, Settings, Side};
 
@@ -226,6 +226,11 @@ pub(crate) fn options_for(settings: &Settings, profile: &Profile) -> TerminalOpt
             scrollback: profile.history_size,
             cursor,
         },
+        keep_open: match profile.close_on_exit {
+            st_settings::CloseOnExit::Automatic => KeepOpen::OnFailure,
+            st_settings::CloseOnExit::Always => KeepOpen::Never,
+            st_settings::CloseOnExit::Never => KeepOpen::Always,
+        },
     }
 }
 
@@ -299,10 +304,23 @@ pub(crate) fn new_terminal(tabs: &adw::TabView, command: &Command, options: &Ter
         tabs,
         #[weak]
         pane,
-        move |_code| {
+        move |code| {
             crate::control::emit("connection_state", pane_event(&tabs, &pane, json!({ "state": "closed" })));
-            close_pane(&tabs, &pane);
+            // A program that failed leaves its pane up with the exit code, if the profile says
+            // so (`closeOnExit`), so that what it printed last can still be read.
+            if pane.stays_open_after(code) {
+                pane.show_ended(code);
+            } else {
+                close_pane(&tabs, &pane);
+            }
         }
+    ));
+    pane.connect_dismissed(glib::clone!(
+        #[weak]
+        tabs,
+        #[weak]
+        pane,
+        move || close_pane(&tabs, &pane)
     ));
     pane.connect_context_menu(glib::clone!(
         #[weak]

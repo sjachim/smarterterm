@@ -50,7 +50,9 @@ Keys are Windows Terminal's defaults, and can be changed in the settings file:
 | Ctrl+Shift+I | Move the keyboard between the agent pane and the terminal |
 | Ctrl+Alt+. | Ask the agent about the failed command, or show its answer (also a click on the warning) |
 
-New tabs and panes start in the directory of the pane you were in. A pane closes when its program exits.
+New tabs and panes start in the directory of the pane you were in. A pane closes when its program
+exits; if the program failed, the pane stays with the exit code until you press Enter
+(`"closeOnExit": "always"` in a profile closes it regardless, `"never"` always keeps it).
 
 ## The agent pane
 
@@ -157,7 +159,7 @@ for Python, with your login shell as the default. A minimal file:
 ```
 
 Keys read so far: `defaultProfile`; per profile `name`, `guid`, `commandline`, `startingDirectory`,
-`colorScheme`, `font.face`, `font.size`, `cursorShape`, `historySize`, `shellIntegration`, `hidden`;
+`colorScheme`, `font.face`, `font.size`, `cursorShape`, `historySize`, `shellIntegration`, `closeOnExit`, `hidden`;
 `schemes`; and
 `keybindings` / `actions`, for example `{ "keys": "ctrl+t", "id": "Terminal.OpenNewTab" }`
 (`"id": null` frees a key).

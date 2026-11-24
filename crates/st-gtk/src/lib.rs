@@ -60,11 +60,28 @@ pub struct TerminalOptions {
     pub font: String,
     /// Colours, history size and default cursor.
     pub emulator: EmulatorOptions,
+    /// Whether the terminal asks to stay on screen after its program has ended.
+    pub keep_open: KeepOpen,
+}
+
+/// When a terminal stays on screen, showing the exit code, after its program has ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KeepOpen {
+    /// Only if the program failed (a non-zero exit code).
+    #[default]
+    OnFailure,
+    Never,
+    Always,
 }
 
 impl Default for TerminalOptions {
     fn default() -> Self {
-        Self { profile: String::new(), font: DEFAULT_FONT.into(), emulator: EmulatorOptions::default() }
+        Self {
+            profile: String::new(),
+            font: DEFAULT_FONT.into(),
+            emulator: EmulatorOptions::default(),
+            keep_open: KeepOpen::default(),
+        }
     }
 }
 
@@ -153,6 +170,12 @@ mod imp {
         pub(super) on_focus: RefCell<Option<FocusCallback>>,
         pub(super) on_mark: RefCell<Option<MarkCallback>>,
         pub(super) on_menu: RefCell<Option<MenuCallback>>,
+        pub(super) on_dismiss: RefCell<Option<FocusCallback>>,
+        pub(super) keep_open: Cell<KeepOpen>,
+        /// Someone asked for the program to be stopped: its pane is not kept for its exit code.
+        pub(super) killed: Cell<bool>,
+        /// The program has ended and the terminal only shows what is left; Enter dismisses it.
+        pub(super) ended: Cell<bool>,
         /// The search being shown, if the search box is open on this terminal.
         pub(super) search: RefCell<Option<Search>>,
     }
@@ -188,6 +211,10 @@ mod imp {
                 on_focus: RefCell::new(None),
                 on_mark: RefCell::new(None),
                 on_menu: RefCell::new(None),
+                on_dismiss: RefCell::new(None),
+                keep_open: Cell::new(KeepOpen::default()),
+                killed: Cell::new(false),
+                ended: Cell::new(false),
                 search: RefCell::new(None),
             }
         }
@@ -305,6 +332,7 @@ impl TerminalView {
         command.env.push((st_proto::PANE_ENV.into(), id.clone()));
         imp.id.replace(id);
         imp.profile.replace(options.profile.clone());
+        imp.keep_open.set(options.keep_open);
 
         let Spawned { pty, output, input } = st_pty::spawn(&command, pty_geometry(rows, cols, m))?;
         let emulator =
@@ -515,8 +543,39 @@ impl TerminalView {
         self.scroll_by(isize::MIN);
     }
 
+    /// Whether the terminal should stay on screen now that its program has ended with `code`:
+    /// what the profile asked for, unless the program was stopped on purpose.
+    pub fn stays_open_after(&self, code: u32) -> bool {
+        let imp = self.imp();
+        !imp.killed.get()
+            && match imp.keep_open.get() {
+                KeepOpen::OnFailure => code != 0,
+                KeepOpen::Never => false,
+                KeepOpen::Always => true,
+            }
+    }
+
+    /// Say under the program's last output that it has ended, and from now on wait for Enter
+    /// (or Ctrl+D), which calls what [`connect_dismissed`](Self::connect_dismissed) was given.
+    pub fn show_ended(&self, code: u32) {
+        let imp = self.imp();
+        imp.ended.set(true);
+        let notice = format!("\r\n\x1b[0;2m[process exited with code {code}]\r\nPress Enter to close this pane.\x1b[0m");
+        if let Some(session) = imp.session.borrow_mut().as_mut() {
+            session.emulator.feed(notice.as_bytes());
+        }
+        imp.scrolled_back.set(0);
+        self.queue_draw();
+    }
+
+    /// Call `f` when a terminal whose program has ended is dismissed with Enter or Ctrl+D.
+    pub fn connect_dismissed(&self, f: impl Fn() + 'static) {
+        self.imp().on_dismiss.replace(Some(Box::new(f)));
+    }
+
     /// Stop the program. Its exit is then reported through [`connect_exited`](Self::connect_exited).
     pub fn kill(&self) {
+        self.imp().killed.set(true);
         if let Some(session) = self.imp().session.borrow_mut().as_mut() {
             // Fails only if the program has already gone.
             session.pty.kill().ok();
@@ -1084,6 +1143,9 @@ impl TerminalView {
 
     /// Text finished by the input method: ordinary typing, compose sequences, CJK input.
     fn text_typed(&self, text: &str) {
+        if self.imp().ended.get() {
+            return;
+        }
         self.with_emulator(|e| e.type_text(text));
         self.input_started();
     }
@@ -1093,6 +1155,15 @@ impl TerminalView {
     /// the application's business, which sees keys first and calls the methods above.
     fn key_pressed(&self, keyval: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {
         let mods = modifiers(state);
+        // Nothing is listening any more: the only keys that mean something dismiss the pane.
+        if self.imp().ended.get() {
+            let dismiss = matches!(keyval, gdk::Key::Return | gdk::Key::KP_Enter)
+                || (mods.ctrl && matches!(keyval, gdk::Key::d | gdk::Key::D));
+            if dismiss && let Some(f) = self.imp().on_dismiss.borrow().as_ref() {
+                f();
+            }
+            return glib::Propagation::Stop;
+        }
 
         let key = match keyval {
             gdk::Key::Return | gdk::Key::KP_Enter => Key::Enter,
