@@ -395,6 +395,18 @@ impl TerminalView {
         self.with_emulator(|e| e.tail_text(max_lines)).unwrap_or_default()
     }
 
+    /// The most recent command that has ended, as the screen shows it: its prompt and command
+    /// line, then what it printed. `None` when the shell sends no prompt marks or nothing has
+    /// been run yet.
+    pub fn last_command_text(&self) -> Option<String> {
+        let last_col = self.imp().grid.get().1.saturating_sub(1);
+        self.with_emulator(|e| {
+            let block = e.last_command()?;
+            Some(e.text_between(Point { row: block.prompt_row, col: 0 }, Point { row: block.last_row, col: last_col }))
+        })
+        .flatten()
+    }
+
     /// Send text to the program as if it had been typed (a carriage return is Enter).
     pub fn send_text(&self, text: &str) {
         self.text_typed(text);

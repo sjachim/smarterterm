@@ -413,20 +413,26 @@ fn handle(method: &str, params: &Value) -> Outcome {
         "read_pane_output" => {
             let located = target(params)?;
             let max_lines = params.get("max_lines").and_then(Value::as_u64).unwrap_or(200) as usize;
+            // "last_prompt" is the last command that ended, prompt and output, when the shell
+            // marks its prompts; without marks it gets the end of the output like any request.
+            let last_command = (text_param(params, "source") == Some("last_prompt"))
+                .then(|| located.pane.last_command_text())
+                .flatten();
+            let has_marks = last_command.is_some();
             // One more than asked for shows whether anything was cut off.
-            let text = located.pane.tail_text(max_lines.saturating_add(1));
+            let text = last_command.unwrap_or_else(|| located.pane.tail_text(max_lines.saturating_add(1)));
             let mut lines: Vec<&str> = text.lines().collect();
             let truncated = lines.len() > max_lines;
             if truncated {
-                lines.remove(0);
+                // The end is what matters: errors come last.
+                lines.drain(..lines.len() - max_lines);
             }
             Ok(json!({
                 "session_id": located.pane.id(),
                 "content": lines.join("\n"),
                 "line_count": lines.len(),
                 "truncated": truncated,
-                // Prompt marks (OSC 133) are not exposed yet, so "last_prompt" also gets the tail.
-                "has_marks": false,
+                "has_marks": has_marks,
             }))
         }
 
