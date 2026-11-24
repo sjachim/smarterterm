@@ -1,0 +1,205 @@
+#!/bin/bash
+# A smoke test of the whole application: starts smarterterm on a private X display, drives it
+# with synthetic keys and mouse, and checks what happened through `stctl`, the clipboard and
+# the event stream. Prints one line per check and exits non-zero if any failed.
+#
+# Nothing of yours is touched: the app gets its own X server (Xvfb), no Wayland socket, no
+# session bus, and a scratch home, runtime and state directory that are removed afterwards.
+# The agent is a mock (docs/research/spike-b/mock_acp_agent.py), so no account or quota is used.
+#
+# usage: tools/gui-smoke.sh [display-number]        (default 190)
+# env:   PROFILE=debug|release (default debug)   KEEP=1 keeps the scratch directory and screenshots
+# needs: Xvfb, ImageMagick's `import`, xclip, python3; build first:
+#        cargo build --workspace && tools/build-wta.sh
+set -u
+n=${1:-190}
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+bin="$repo/target/${PROFILE:-debug}"
+for program in smarterterm stctl stex stmd; do
+    [ -x "$bin/$program" ] || { echo "not built: $bin/$program (cargo build --workspace)" >&2; exit 2; }
+done
+for tool in Xvfb import xclip python3; do
+    command -v "$tool" >/dev/null || { echo "missing: $tool" >&2; exit 2; }
+done
+
+# Short paths: a Unix socket path is limited to about 107 bytes.
+work=$(mktemp -d /tmp/st-smoke.XXXXXX)
+home="$work/home"; runtime="$work/run"; shots="$work/shots"
+mkdir -p "$home/.config/smarterterm" "$runtime" "$shots" "$work/drop dir"
+chmod 700 "$runtime"
+printf 'PS1="smoke$ "\n' > "$home/.bashrc"
+x() { DISPLAY=":$n" python3 -I "$repo/tools/xtest.py" "$@"; }
+st() { "$bin/stctl" "$@"; }
+shot() { DISPLAY=":$n" import -window root -crop 900x560+0+0 +repage "$shots/$1.png" 2>/dev/null; }
+
+failed=0; passed=0
+check() { # check NAME COMMAND...: passes if the command succeeds
+    local name=$1; shift
+    if "$@" >/dev/null 2>&1; then passed=$((passed + 1)); echo "ok    $name"; else failed=$((failed + 1)); echo "FAIL  $name"; fi
+}
+count() { # count KIND: number of panes or tabs
+    st --json "list-$1" | python3 -I -c "import sys,json; d=json.load(sys.stdin); print(len(d['$1'] if isinstance(d,dict) else d))"
+}
+shell_panes() { # the panes that are not agent panes: those a layout remembers
+    st --json list-panes | python3 -I -c "import sys,json; print(sum(1 for p in json.load(sys.stdin)['panes'] if not p['is_agent_pane']))"
+}
+pane_id() { # pane_id shell|agent [index]
+    st --json list-panes | python3 -I -c "import sys,json; p=[p['session_id'] for p in json.load(sys.stdin)['panes'] if p['is_agent_pane']==('$1'=='agent')]; print(p[${2:-0}])"
+}
+screen_has() { st capture-pane ${2:+-t "$2"} -l 400 | grep -qF -- "$1"; }
+events_have() { grep -qF -- "$1" "$work/events.jsonl"; }
+is() { [ "$1" = "$2" ]; }
+
+settings() { # settings EXTRA-JSON-MEMBERS
+    cat > "$home/.config/smarterterm/settings.json" <<JSON
+{ "defaultProfile": "Bash", "acpAgent": "custom:mock",
+  "acpCustomCommand": "python3 -I $repo/docs/research/spike-b/mock_acp_agent.py",
+  ${1:-}
+  "profiles": { "list": [ { "name": "Python", "hidden": true }, { "name": "IPython", "hidden": true } ] } }
+JSON
+}
+
+launch() {
+    ( unset WAYLAND_DISPLAY ZDOTDIR PYTHONSTARTUP; cd "$work"
+      DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus HOME="$home" SHELL=/bin/bash DISPLAY=":$n" \
+      GDK_BACKEND=x11 GSK_RENDERER=cairo XDG_RUNTIME_DIR="$runtime" XDG_CONFIG_HOME="$home/.config" \
+      XDG_STATE_HOME="$home/.local/state" exec "$bin/smarterterm" > "$work/app.log" 2>&1 ) &
+    app=$!
+    sleep 2.5
+    export SMARTERTERM_SOCKET="$runtime/smarterterm/$app.sock" XDG_RUNTIME_DIR="$runtime"
+    x click 300 200; sleep 0.3
+}
+
+cleanup() {
+    kill "$app" 2>/dev/null; sleep 0.5; kill -9 "$app" 2>/dev/null
+    [ -n "${listener:-}" ] && kill "$listener" 2>/dev/null
+    kill "$xvfb" 2>/dev/null; wait 2>/dev/null
+    if [ "${KEEP:-0}" = 1 ]; then echo "kept: $work"; else rm -rf "$work"; fi
+}
+trap cleanup EXIT
+
+( unset WAYLAND_DISPLAY; DISPLAY= exec Xvfb ":$n" -screen 0 1280x800x24 >/dev/null 2>&1 ) & xvfb=$!
+sleep 1
+kill -0 "$xvfb" 2>/dev/null || { echo "Xvfb did not start on :$n (display in use?)" >&2; exit 2; }
+
+settings
+launch
+st listen > "$work/events.jsonl" 2>&1 & listener=$!
+sleep 0.5
+
+# ---- a shell, tabs and panes ----
+x type "echo smoke-one" key Return sleep 0.5
+check "typing reaches the shell" screen_has "smoke-one"
+x key alt+shift+plus sleep 1.2
+check "Alt+Shift+Plus splits the pane" is "$(count panes)" 2
+x key ctrl+shift+w sleep 0.8
+check "Ctrl+Shift+W closes it" is "$(count panes)" 1
+x key ctrl+shift+t sleep 1.2
+check "Ctrl+Shift+T opens a tab" is "$(count tabs)" 2
+x key ctrl+shift+w sleep 0.8
+check "closing its only pane closes the tab" is "$(count tabs)" 1
+
+# ---- shell integration and the error indicator ----
+x type "ls /nonexistent-smoke" key Return sleep 0.8
+check "a failed command is reported with its exit code" events_have '"osc:133;D;2"'
+check "capture of the last command starts at its prompt" sh -c "'$bin/stctl' capture-pane --last-prompt | head -1 | grep -q 'ls /nonexistent-smoke'"
+
+# ---- selection, clipboard, clearing ----
+x type "seq 1 40" key Return sleep 0.5 key ctrl+shift+a sleep 0.3 key ctrl+shift+c sleep 0.3
+check "select all and copy put the history on the clipboard" sh -c "[ \$(DISPLAY=:$n xclip -o -selection clipboard | wc -l) -ge 40 ]"
+printf '\033]52;c;c21va2Utb3NjNTI=\007' > "$work/osc52"
+x type "cat $work/osc52" key Return sleep 0.6
+check "a program can set the clipboard (OSC 52)" sh -c "DISPLAY=:$n xclip -o -selection clipboard | grep -q smoke-osc52"
+x key ctrl+shift+k sleep 0.6
+check "Ctrl+Shift+K clears screen and history" sh -c "[ \$('$bin/stctl' capture-pane | grep -vc '^\s*$') -le 1 ]"
+
+# ---- drag and drop is covered by hand; the context menu by its effect ----
+x click 400 150 3 sleep 0.8
+shot context-menu
+x click 465 282 sleep 1.0   # "Split pane right"
+check "the right-click menu splits the pane" is "$(count panes)" 2
+x type "exit 3" key Return sleep 1.0
+check "a pane whose program failed stays (closeOnExit)" is "$(count panes)" 2
+x key Return sleep 0.8
+check "and Enter dismisses it" is "$(count panes)" 1
+
+# ---- search and prompts: no crash, keyboard returns ----
+x type "echo needle-a; echo needle-b" key Return sleep 0.4
+x key ctrl+shift+f sleep 0.5 type "needle" sleep 0.5 key Return sleep 0.3
+shot search
+x key Escape sleep 0.4 key ctrl+shift+z sleep 0.3 key ctrl+shift+x sleep 0.3
+x type "echo after-search" key Return sleep 0.5
+check "the keyboard is back in the shell after a search" screen_has "after-search"
+
+# ---- formulas and Markdown ----
+printf '# Title\n\nSome **bold** text and $E = mc^2$.\n' > "$work/doc.md"
+x type "$bin/stex 'x^2' && echo stex-ok; $bin/stmd $work/doc.md && echo stmd-ok" key Return sleep 2.0
+shot formulas
+check "stex draws a formula" screen_has "stex-ok"
+check "stmd shows a Markdown document" screen_has "stmd-ok"
+
+# ---- program status and the sidebar ----
+x key ctrl+shift+s sleep 0.6
+printf '\033]7501;state=blocked:kind=question\007' > "$work/status"
+x type "cat $work/status" key Return sleep 0.6
+shot sidebar
+x key ctrl+shift+s sleep 0.4
+
+# ---- settings reload ----
+settings '"keybindings": [ { "keys": "ctrl+shift+e", "id": "Terminal.DuplicatePaneRight" } ],'
+sleep 1.5
+x key ctrl+shift+e sleep 1.2
+check "a key added to the settings file works at once" is "$(count panes)" 2
+x key ctrl+shift+w sleep 0.8
+settings
+
+# ---- rename a tab through the command palette ----
+x key ctrl+shift+p sleep 0.5 type "rename" sleep 0.3 key Return sleep 0.8 type "smoke-tab" key Return sleep 0.8
+check "a tab can be renamed" sh -c "'$bin/stctl' --json list-tabs | grep -q smoke-tab"
+
+# ---- the agent pane, with the mock agent ----
+x type "ls /nonexistent-again" key Return sleep 0.6
+x key ctrl+shift+period sleep 5
+check "Ctrl+Shift+. opens the agent pane" sh -c "'$bin/stctl' --json list-panes | grep -q '\"is_agent_pane\": *true'"
+agent=$(pane_id agent 2>/dev/null)
+x type "hello" key Return sleep 3
+check "the agent answers in the pane" screen_has "MOCK-REPLY" "$agent"
+x key ctrl+shift+i sleep 0.5 type "ls /nonexistent-third" key Return sleep 1.5
+check "the helper reports the failure (autofix_state detected)" events_have '"state":"detected"'
+x key ctrl+alt+period sleep 4
+check "Ctrl+Alt+. has the agent look at it (pending)" events_have '"state":"pending"'
+shot agent-pane
+x key ctrl+shift+period sleep 0.8
+check "hiding the pane keeps the helper" sh -c "pgrep -f 'wta --connect-master smarterterm-$app' >/dev/null"
+
+# ---- the Python prompt, if there is a Python ----
+if [ -x /usr/bin/python3 ]; then
+    cat > "$home/.config/smarterterm/settings.json" <<JSON
+{ "defaultProfile": "Bash",
+  "profiles": { "list": [ { "name": "Py", "commandline": "/usr/bin/python3", "closeOnExit": "always" },
+                          { "name": "Python", "hidden": true }, { "name": "IPython", "hidden": true } ] } }
+JSON
+    sleep 1.5
+    x key ctrl+shift+p sleep 0.5 type "new tab: py" sleep 0.4 key Return sleep 2.0
+    x type "1/0" key Return sleep 1.0
+    check "an exception at the Python prompt is a failed command" events_have '"osc:133;D;1"'
+    x type "exit()" key Return sleep 1.0
+fi
+
+# ---- the layout comes back ----
+settings '"firstWindowPreference": "persistedWindowLayout",'
+sleep 1.5
+x type "cd /tmp" key Return sleep 0.3 key alt+shift+minus sleep 1.2
+before="$(count tabs)/$(shell_panes)"
+kill "$listener" 2>/dev/null; listener=
+x key alt+F4 sleep 2
+check "Alt+F4 closes the window and the app ends" sh -c "! kill -0 $app 2>/dev/null"
+check "no agent helper is left behind" sh -c "! pgrep -f 'wta --(master|connect-master) smarterterm-$app' >/dev/null"
+launch
+check "the next window has the same tabs and panes" is "$(count tabs)/$(shell_panes)" "$before"
+check "and a pane is in the directory it was left in" sh -c "'$bin/stctl' --json list-panes | grep -q '\"cwd\": *\"/tmp\"'"
+
+echo
+grep -v "libEGL\|session bus" "$work/app.log" | head -5
+echo "$passed passed, $failed failed"
+[ "$failed" = 0 ]

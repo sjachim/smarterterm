@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Synthetic keyboard and mouse for GUI tests, through the X server's XTest extension.
+
+It acts on the display named by DISPLAY, which must be a private one (Xvfb): never run it
+against the real desktop. No dependencies beyond libX11 and libXtst.
+
+usage: xtest.py COMMAND [ARGS] [COMMAND [ARGS]] ...
+
+  type TEXT           type printable ASCII text
+  key CHORD           press a key with modifiers: Return, ctrl+shift+t, alt+shift+plus, ctrl+Tab
+                      (key names are X keysym names, or the single character)
+  move X Y            move the pointer
+  click X Y [BUTTON]  move and click (button 1 by default; 3 is the secondary button)
+  clicks X Y N        N clicks of button 1 (2 selects a word, 3 a line)
+  down BUTTON / up BUTTON
+  drag X1 Y1 X2 Y2    press button 1, move in steps, release
+  sleep SECONDS
+"""
+import ctypes
+import ctypes.util
+import sys
+import time
+
+x11 = ctypes.CDLL(ctypes.util.find_library("X11") or "libX11.so.6")
+xtst = ctypes.CDLL(ctypes.util.find_library("Xtst") or "libXtst.so.6")
+x11.XOpenDisplay.restype = ctypes.c_void_p
+x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+x11.XFlush.argtypes = [ctypes.c_void_p]
+x11.XStringToKeysym.restype = ctypes.c_ulong
+x11.XStringToKeysym.argtypes = [ctypes.c_char_p]
+x11.XKeysymToKeycode.restype = ctypes.c_ubyte
+x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+x11.XkbKeycodeToKeysym.restype = ctypes.c_ulong
+x11.XkbKeycodeToKeysym.argtypes = [ctypes.c_void_p, ctypes.c_ubyte, ctypes.c_uint, ctypes.c_uint]
+xtst.XTestFakeMotionEvent.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong]
+xtst.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+xtst.XTestFakeButtonEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+
+display = x11.XOpenDisplay(None)
+if not display:
+    sys.exit("xtest.py: cannot open the display in DISPLAY")
+
+MODIFIERS = {"ctrl": "Control_L", "control": "Control_L", "shift": "Shift_L", "alt": "Alt_L", "super": "Super_L"}
+# Names people write for keys, where they differ from the keysym names.
+ALIASES = {
+    "enter": "Return", "esc": "Escape", "tab": "Tab", "space": "space", "backspace": "BackSpace",
+    "plus": "plus", "minus": "minus", "comma": "comma", "period": "period", "slash": "slash",
+    "pgup": "Page_Up", "pgdn": "Page_Down", "up": "Up", "down": "Down", "left": "Left", "right": "Right",
+    "home": "Home", "end": "End", "delete": "Delete", "insert": "Insert",
+}
+
+
+def flush(pause=0.02):
+    x11.XFlush(display)
+    time.sleep(pause)
+
+
+def keysym_of(name):
+    """The keysym for a key name or a single character."""
+    if len(name) == 1:
+        return ord(name)  # Latin-1 keysyms are the code points
+    name = ALIASES.get(name.lower(), name)
+    keysym = x11.XStringToKeysym(name.encode())
+    if not keysym:
+        sys.exit(f"xtest.py: no key named {name!r}")
+    return keysym
+
+
+def keycode_of(keysym):
+    """The key that produces a keysym, and whether Shift must be held for it."""
+    keycode = x11.XKeysymToKeycode(display, keysym)
+    if not keycode:
+        sys.exit(f"xtest.py: the keyboard has no key for keysym {keysym:#x}")
+    shifted = x11.XkbKeycodeToKeysym(display, keycode, 0, 0) != keysym and x11.XkbKeycodeToKeysym(display, keycode, 0, 1) == keysym
+    return keycode, shifted
+
+
+def press(keycode, down):
+    xtst.XTestFakeKeyEvent(display, keycode, 1 if down else 0, 0)
+    flush()
+
+
+def key(chord):
+    *modifiers, name = chord.split("+") if chord != "+" else [chord]
+    keycode, shifted = keycode_of(keysym_of(name))
+    held = [keycode_of(keysym_of(MODIFIERS[m.lower()]))[0] for m in modifiers]
+    # A chord names the key itself ("ctrl+shift+period"); Shift is added only when typing a
+    # character that needs it and no modifier was asked for.
+    if shifted and not modifiers:
+        held.append(keycode_of(keysym_of("Shift_L"))[0])
+    for code in held:
+        press(code, True)
+    press(keycode, True)
+    press(keycode, False)
+    for code in reversed(held):
+        press(code, False)
+
+
+def type_text(text):
+    for char in text:
+        if char == "\n":
+            key("Return")
+        elif char == "\t":
+            key("Tab")
+        else:
+            key(char)
+
+
+def move(x, y):
+    xtst.XTestFakeMotionEvent(display, -1, int(x), int(y), 0)
+    flush()
+
+
+def button(number, down):
+    xtst.XTestFakeButtonEvent(display, int(number), 1 if down else 0, 0)
+    flush(0.03)
+
+
+def main(args):
+    args = list(args)
+    take = lambda: args.pop(0)  # noqa: E731
+    while args:
+        command = take()
+        if command == "type":
+            type_text(take())
+        elif command == "key":
+            key(take())
+        elif command == "move":
+            move(take(), take())
+        elif command == "click":
+            move(take(), take())
+            number = take() if args and args[0].isdigit() else 1
+            button(number, True)
+            button(number, False)
+        elif command == "clicks":
+            move(take(), take())
+            for _ in range(int(take())):
+                button(1, True)
+                button(1, False)
+                time.sleep(0.05)
+        elif command == "down":
+            button(take(), True)
+        elif command == "up":
+            button(take(), False)
+        elif command == "drag":
+            x1, y1, x2, y2 = (int(take()) for _ in range(4))
+            move(x1, y1)
+            button(1, True)
+            for step in range(1, 11):
+                move(x1 + (x2 - x1) * step / 10, y1 + (y2 - y1) * step / 10)
+            button(1, False)
+        elif command == "sleep":
+            time.sleep(float(take()))
+        else:
+            sys.exit(f"xtest.py: unknown command {command!r}\n{__doc__}")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
+        sys.exit(__doc__)
+    main(sys.argv[1:])

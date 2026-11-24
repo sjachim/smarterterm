@@ -60,6 +60,11 @@ Rust comes from rustup (`~/.cargo/bin`; run `. ~/.cargo/env` in a shell that pre
   would open on the real desktop. Use `tools/xvfb-shot.sh <display> <seconds> <out.png> [program]`,
   which runs it on a private Xvfb display and saves a screenshot.
 - `cargo run --release -p st-core --example throughput` — emulator speed without rendering.
+- `tools/build-wta.sh [--release]` — the vendored agent helper, with our product name in its texts.
+- `tools/gui-smoke.sh [display]` — the whole app on a private Xvfb display, driven with synthetic
+  keys and mouse (`tools/xtest.py`) and checked through `stctl`: 28 checks from typing to the agent
+  pane (a mock agent) and layout restore. Run it after any change to `st-gtk` or `st-app`
+  (`cargo build --workspace` first: `cargo test` does not rebuild the binaries).
 
 `vendor/intelligent-terminal/` is upstream's agent orchestrator, vendored and being ported to Linux.
 It is outside the Cargo workspace: build and test it from `vendor/intelligent-terminal/tools/wta`
