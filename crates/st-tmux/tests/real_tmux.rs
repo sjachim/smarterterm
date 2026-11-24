@@ -543,6 +543,53 @@ fn a_replayed_pane_looks_like_the_original() {
     assert_same_screen(&state, &replayed_in_a_new_pane(&server, &mut client, &state, 1000));
 }
 
+/// A captured line without the colour and style sequences `capture-pane -e` puts in it.
+fn without_styles(line: &[u8]) -> String {
+    let text = String::from_utf8_lossy(line);
+    let mut plain = String::new();
+    let mut rest = text.as_ref();
+    while let Some(start) = rest.find("\u{1b}[") {
+        plain.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        rest = after.find(|c: char| c.is_ascii_alphabetic()).map_or("", |end| &after[end + 1..]);
+    }
+    plain.push_str(rest);
+    plain
+}
+
+#[test]
+fn a_replayed_pane_looks_the_same_in_smarterterms_emulator() {
+    let Some(server) = TestServer::new("a_replayed_pane_looks_the_same_in_smarterterms_emulator") else { return };
+    let mut client = server.new_session("emulator", 40, 8);
+    let (_, pane) = client.first_pane();
+    for line in [
+        r"printf '\033[1;31mbold red\033[0m plain \033[48;2;0;64;128mon blue\033[0m\n'",
+        "seq 1 20",
+        "echo 'za\u{17c}\u{f3}\u{142}\u{107} \u{4f60}\u{597d} done'",
+        r"printf '\033[32mgreen\033[0m tail\n'",
+    ] {
+        client.type_line(pane, line);
+    }
+    client.output_until(pane, "tail\r\n$ ");
+    let state = client.session.pane_state(pane, 1000).unwrap();
+
+    let mut emulator = st_core::Emulator::new(st_core::GridSize::new(8, 40), Box::new(std::io::sink()));
+    emulator.feed(&state.replay());
+    for (row, line) in state.screen.iter().enumerate() {
+        assert_eq!(emulator.row_text(row), without_styles(line).trim_end(), "screen row {row}");
+    }
+    let cursor = emulator.cursor();
+    assert_eq!((cursor.x as u32, cursor.y as u32), (state.info.cursor_x, state.info.cursor_y));
+    // The history is counted in rows on both sides: a long line that wrapped is one captured
+    // line but as many rows as it took.
+    assert_eq!(emulator.scrollback_len() as u32, state.info.history_size, "the history went into the scrollback");
+    // Colour survives. The lines were typed ahead, so the shell's prompt is on the output's row.
+    let (row, text) = (0..8).map(|row| (row, emulator.row_text(row))).find(|(_, text)| text.ends_with("green tail")).unwrap();
+    let at = text.find("green").unwrap();
+    let (green, plain) = (emulator.cell(at, row).unwrap(), emulator.cell(at + 6, row).unwrap());
+    assert_ne!(green.fg, plain.fg, "the first word is coloured, the second is not");
+}
+
 #[test]
 fn output_carries_on_exactly_where_a_captured_screen_ends() {
     let Some(server) = TestServer::new("output_carries_on_exactly_where_a_captured_screen_ends") else { return };

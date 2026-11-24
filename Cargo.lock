@@ -2533,6 +2533,9 @@ dependencies = [
 [[package]]
 name = "st-tmux"
 version = "0.0.1"
+dependencies = [
+ "st-core",
+]
 
 [[package]]
 name = "stable_deref_trait"

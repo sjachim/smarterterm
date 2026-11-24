@@ -10,3 +10,7 @@ publish.workspace = true
 # No dependencies on purpose: the protocol is lines of text, and tmux is reached through pipes
 # from the standard library. The crate stays headless and independent of the other st-* crates.
 [dependencies]
+
+# Only for a test: what a snapshot replays must look the same in smarterterm's own emulator.
+[dev-dependencies]
+st-core = { path = "../st-core" }
