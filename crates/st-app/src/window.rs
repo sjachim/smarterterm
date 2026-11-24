@@ -831,6 +831,10 @@ fn snapshot(window: &adw::ApplicationWindow, tabs: &adw::TabView) -> SavedWindow
         .iter()
         .filter_map(|page| {
             let root = pane_root(page)?;
+            // A tab that shows a tmux window is tmux's to remember, not ours.
+            if panes::terminals(&root).iter().any(crate::tmux::owns) {
+                return None;
+            }
             let name = TAB_NAMES.with_borrow(|names| names.get(&tab_id(&root)).cloned());
             Some(SavedTab { name, panes: describe(&root.child()?)? })
         })

@@ -517,6 +517,9 @@ fn handle(method: &str, params: &Value) -> Outcome {
             if located.is_agent {
                 // Ending its program removes the agent pane.
                 located.pane.kill();
+            } else if crate::tmux::owns(&located.pane) {
+                // A pane of a tmux session is ended by tmux, which then reports the new layout.
+                crate::tmux::kill_pane(&located.pane);
             } else {
                 window::close_pane(&located.window.tabs, &located.pane);
             }
