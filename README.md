@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session && tools/build-wta.sh --release   #
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 41 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 42 checks
 ```
 
 To have it in the applications menu, `tools/install-local.sh` copies the release programs into
@@ -86,6 +86,16 @@ Protocol and to smarterterm through `stctl`.
 Failures are noticed through shell integration (below), so this works in bash and zsh, and in fish
 and nushell, which emit the marks themselves. Checked so far, with one prompt each on a private
 test display: Gemini CLI 0.68, Claude and Codex through their adapters, and Grok CLI 1.0.92.
+With Claude and with Gemini the whole loop was run, down to the suggested command running in the
+shell.
+
+The agent's session starts in the folder the tab's terminal pane is in when the agent pane is first
+opened. With Gemini that folder matters: Gemini CLI uses the "run this command" card only in a
+folder it trusts (`~/.gemini/trustedFolders.json`; Gemini asks about a folder when it is started
+there). Elsewhere it still explains the failure, but says the tool is unavailable and no card
+appears.
+
+![Gemini's suggestion for a mistyped command, ready to run](docs/screenshots/m5-fix-flow-gemini.png)
 
 ## Controlling it from the command line
 

@@ -898,6 +898,16 @@ Upstream's chat helper runs docked under each tab's panes.
   no `wta` process left after `kill -9` of the terminal.
 - **Sides**: `agentPanePosition` docks the pane at the bottom (default), top, left or right; the tab's
   content is one `GtkPaned` whose orientation and child order follow it.
+- **Where the session starts**: the helper is given the working pane's folder
+  (`--agent-source-cwd`, as upstream's host does) and sends it as the `cwd` of `session/new`. Before
+  that every session started in the home directory.
+- **The action tools and Gemini** (found 2026-11-24 by driving `gemini --acp` by hand against a
+  logging copy of the helper's MCP server): Gemini CLI 0.68 takes the tool definitions as they are
+  (`pattern`, `additionalProperties` and the rest are no obstacle), names them
+  `mcp_<server>_<tool>`, and calls them. It connects to the offered server only when the session's
+  `cwd` is a folder it trusts, and is silent when it does not. Its permission request for an MCP
+  tool is titled with the tool's arguments and names server and tool in
+  `toolCall._meta["gemini-cli"].mcp`; the helper now reads that (local change 6 in `VENDORED.md`).
 - **Not done**: the helper's session view, `agent-hook`
   and `get-settings` in `stctl` (needed for hooks and for custom model providers). `acpModel` is passed
   to the agent as `--model` but has not been tried with a real agent.

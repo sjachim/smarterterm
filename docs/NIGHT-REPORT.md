@@ -3,6 +3,63 @@
 What happened while Szymon was away. Newest run first. Each entry says what was done, how it was
 verified, what failed or is unverified, and what needs him.
 
+## Follow-up of 2026-11-24, morning (about 08:25 to 09:00)
+
+Asked for by Szymon: find out why Gemini ignores the "run this command" tool.
+
+**Result: it works now.** With Gemini CLI 0.68 the whole loop ran on a private display: `gti log
+--oneline -1`, Ctrl+Alt+., the suggestion card, Enter, and `git log --oneline -1` ran in the shell
+(`docs/screenshots/m5-fix-flow-gemini.png`). There were two causes, and one of them was in my test,
+not in the product.
+
+- **Cause 1, the folder.** Gemini uses a tool server it is offered only when the session's folder is
+  one it trusts, and says nothing when it skips it. The app never told the helper which folder the
+  terminal pane was in, so every agent session started in the home directory. In my night tests the
+  home directory was a scratch one, which Gemini does not trust, so the tools were never there. My
+  night note "from a trusted folder it still said unavailable" was wrong: I had started the app in
+  a trusted folder, but the session still started in the scratch home. On your machine the home
+  directory is trusted (`~/.gemini/trustedFolders.json` trusts `/home/szymon`), so on your
+  desktop Gemini probably had the tools all along, and you would have met only cause 2.
+  - Fixed anyway, because it was a real gap: the agent's session now starts in the folder the tab's
+    pane is in when the agent pane is first opened (`--agent-source-cwd`, which is what upstream's
+    host passes). This applies to every agent, not only Gemini.
+- **Cause 2, a second question.** Once Gemini had the tool it called it, but the user was first
+  asked "Allow all intellterm_… server tools for this session?" and only then got the card. The
+  helper skips that question for its own tools, recognising them by the request's title; Gemini
+  titles the request with the command itself. Gemini does name server and tool in the request's
+  metadata, and the helper now reads that (a small change in the vendored helper, with a unit test;
+  local change 6 in `VENDORED.md`).
+- **Ruled out**: the tool definitions. Driven by hand, Gemini listed all four tools and called
+  `run_command_in_current_shell` with the right arguments, so the schema keywords I suspected last
+  night are no obstacle.
+
+How it was found: a script that speaks ACP to `gemini --acp` directly, and a logging stand-in for
+the helper's tool server that replays the helper's real tool list. Without any prompt this shows
+whether Gemini connects (trusted folder: `initialize`, `tools/list`; untrusted: nothing at all).
+Then the same Gemini pointed at the real helper endpoint, then the real app.
+
+Verified: 361 unit tests, the helper's new unit test, `cargo clippy` clean, `tools/gui-smoke.sh`
+42 of 42 on the debug and the release build (one new check: the agent's session starts in the
+pane's folder, with the mock agent). Six short Gemini prompts were used.
+
+What you may notice:
+
+- **Agents now work in the pane's folder, not in your home directory.** An agent pane opened in a
+  project sees that project. It keeps that folder for the life of the pane; `cd` afterwards does not
+  move it.
+- **In a folder Gemini does not trust there is still no card**, by Gemini's design: it explains the
+  failure and says the tool is unavailable. The README says so. The app does not yet tell you why
+  (noted in `STATE.md`).
+- **Your own Gemini instructions show up in the pane.** In two of the runs Gemini, before answering,
+  asked permission to run `cat ~/KNOWLEDGE.md` ("session initialization requirement"; that comes
+  from your `~/.gemini/GEMINI.md`). I declined it each time and nothing was read. In the agent pane
+  it costs you one extra answer before the fix.
+- With Gemini a "Tool · git log --oneline -1" row stays above the card; with Claude that row is
+  hidden. Cosmetic, not fixed.
+
+Nothing needs you for this. Not done on your desktop: all of it was on Xvfb, with your real Gemini
+account only for the prompts.
+
 ## Run of 2026-11-24 (started about 01:25)
 
 Instructions for this run: agent pane first; real agent CLIs allowed for testing; KaTeX fonts may
@@ -24,7 +81,8 @@ release build. Release binaries are built and current.
   prompt with inline plots and formulas, **tmux sessions as native tabs and panes**, and
   (experimental, off by default) **programs that outlive the window**.
 - One thing went wrong and was cleaned up: a test reached your default tmux server (section below).
-- One thing is open: Gemini does not use the helper's "run this command" tool (section below).
+- One thing was open: Gemini did not use the helper's "run this command" tool (section below).
+  **Resolved in the morning follow-up above.**
 - Everything was verified on a private X display (Xvfb). **Nothing has been seen on your Wayland
   desktop yet**; that is the first thing to try.
 
@@ -162,7 +220,8 @@ in `CLAUDE.md`, and each later run was followed by a check that the default serv
 
 ### Found, not fixed
 
-- **Gemini does not use the "run this command" tool.** With Gemini the failed-command request is
+- **Gemini does not use the "run this command" tool.** *(Resolved since: see the morning follow-up
+  at the top. The third point below was a mistake of the test set-up.)* With Gemini the failed-command request is
   diagnosed correctly ("`gti log --oneline -1` failed due to a typo for `git log --oneline -1`") but
   Gemini answers that the action tool `run_command_in_current_shell` "is unavailable", so no card
   appears and the fix has to be typed. Claude gets the card. What I established:

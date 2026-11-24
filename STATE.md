@@ -1,5 +1,5 @@
 # STATE — smarterterm (Intelligent Terminal for Ubuntu, GTK4 + Rust)
-Updated: 2026-11-24 · by Claude Code (Fable 5.2)
+Updated: 2026-11-24 (morning follow-up) · by Claude Code (Fable 5.2)
 
 ## Goal
 A Linux (Ubuntu first) terminal emulator in Rust + GTK4 that matches Microsoft's Intelligent Terminal
@@ -14,14 +14,16 @@ a Windows-Terminal-style title bar, split panes, a command palette, and profiles
 key bindings read from a Windows-Terminal-format `settings.json`, and a control socket with the
 `stctl` command-line tool, including an event stream, shell integration for bash and zsh, and a status bar that shows failed commands.
 The agent pane works (start of M5): upstream's chat helper docked under each tab, talking to a real agent
-(Claude, Codex, Gemini and Grok checked) and offering to look at failed commands; with Claude the whole
-loop was run, down to the suggested command executing in the shell. Search, prompt jumping, a right-click
+(Claude, Codex, Gemini and Grok checked) and offering to look at failed commands; with Claude and with
+Gemini the whole loop was run, down to the suggested command executing in the shell (Gemini needed two
+fixes on 2026-11-24: the session now starts in the pane's folder, and the helper recognises Gemini's
+permission request for its own tool). Search, prompt jumping, a right-click
 menu, drag and drop, `closeOnExit`, live settings reload, OSC 52/9/777/8, a sidebar, Python and IPython
 prompt integration, LaTeX formulas (`stex`), Markdown (`stmd`), program status (OSC 7501), layout restore
 and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-361 tests and the 41 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+361 tests and the 42 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him; the status bar and everything about the agent pane have only been verified on Xvfb. Upstream's agent orchestrator
@@ -36,9 +38,9 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 ## Next
 1. More use of the marks: select a command's output, exit codes in command blocks (record the marks'
    rows in `Emulator::feed`), a tab title that follows OSC 7.
-2. Agent pane, what is left: why Gemini does not use the helper's action tool even from a trusted folder
-   (night report: it connects to an offered MCP server only in trusted folders, and that is not all of it); the
-   helper's session view; `stctl agent-hook` and `get-settings`; usage figures from `agent_state_changed`;
+2. Agent pane, what is left: telling the user when Gemini is in a folder it does not trust (it then has
+   no "run this command" tool and only says so in its answer); hiding Gemini's tool-call row above the card
+   as Claude's is hidden; the helper's session view; `stctl agent-hook` and `get-settings`; usage figures from `agent_state_changed`;
    Szymon trying it on the real desktop.
 3. Settings window: more rows (per-profile settings, key bindings, colour scheme editor).
 4. tmux, beyond the first version: a session picker, `tmux -CC` typed in a pane (and so over SSH), flow
@@ -153,6 +155,16 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
   it fails with "API key not valid".
 - The helper offers its action tools (`run_command_in_current_shell`, …) through an MCP HTTP server on
   127.0.0.1 named in `session/new`; an agent that does not advertise `mcpCapabilities.http` is not offered it.
+- Gemini CLI connects to that server only when the **session's** folder (the `cwd` in `session/new`, not
+  the process's own directory) is one it trusts, and says nothing when it skips it. The app passes the
+  pane's folder (`--agent-source-cwd`); a pane's shell starts in `$HOME`, so a test with a scratch home must
+  `cd` into a trusted folder before opening the agent pane. `gemini --acp --debug` prints what it does
+  with the server on stderr, but only when it exits.
+- The app runs `target/release/wta` when it exists, before `target/debug/wta`: a helper change is not
+  tested through the app until `tools/build-wta.sh --release` has run.
+- To see what an agent does with the helper's tools without the GUI: drive `gemini --acp` by hand over
+  stdio with a logging stand-in for the MCP server (the scripts were scratch; the method is in the night
+  report of 2026-11-24, follow-up).
 - `stctl listen --event` takes one event name; a second replaces the first.
 - An agent upstream's registry does not know (Grok) must be given to the helper as `custom:<id>`.
 - Python reads `PYTHONSTARTUP` without setting `__file__`; the script's directory comes in
@@ -283,6 +295,10 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-24 (morning) Gemini and the "run this command" card: the agent session starts in the pane's folder
+  (`chat_command` passes `--agent-source-cwd`), and the helper recognises Gemini's permission request for its
+  own tool. Verified on Xvfb with Gemini CLI 0.68: `gti log --oneline -1`, Ctrl+Alt+., the card, Enter, and
+  `git log --oneline -1` ran in the shell. Smoke test has a 42nd check (session folder, with the mock agent).
 - 2026-11-24 Settings window; kitty keyboard encodings; `--help`/`--version`; tmux session chooser.
 - 2026-11-24 Hosted sessions in the window (`keepSessionsRunning`, experimental).
 - 2026-11-24 tmux sessions as tabs and panes; spike D (`st-session`) merged; icon, launcher entry and install

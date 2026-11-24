@@ -91,6 +91,31 @@ impl SessionMcpTool {
                 .map(Self::TerminalAction)
         }
     }
+
+    /// smarterterm: Gemini CLI titles the permission request for an MCP tool with
+    /// the tool's arguments ("git log"), so the title does not name the tool. It
+    /// names server and tool in the tool call's `_meta` instead:
+    /// `{"gemini-cli": {"mcp": {"server_name": .., "tool_name": ..}}}`.
+    #[cfg(not(windows))]
+    pub(crate) fn from_gemini_permission_meta(
+        meta: Option<&agent_client_protocol::schema::v1::Meta>,
+        server_name: &str,
+    ) -> Option<Self> {
+        if server_name.is_empty() {
+            return None;
+        }
+        let mcp = meta?.get("gemini-cli")?.get("mcp")?;
+        if mcp.get("server_name")?.as_str()? != server_name {
+            return None;
+        }
+        let name = mcp.get("tool_name")?.as_str()?;
+        if name == USER_INPUT_TOOL_NAME {
+            Some(Self::UserInput)
+        } else {
+            super::action_proposal::schema::McpActionTool::from_tool_name(name)
+                .map(Self::TerminalAction)
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -500,6 +525,56 @@ mod tests {
             tools.as_array().map(Vec::len).unwrap_or(0),
             serialized.len(),
             serialized.len() / 4
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn gemini_permission_meta_names_only_this_sessions_tools() {
+        let server = "intellterm_0123456789abcdef";
+        let meta = |server: &str, tool: &str| {
+            json!({"gemini-cli": {"mcp": {"server_name": server, "tool_name": tool}}})
+                .as_object()
+                .cloned()
+        };
+        assert_eq!(
+            SessionMcpTool::from_gemini_permission_meta(
+                meta(server, "run_command_in_current_shell").as_ref(),
+                server
+            ),
+            Some(SessionMcpTool::TerminalAction(
+                super::super::action_proposal::schema::McpActionTool::RunCommandInCurrentShell
+            ))
+        );
+        assert_eq!(
+            SessionMcpTool::from_gemini_permission_meta(
+                meta(server, "request_user_input").as_ref(),
+                server
+            ),
+            Some(SessionMcpTool::UserInput)
+        );
+        for (other_server, tool) in [
+            ("intellterm_fedcba9876543210", "run_command_in_current_shell"),
+            ("generic_server", "run_command_in_current_shell"),
+            (server, "run_shell_command"),
+            (server, "generic_tool"),
+        ] {
+            assert_eq!(
+                SessionMcpTool::from_gemini_permission_meta(
+                    meta(other_server, tool).as_ref(),
+                    server
+                ),
+                None,
+                "{other_server} {tool}"
+            );
+        }
+        assert_eq!(SessionMcpTool::from_gemini_permission_meta(None, server), None);
+        assert_eq!(
+            SessionMcpTool::from_gemini_permission_meta(
+                meta("", "run_command_in_current_shell").as_ref(),
+                ""
+            ),
+            None
         );
     }
 

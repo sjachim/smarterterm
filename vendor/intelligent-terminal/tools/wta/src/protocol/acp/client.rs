@@ -1547,6 +1547,15 @@ impl WtaClient {
         } else if proposal_candidate.is_some_and(looks_like_proposal_command) {
             self.hide_tool_call(&session_id, &tool_call_id, HiddenToolCall::Other);
         }
+        // smarterterm: Gemini CLI names the tool in the call's `_meta`, not in
+        // its title. Recognised here it skips the duplicate prompt like the
+        // title forms above; the tool-call row stays visible.
+        #[cfg(not(windows))]
+        let session_mcp_tool = session_mcp_tool.or_else(|| {
+            server_name.and_then(|name| {
+                SessionMcpTool::from_gemini_permission_meta(args.tool_call.meta.as_ref(), name)
+            })
+        });
         let title = args
             .tool_call
             .fields

@@ -38,6 +38,11 @@ Why it is here, and what was measured before deciding: `docs/research/spike-b-wt
 5. `src/wt_protocol_events.rs`: outside Windows, events are published through the tool named in
    `WT_WTCLI_PATH` (as requests already were) instead of a `wtcli.exe` beside the helper. Without
    this no event of the helper reached the terminal.
+6. `src/agent_tools/session_mcp.rs` and `src/protocol/acp/client.rs` (both `cfg(not(windows))`): the
+   helper skips the agent's own permission prompt for its "run this command" tools, because its
+   card asks the user anyway. Upstream recognises those requests by their title. Gemini CLI 0.68
+   titles them with the command itself and names server and tool in the tool call's `_meta`
+   (`gemini-cli.mcp`), so that is recognised too; without it a Gemini user was asked twice.
 
 ## Building and testing
 
@@ -54,7 +59,7 @@ locations (setting `XDG_CONFIG_HOME` made 19 more of them fail). The tests also 
 `wta-resume-probe-*` directories in the crate directory; they are git-ignored and safe to delete.
 
 State on 2026-11-23, Rust 1.100: it builds with 91 warnings (unused Windows imports left by the
-stubs); **3,025 tests pass, 90 fail, 6 are ignored**. The failing ones are listed in
+stubs); **3,025 tests pass, 90 fail, 6 are ignored**. (2026-11-24, with local change 6 and its test: 3,026 pass, the same 90 fail.) The failing ones are listed in
 `linux-failing-tests.txt`; nearly all need `cmd`, PowerShell or `wtcli` fixtures, Windows path
 rules, or a stubbed Win32 call. The licence and source checks pass against the repository's
 `deny.toml` (copy it next to `Cargo.toml` and run `cargo deny check licenses sources`).

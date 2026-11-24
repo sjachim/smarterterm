@@ -149,7 +149,11 @@ fn ensure_master(settings: &Settings, wta: &Path, stctl: &Path) -> Result<(Strin
 
 /// The command for a tab's chat pane, starting the master first if needed.
 /// `Err` is a message for the user: no agent installed, helper not built, and so on.
-pub fn chat_command(settings: &Settings, tab_id: u32, window_id: u64) -> Result<Command, String> {
+///
+/// `cwd` is where the tab's terminal pane is. The agent's session starts there, which is what
+/// the user means by "here", and agents decide by that folder how far to trust it: Gemini,
+/// for one, ignores the helper's "run this command" tools in a folder it does not trust.
+pub fn chat_command(settings: &Settings, tab_id: u32, window_id: u64, cwd: Option<&Path>) -> Result<Command, String> {
     let wta = locate_wta()?;
     let stctl = locate_stctl()?;
     let (master, agent) = ensure_master(settings, &wta, &stctl)?;
@@ -169,8 +173,12 @@ pub fn chat_command(settings: &Settings, tab_id: u32, window_id: u64) -> Result<
         PanePosition::Right => "right",
     };
     args.extend(["--initial-pane-position".into(), side.into()]);
+    if let Some(cwd) = cwd {
+        args.extend(["--agent-source-cwd".into(), cwd.to_string_lossy().into_owned()]);
+    }
     let mut command = Command::new(wta.to_string_lossy()).args(args);
     command.env = environment(&stctl);
+    command.cwd = cwd.map(Path::to_path_buf);
     Ok(command)
 }
 

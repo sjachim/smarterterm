@@ -61,8 +61,10 @@ Rust comes from rustup (`~/.cargo/bin`; run `. ~/.cargo/env` in a shell that pre
   which runs it on a private Xvfb display and saves a screenshot.
 - `cargo run --release -p st-core --example throughput` — emulator speed without rendering.
 - `tools/build-wta.sh [--release]` — the vendored agent helper, with our product name in its texts.
+  The app runs the release build of the helper when there is one, so after changing the helper
+  rebuild with `--release` before testing through the app.
 - `tools/gui-smoke.sh [display]` — the whole app on a private Xvfb display, driven with synthetic
-  keys and mouse (`tools/xtest.py`) and checked through `stctl`: 41 checks from typing to the agent
+  keys and mouse (`tools/xtest.py`) and checked through `stctl`: 42 checks from typing to the agent
   pane (a mock agent), tmux tabs, layout restore and hosted sessions. Run it after any change to `st-gtk` or `st-app`
   (`cargo build --workspace` first: `cargo test` does not rebuild the binaries).
 

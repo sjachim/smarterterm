@@ -167,12 +167,15 @@ x key ctrl+shift+p sleep 0.5 type "rename" sleep 0.3 key Return sleep 0.8 type "
 check "a tab can be renamed" sh -c "'$bin/stctl' --json list-tabs | grep -q smoke-tab"
 
 # ---- the agent pane, with the mock agent ----
-x type "ls /nonexistent-again" key Return sleep 0.6
+mkdir -p "$home/proj"
+x type "cd proj" key Return sleep 0.4 type "ls /nonexistent-again" key Return sleep 0.6
 x key ctrl+shift+period sleep 5
 check "Ctrl+Shift+. opens the agent pane" sh -c "'$bin/stctl' --json list-panes | grep -q '\"is_agent_pane\": *true'"
 agent=$(pane_id agent 2>/dev/null)
 x type "hello" key Return sleep 3
 check "the agent answers in the pane" screen_has "MOCK-REPLY" "$agent"
+# Agents decide by the session's folder what they trust (Gemini ignores the helper's tools elsewhere).
+check "the agent's session starts in the pane's folder" screen_has "session folder: $home/proj" "$agent"
 x key ctrl+shift+i sleep 0.5 type "ls /nonexistent-third" key Return sleep 1.5
 check "the helper reports the failure (autofix_state detected)" events_have '"state":"detected"'
 x key ctrl+alt+period sleep 4

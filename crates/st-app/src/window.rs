@@ -1107,7 +1107,8 @@ fn toggle_agent_pane(ctx: &Ctx) {
         return;
     }
     let settings = current_settings();
-    let command = match crate::agent::chat_command(&settings, tab_id(&root), window_id(&ctx.tabs)) {
+    let cwd = active_pane(&ctx.tabs).and_then(|pane| pane.working_directory()).filter(|dir| dir.is_dir());
+    let command = match crate::agent::chat_command(&settings, tab_id(&root), window_id(&ctx.tabs), cwd.as_deref()) {
         Ok(command) => command,
         Err(message) => {
             ctx.toasts.add_toast(adw::Toast::builder().title(message.as_str()).timeout(10).build());
