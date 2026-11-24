@@ -4,7 +4,10 @@
 //! Client Protocol (ACP) and passes prompts and terminal context to it. The setting names are
 //! those of Microsoft's Intelligent Terminal.
 
+use std::path::{Path, PathBuf};
+
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::Machine;
 
@@ -139,10 +142,78 @@ impl AgentSettings {
     }
 }
 
+impl ResolvedAgent {
+    /// Whether this is Google's Gemini CLI, chosen by name or started by a custom command.
+    fn is_gemini(&self) -> bool {
+        self.id == "gemini"
+            || crate::split_command_line(&self.command).is_some_and(|(program, _)| Path::new(&program).file_name().is_some_and(|name| name == "gemini"))
+    }
+
+    /// What the user should know before the agent's session starts in `folder`, if anything.
+    ///
+    /// Gemini CLI connects to the tools a client offers only in a folder it trusts, and says
+    /// nothing when it does not: the agent pane then works, but Gemini cannot put a command into
+    /// the terminal. `env` reads an environment variable (a parameter for the tests).
+    pub fn folder_warning(&self, folder: &Path, env: impl Fn(&str) -> Option<String>) -> Option<String> {
+        if !self.is_gemini() {
+            return None;
+        }
+        // Gemini's own switches, as its 0.68 release reads them.
+        match env("GEMINI_CLI_TRUST_WORKSPACE").as_deref() {
+            Some("true") => return None,
+            Some("false") => return Some(gemini_warning(folder)),
+            _ => {}
+        }
+        let home = env("GEMINI_CLI_HOME").or_else(|| env("HOME")).map(PathBuf::from)?;
+        let read = |file: PathBuf| std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str::<Value>(&crate::jsonc::to_json(&text)).ok());
+        // Folder trust can be switched off altogether; every folder is trusted then.
+        let settings = read(home.join(".gemini/settings.json"));
+        if settings.as_ref().and_then(|s| s.pointer("/security/folderTrust/enabled")) == Some(&Value::Bool(false)) {
+            return None;
+        }
+        let file = env("GEMINI_CLI_TRUSTED_FOLDERS_PATH").map_or_else(|| home.join(".gemini/trustedFolders.json"), PathBuf::from);
+        let rules = read(file).unwrap_or(Value::Null);
+        (gemini_trust(&rules, folder) != Some(true)).then(|| gemini_warning(folder))
+    }
+}
+
+fn gemini_warning(folder: &Path) -> String {
+    format!(
+        "Gemini does not trust {}, so it cannot run commands for you here. Start `gemini` in this folder once, trust it, and open the agent pane again.",
+        folder.display()
+    )
+}
+
+/// What Gemini CLI's list of trusted folders (`~/.gemini/trustedFolders.json`, parsed) says about
+/// `folder`: `Some(true)` trusted, `Some(false)` named as not trusted, `None` no rule at all,
+/// which Gemini treats as not trusted.
+///
+/// The rule is Gemini's (read from its 0.68 release): of the rules whose folder contains this
+/// one, the one written with the longest path decides, and a `TRUST_PARENT` rule stands for the
+/// parent of the path it names.
+pub fn gemini_trust(rules: &Value, folder: &Path) -> Option<bool> {
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let folder = real(folder);
+    let mut decided: Option<(usize, bool)> = None;
+    for (path, level) in rules.as_object()? {
+        let (covers, trusted) = match level.as_str() {
+            Some("TRUST_FOLDER") => (Some(Path::new(path)), true),
+            Some("TRUST_PARENT") => (Path::new(path).parent(), true),
+            Some("DO_NOT_TRUST") => (Some(Path::new(path)), false),
+            _ => continue,
+        };
+        let Some(covers) = covers else { continue };
+        if folder.starts_with(real(covers)) && decided.is_none_or(|(length, _)| path.len() > length) {
+            decided = Some((path.len(), trusted));
+        }
+    }
+    decided.map(|(_, trusted)| trusted)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use serde_json::json;
 
     /// A machine whose `$PATH` holds the given programs.
     fn machine_with(programs: &[&str]) -> (Machine, PathBuf) {
@@ -197,5 +268,57 @@ mod tests {
     fn no_agent_installed_is_explained() {
         let error = AgentSettings::default().resolve(&Machine::default()).unwrap_err();
         assert!(error.contains("no agent is installed") && error.contains("claude"));
+    }
+
+    #[test]
+    fn gemini_trusts_a_folder_by_its_longest_rule() {
+        let rules = json!({
+            "/home/u": "TRUST_FOLDER",
+            "/home/u/untrusted": "DO_NOT_TRUST",
+            "/srv/work/app": "TRUST_PARENT",
+            "/odd": "SOMETHING_ELSE",
+        });
+        let trust = |folder: &str| gemini_trust(&rules, Path::new(folder));
+        assert_eq!(trust("/home/u"), Some(true));
+        assert_eq!(trust("/home/u/src/project"), Some(true));
+        assert_eq!(trust("/home/u/untrusted/deep"), Some(false));
+        // The parent of the named path is what a TRUST_PARENT rule covers.
+        assert_eq!(trust("/srv/work/other"), Some(true));
+        assert_eq!(trust("/srv"), None);
+        // A folder is not inside another because its name starts the same way.
+        assert_eq!(trust("/home/user2"), None);
+        assert_eq!(trust("/odd"), None);
+        assert_eq!(gemini_trust(&Value::Null, Path::new("/home/u")), None);
+    }
+
+    #[test]
+    fn only_gemini_in_a_folder_it_does_not_trust_gets_a_warning() {
+        let home = std::env::temp_dir().join(format!("st-settings-gemini-{}", std::process::id()));
+        std::fs::create_dir_all(home.join(".gemini")).unwrap();
+        let trusted = home.join("trusted");
+        std::fs::write(home.join(".gemini/trustedFolders.json"), json!({ trusted.to_str().unwrap(): "TRUST_FOLDER" }).to_string()).unwrap();
+        let agent = |id: &str, command: &str| ResolvedAgent { id: id.into(), name: id.into(), command: command.into() };
+        let gemini = agent("gemini", "gemini --acp");
+        let home_text = home.to_string_lossy().into_owned();
+        let env = |extra: Option<(&'static str, &'static str)>| {
+            let home = home_text.clone();
+            move |name: &str| match (name, extra) {
+                ("HOME", _) => Some(home.clone()),
+                (name, Some((key, value))) if name == key => Some(value.to_string()),
+                _ => None,
+            }
+        };
+        let elsewhere = Path::new("/somewhere/else");
+        assert_eq!(gemini.folder_warning(&trusted.join("project"), env(None)), None);
+        let warning = gemini.folder_warning(elsewhere, env(None)).unwrap();
+        assert!(warning.contains("does not trust /somewhere/else"), "{warning}");
+        // Started by a custom command it is still Gemini; other agents have no such rule.
+        assert!(agent("custom:g", "/opt/bin/gemini --acp").folder_warning(elsewhere, env(None)).is_some());
+        assert_eq!(agent("claude", "npx -y adapter").folder_warning(elsewhere, env(None)), None);
+        // Gemini's own switches.
+        assert_eq!(gemini.folder_warning(elsewhere, env(Some(("GEMINI_CLI_TRUST_WORKSPACE", "true")))), None);
+        std::fs::write(home.join(".gemini/settings.json"), "{ // off\n \"security\": { \"folderTrust\": { \"enabled\": false } } }").unwrap();
+        assert_eq!(gemini.folder_warning(elsewhere, env(None)), None);
+        std::fs::remove_dir_all(home).unwrap();
     }
 }

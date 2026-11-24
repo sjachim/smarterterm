@@ -3,6 +3,27 @@
 What happened while Szymon was away. Newest run first. Each entry says what was done, how it was
 verified, what failed or is unverified, and what needs him.
 
+## Afternoon run, 2026-11-24 from 14:30
+
+Szymon said "continue working"; his own window (started 11:43) has been idle since 11:47 and is
+only being listened to.
+
+- **Gemini's row above the card is gone.** The helper now hides Gemini's tool-call row when it
+  recognises the call as its own "run this command" tool, as it does for Claude. Verified with the
+  real Gemini CLI 0.68 on a private display, agent pane docked right so the whole chat shows: after
+  "Think" comes the card and nothing else; Enter still ran `git log --oneline -1` in the shell.
+- **A notice when Gemini does not trust the folder.** Opening the agent pane with Gemini in such a
+  folder shows "Gemini does not trust <folder>, so it cannot run commands for you here. Start
+  `gemini` in this folder once, trust it, and open the agent pane again." smarterterm reads
+  Gemini's own list of trusted folders for this and applies Gemini's rule. Verified both ways with
+  the real CLI: in an untrusted folder the notice appeared and Gemini then did say the tool was
+  unavailable; in a trusted one no notice and the card worked. Two unit tests cover the rule.
+- **A slip, checked and harmless:** I ran the helper's own test suite once with the real home
+  directory instead of a scratch one (its notes ask for a scratch home because some tests install
+  hook bundles under the home). Result was the usual 3,026 pass / 90 fail. I then listed every file
+  under the home directory changed during that run: only files of other running programs (a Grok
+  session, Codex, a knowledge-base capture, Dropbox), nothing of the helper's.
+
 ## First try on the desktop, 2026-11-24 about 09:50
 
 Szymon started the release build on his Wayland desktop. Tabs, panes and the other features he

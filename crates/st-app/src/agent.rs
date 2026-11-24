@@ -182,6 +182,13 @@ pub fn chat_command(settings: &Settings, tab_id: u32, window_id: u64, cwd: Optio
     Ok(command)
 }
 
+/// What to tell the user about starting the agent's session in `folder`, if anything (see
+/// `ResolvedAgent::folder_warning`). The agent is the running master's.
+pub fn folder_warning(folder: &Path) -> Option<String> {
+    let agent = MASTER.with_borrow(|slot| slot.as_ref().map(|master| master.agent.clone()))?;
+    agent.folder_warning(folder, |name| std::env::var(name).ok())
+}
+
 /// Stop the master; called when the application shuts down.
 pub fn stop() {
     MASTER.with_borrow_mut(|slot| {

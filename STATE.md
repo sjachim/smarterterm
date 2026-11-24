@@ -38,9 +38,7 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 ## Next
 1. More use of the marks: select a command's output, exit codes in command blocks (record the marks'
    rows in `Emulator::feed`), a tab title that follows OSC 7.
-2. Agent pane, what is left: telling the user when Gemini is in a folder it does not trust (it then has
-   no "run this command" tool and only says so in its answer); hiding Gemini's tool-call row above the card
-   as Claude's is hidden; the helper's session view; `stctl agent-hook` and `get-settings`; usage figures from `agent_state_changed`;
+2. Agent pane, what is left: the helper's session view; `stctl agent-hook` and `get-settings`; usage figures from `agent_state_changed`;
    Szymon trying it on the real desktop.
 3. Settings window: more rows (per-profile settings, key bindings, colour scheme editor).
 4. tmux, beyond the first version: a session picker, `tmux -CC` typed in a pane (and so over SSH), flow
@@ -159,7 +157,10 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
   the process's own directory) is one it trusts, and says nothing when it skips it. The app passes the
   pane's folder (`--agent-source-cwd`); a pane's shell starts in `$HOME`, so a test with a scratch home must
   `cd` into a trusted folder before opening the agent pane. `gemini --acp --debug` prints what it does
-  with the server on stderr, but only when it exits.
+  with the server on stderr, but only when it exits. Opening the agent pane with Gemini in a folder it
+  does not trust shows a notice (`ResolvedAgent::folder_warning` in `st-settings`, which reads Gemini's
+  own trust file by Gemini's rule: the longest matching path decides). A test whose app has a scratch
+  home needs `GEMINI_CLI_TRUSTED_FOLDERS_PATH` pointing at the real file, or the notice always shows.
 - Test real agents through their **built-in** ids (`"acpAgent": "claude"`), not as custom commands: a custom
   agent skips the helper's install check, which is how a Windows-only lookup (`claude.exe`) got past the night
   run. With a scratch home, put wrappers named `npx` and `gemini` first on `PATH` that restore `HOME` and the

@@ -1131,6 +1131,11 @@ fn toggle_agent_pane(ctx: &Ctx) {
             return;
         }
     };
+    // The session starts in the pane's folder (the home directory when that is not known).
+    let folder = cwd.clone().or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+    if let Some(warning) = folder.and_then(|folder| crate::agent::folder_warning(&folder)) {
+        toast(&ctx.toasts, &warning, 15);
+    }
     pane.add_css_class(AGENT_PANE);
     let tab = tab_id(&root);
     // The helper ending (the agent could not start, or it was closed) takes its pane away.

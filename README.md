@@ -93,7 +93,7 @@ The agent's session starts in the folder the tab's terminal pane is in when the 
 opened. With Gemini that folder matters: Gemini CLI uses the "run this command" card only in a
 folder it trusts (`~/.gemini/trustedFolders.json`; Gemini asks about a folder when it is started
 there). Elsewhere it still explains the failure, but says the tool is unavailable and no card
-appears.
+appears; smarterterm says so when the agent pane is opened in such a folder.
 
 ![Gemini's suggestion for a mistyped command, ready to run](docs/screenshots/m5-fix-flow-gemini.png)
 

@@ -907,7 +907,13 @@ Upstream's chat helper runs docked under each tab's panes.
   `mcp_<server>_<tool>`, and calls them. It connects to the offered server only when the session's
   `cwd` is a folder it trusts, and is silent when it does not. Its permission request for an MCP
   tool is titled with the tool's arguments and names server and tool in
-  `toolCall._meta["gemini-cli"].mcp`; the helper now reads that (local change 6 in `VENDORED.md`).
+  `toolCall._meta["gemini-cli"].mcp`; the helper now reads that (local change 6 in `VENDORED.md`)
+  and hides the call's row above its card. Because Gemini is silent about an untrusted folder,
+  smarterterm reads Gemini's trust list itself (`trustedFolders.json`, or the file
+  `GEMINI_CLI_TRUSTED_FOLDERS_PATH` names; the longest rule path containing the folder decides,
+  `TRUST_PARENT` covers the named path's parent, `security.folderTrust.enabled: false` or
+  `GEMINI_CLI_TRUST_WORKSPACE=true` trust everything) and shows a notice when the pane is opened
+  in a folder Gemini will not trust.
 - **Not done**: the helper's session view, `agent-hook`
   and `get-settings` in `stctl` (needed for hooks and for custom model providers). `acpModel` is passed
   to the agent as `--model` but has not been tried with a real agent.
