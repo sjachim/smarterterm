@@ -47,7 +47,8 @@ Status: in progress. This section is rewritten as the run goes on.
 - **Markdown** (`stmd`, a third background branch, merged after I ran it in a smarterterm window):
   `docs/screenshots/m9-stmd-markdown.png`.
 - **A smoke test you can run yourself**: `tools/gui-smoke.sh` starts the app on a private display
-  and makes 36 checks, from typing to the agent pane (mock agent), tmux tabs and layout restore.
+  and makes 41 checks, from typing to the agent pane (mock agent), tmux tabs, layout restore and
+  hosted sessions.
   All pass. It is how the features in this list were re-checked together at the end.
 - **tmux as tabs and panes**: "Attach to tmux" in the command palette shows the tmux session
   `smarterterm` (created if missing) natively: a tab per tmux window, a pane per tmux pane, sized by
@@ -55,11 +56,13 @@ Status: in progress. This section is rewritten as the run goes on.
   `docs/screenshots/m8-tmux-tabs.png`. Underneath is `st-tmux`, a client for tmux control mode from
   a fourth background branch (82 tests of its own against tmux 3.6a; I added one that replays a
   captured pane into our own emulator). First version: one session, fixed name, local tmux only.
-- **Spike D, detach and attach** (a fifth background branch, merged): `st-session` with the
-  `sthost` program keeps a program running without a window and gives an attaching client a
-  snapshot of screen and history. Measured: attaching to 10,000 rows of history takes 8 to 150 ms
-  for ordinary output; throughput through the host is within 6 % of today's. It is not wired into
-  the window yet. Design, measurements and 11 open questions: `docs/research/spike-d-session-host.md`.
+- **Programs that outlive the window** (experimental, off by default: `"keepSessionsRunning": true`).
+  Panes then run under a session host (`sthost`, crate `st-session`, a fifth background branch
+  that I merged and then wired into the window). Closing the window lets go of them; the next
+  window is attached to the same shell processes, with their variables and with what they printed
+  in between. Checked over two launches. Measured by the spike: attaching to 10,000 rows of
+  history takes 8 to 150 ms for ordinary output, throughput is within 6 % of a plain pane. Design,
+  measurements, what a snapshot loses and 11 open questions: `docs/research/spike-d-session-host.md`.
 - **Upstream's own tests of the vendored helper** re-run after my two changes: 3,025 pass and the
   same 90 fail as at import.
 - **An icon, a launcher entry and `tools/install-local.sh`** (per-user install under `~/.local`,
@@ -91,7 +94,7 @@ Status: in progress. This section is rewritten as the run goes on.
   and search/command blocks in the emulator core.
 - Release binaries were built at about 02:10 (`target/release/smarterterm`, `stctl`, `stex`, and
   the helper), and are rebuilt at the end of the run.
-- Checks at the last commit: 354 tests pass, the smoke test's 36 checks pass, `cargo clippy` and `cargo deny check` clean. The
+- Checks at the last commit: 354 tests pass, the smoke test's 41 checks pass, `cargo clippy` and `cargo deny check` clean. The
   vendored crate's own test suite was not re-run after its two small changes.
 
 ### A mistake of mine you should know about

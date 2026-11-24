@@ -19,8 +19,8 @@ loop was run, down to the suggested command executing in the shell. Search, prom
 menu, drag and drop, `closeOnExit`, live settings reload, OSC 52/9/777/8, a sidebar, Python and IPython
 prompt integration, LaTeX formulas (`stex`), Markdown (`stmd`), program status (OSC 7501), layout restore
 and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode) were added in the night of
-2026-11-24, with a session-host spike for detach/attach (`st-session`, not used by the window yet).
-354 tests and the 36 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
+`"keepSessionsRunning"`). 354 tests and the 41 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him; the status bar and everything about the agent pane have only been verified on Xvfb. Upstream's agent orchestrator
@@ -41,8 +41,9 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 3. Rest of M2: a settings UI; more actions (select all, clear buffer, rename tab).
 4. tmux, beyond the first version: a session picker, `tmux -CC` typed in a pane (and so over SSH), flow
    control (`pause-after`), resizing tmux panes with the mouse, new tmux windows from the UI.
-5. Detach/attach in the window on `st-session` (spike D): panes run under `sthost`, closing the window
-   detaches, layout restore re-attaches. `TerminalView::attach` and the `Backend` trait are there for it.
+5. Hosted sessions, beyond the first version (`st-app/src/hosted.rs`): a list of background sessions
+   (sidebar), per-tab "keep running" as upstream has it, what to show for a session another window took,
+   images in snapshots, signal handling and a peer check in `sthost` (spike D's open questions).
    Then M3 leftovers (fish and nushell scripts; `key_down` does not emit kitty keyboard encodings yet) and
    `?prompt` in the palette (upstream's delegation, which starts an agent in a tab).
 6. M1 leftovers, none blocking: procedural box-drawing glyphs, animated images, wide-glyph centring,
@@ -129,6 +130,11 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - 2026-11-23 Rust installed with rustup (stable 1.100) at Szymon's approval; apt's newest is 1.89.
 
 ## Gotchas
+- A hosted pane's backend must go inert once its session has ended or been taken over (`ours` flag in
+  `hosted.rs`): the pane's normal close path calls `kill`, which would otherwise end a session that another
+  window now shows. Window close calls `release`, not `kill`.
+- After a test with hosted sessions, `sthost list` (with the test's `XDG_RUNTIME_DIR`) must be empty; hosts
+  linger 10 s after their program ends.
 - Tests that start the app must set `SMARTERTERM_TMUX_SOCKET` (private path): on 2026-11-24 a test run without
   it created a session on the user's default tmux server (cleaned up; night report). `tmux ls` on the default
   server afterwards is the check.
@@ -252,8 +258,8 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
   and mouse (use it for new GUI checks instead of ad-hoc scripts).
 - `crates/st-tmux/` — tmux control mode: `Parser`, `Layout`, `Session`, `Snapshot`/`PaneState::replay`;
   `crates/st-app/src/tmux.rs` — the session as tabs and panes (worker thread, layouts to `GtkPaned`s).
-- `crates/st-session/` — spike D: `sthost`, `attach`, snapshots (`st_core::Emulator::snapshot`);
-  `docs/research/spike-d-session-host.md`.
+- `crates/st-session/` — `sthost`, `attach`, snapshots (`st_core::Emulator::snapshot`);
+  `docs/research/spike-d-session-host.md`; `crates/st-app/src/hosted.rs` — panes on hosted sessions.
 - `data/` (icon, desktop entry), `tools/install-local.sh` (per-user install, not run for Szymon).
 - `crates/st-rich/` (`render_math`, `render_markdown`), `crates/stex`, `crates/stmd`.
 - `crates/st-app/src/`: `sidebar.rs`, `search.rs`, `layout.rs` (saved window), `shell-integration/python/`.
@@ -269,6 +275,7 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-24 Hosted sessions in the window (`keepSessionsRunning`, experimental).
 - 2026-11-24 tmux sessions as tabs and panes; spike D (`st-session`) merged; icon, launcher entry and install
   script; upstream's helper tests re-run (unchanged: 3,025 pass, 90 fail).
 - 2026-11-24 `tools/gui-smoke.sh`; `st-tmux` merged and cross-checked against `st-core`; layout restore; OSC 7501
