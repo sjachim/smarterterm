@@ -51,6 +51,8 @@ thread_local! {
     static FIX_STATES: RefCell<std::collections::HashMap<u32, FixState>> = RefCell::new(std::collections::HashMap::new());
     /// Which agent each tab's helper is talking to, as it last reported, by tab id.
     static AGENTS: RefCell<std::collections::HashMap<u32, String>> = RefCell::new(std::collections::HashMap::new());
+    /// Tabs whose agent pane shows its list of sessions rather than the chat, by tab id.
+    static SESSION_VIEWS: RefCell<std::collections::HashSet<u32>> = RefCell::new(std::collections::HashSet::new());
 }
 
 /// Where the agent helper stands with a tab's failed command: its `autofix_state` event.
@@ -72,6 +74,12 @@ pub(crate) fn on_event(event: &serde_json::Value) {
     let text = |key: &str| params[key].as_str().unwrap_or_default().to_string();
     match event["method"].as_str() {
         Some("autofix_state") => {}
+        // What the helper's pane shows; the key that switches views needs to know.
+        Some("agent_state_changed") => {
+            let sessions = matches!(params["view"].as_str(), Some("sessions" | "agents"));
+            SESSION_VIEWS.with_borrow_mut(|views| if sessions { views.insert(tab) } else { views.remove(&tab) });
+            return;
+        }
         // The agent's name, version and model, and whether it is connected: shown at the
         // right of the status bar.
         Some("agent_status") => {
@@ -102,6 +110,7 @@ pub(crate) fn on_event(event: &serde_json::Value) {
 /// Forget what the helper said about a tab: the tab or its helper is gone.
 fn clear_fix_state(tabs: &adw::TabView, tab: u32) {
     let had_agent = AGENTS.with_borrow_mut(|agents| agents.remove(&tab)).is_some();
+    SESSION_VIEWS.with_borrow_mut(|views| views.remove(&tab));
     if FIX_STATES.with_borrow_mut(|states| states.remove(&tab)).is_some() || had_agent {
         refresh_status(tabs);
     }
@@ -998,6 +1007,23 @@ fn focus_agent_pane(ctx: &Ctx) {
     }
 }
 
+/// Switch the agent pane between the chat and the helper's list of agent sessions, showing the
+/// pane if it is hidden. The helper draws both; it is only told which one is wanted.
+fn toggle_agent_sessions(ctx: &Ctx) {
+    let Some(page) = ctx.tabs.selected_page() else { return };
+    let Some(root) = pane_root(&page) else { return };
+    let tab = tab_id(&root);
+    let starting = agent_pane(&page).is_none();
+    if !agent_pane(&page).is_some_and(|pane| pane.is_visible()) {
+        toggle_agent_pane(ctx);
+    }
+    let view = if SESSION_VIEWS.with_borrow(|views| views.contains(&tab)) { "chat" } else { "sessions" };
+    let event = json!({ "tab_id": tab.to_string(), "window_id": window_id(&ctx.tabs).to_string(), "view": view, "pane_open": true });
+    // A helper that is just starting is not listening yet.
+    let delay = if starting { 2500 } else { 0 };
+    glib::timeout_add_local_once(std::time::Duration::from_millis(delay), move || crate::control::emit("set_agent_state", event));
+}
+
 /// Ask the agent about the failed command, or show what it found. What that takes depends on
 /// where the helper stands: told of a failure it has not looked at, it is asked to; with an
 /// answer ready or in the making, its pane is shown; and with no helper running or nothing
@@ -1103,6 +1129,7 @@ fn run(ctx: &Ctx, action: Action) -> bool {
         Action::OpenAgentPane => toggle_agent_pane(ctx),
         Action::FocusAgentPane => focus_agent_pane(ctx),
         Action::TriggerAutofix => trigger_autofix(ctx),
+        Action::ToggleAgentSessions => toggle_agent_sessions(ctx),
         Action::OpenNewTabDropdown => ctx.profiles_button.popup(),
         Action::OpenSettingsFile => open_settings_file(ctx),
         Action::RenameTab => rename_tab(ctx),
@@ -1304,6 +1331,7 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         TAB_NAMES.with_borrow_mut(|names| names.remove(&closed));
         FIX_STATES.with_borrow_mut(|states| states.remove(&closed));
         AGENTS.with_borrow_mut(|agents| agents.remove(&closed));
+        SESSION_VIEWS.with_borrow_mut(|views| views.remove(&closed));
         for pane in panes::terminals(&page.child()) {
             pane.kill();
         }

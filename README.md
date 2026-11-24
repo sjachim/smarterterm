@@ -52,6 +52,7 @@ Keys are Windows Terminal's defaults, and can be changed in the settings file:
 | Ctrl+Shift+. | Show or hide the agent pane (also the button at the left of the status bar) |
 | Ctrl+Shift+I | Move the keyboard between the agent pane and the terminal |
 | Ctrl+Alt+. | Ask the agent about the failed command, or show its answer (also a click on the warning) |
+| Ctrl+Shift+/ | Switch the agent pane between the chat and its list of agent sessions (empty unless `agentSessionManagement` is on) |
 
 "Rename tab" (command palette or right-click menu) gives a tab a name that stays.
 New tabs and panes start in the directory of the pane you were in. If a profile's program cannot
@@ -185,8 +186,9 @@ profile turns it off.
 ## Settings
 
 `~/.config/smarterterm/settings.json` uses Windows Terminal's format (JSON with comments). Without
-the file, smarterterm offers a profile for each shell it finds (bash, zsh, fish, nushell, …) and
-for Python, with your login shell as the default. A minimal file:
+the file, smarterterm offers a profile for each shell it finds (bash, zsh, fish, nushell, …), for
+Python and IPython, and for the agent programs it finds (Claude Code, Codex, Gemini CLI, Grok,
+GitHub Copilot, OpenCode), with your login shell as the default. A minimal file:
 
 ```jsonc
 {

@@ -69,6 +69,8 @@ pub enum Action {
     FocusAgentPane,
     /// Open the agent pane on the last failed command.
     TriggerAutofix,
+    /// Switch the agent pane between the chat and its list of agent sessions.
+    ToggleAgentSessions,
     OpenNewTabDropdown,
     OpenSettingsFile,
     /// Show the tabs as a list down the left side, with what each is doing, or go back to
@@ -123,6 +125,7 @@ impl Action {
             Action::OpenAgentPane => "Terminal.OpenAgentPane".into(),
             Action::FocusAgentPane => "Terminal.FocusAgentPane".into(),
             Action::TriggerAutofix => "Terminal.TriggerAutofix".into(),
+            Action::ToggleAgentSessions => "Terminal.ToggleAgentSessions".into(),
             Action::OpenNewTabDropdown => "Terminal.OpenNewTabDropdown".into(),
             Action::OpenSettingsFile => "Terminal.OpenSettingsFile".into(),
             Action::ToggleSidebar => "Terminal.ToggleSidebar".into(),
@@ -167,6 +170,7 @@ impl Action {
             "OpenAgentPane" => Action::OpenAgentPane,
             "FocusAgentPane" => Action::FocusAgentPane,
             "TriggerAutofix" => Action::TriggerAutofix,
+            "ToggleAgentSessions" => Action::ToggleAgentSessions,
             // Intelligent Terminal's names for the two splits.
             "SplitProfileRight" => Action::SplitPane(Side::Right),
             "SplitProfileDown" => Action::SplitPane(Side::Down),
@@ -238,6 +242,7 @@ impl Action {
             "openAgentPane" => Action::OpenAgentPane,
             "focusAgentPane" => Action::FocusAgentPane,
             "triggerAutofix" => Action::TriggerAutofix,
+            "toggleAgentSessions" => Action::ToggleAgentSessions,
             "openNewTabDropdown" => Action::OpenNewTabDropdown,
             "openSettings" if text("target").is_none_or(|t| t == "settingsFile") => Action::OpenSettingsFile,
             "toggleSidebar" => Action::ToggleSidebar,
@@ -292,6 +297,7 @@ impl Action {
             Action::OpenAgentPane => "Show or hide the agent pane".into(),
             Action::FocusAgentPane => "Switch between the agent pane and the terminal".into(),
             Action::TriggerAutofix => "Ask the agent about the last failed command".into(),
+            Action::ToggleAgentSessions => "Show or hide the agent sessions".into(),
             Action::OpenNewTabDropdown => "Show the profile menu".into(),
             Action::OpenSettingsFile => "Open the settings file".into(),
             Action::ToggleSidebar => "Show or hide the sidebar".into(),
@@ -341,6 +347,7 @@ impl Action {
             Action::OpenAgentPane,
             Action::FocusAgentPane,
             Action::TriggerAutofix,
+            Action::ToggleAgentSessions,
             Action::ToggleFullscreen,
             Action::ToggleSidebar,
             Action::Copy,
@@ -408,6 +415,14 @@ impl KeyChord {
             "minus" | "-" => "minus".into(),
             "," | "comma" => "comma".into(),
             "." | "period" => "period".into(),
+            // Other punctuation, by the names the window system gives the keys.
+            "/" => "slash".into(),
+            ";" => "semicolon".into(),
+            "'" => "apostrophe".into(),
+            "[" => "bracketleft".into(),
+            "]" => "bracketright".into(),
+            "\\" => "backslash".into(),
+            "`" => "grave".into(),
             "enter" => "return".into(),
             "esc" => "escape".into(),
             "pgup" | "pageup" => "page_up".into(),
@@ -441,6 +456,13 @@ impl KeyChord {
             "minus" => "Minus".to_string(),
             "comma" => ",".to_string(),
             "period" => ".".to_string(),
+            "slash" => "/".to_string(),
+            "semicolon" => ";".to_string(),
+            "apostrophe" => "'".to_string(),
+            "bracketleft" => "[".to_string(),
+            "bracketright" => "]".to_string(),
+            "backslash" => "\\".to_string(),
+            "grave" => "`".to_string(),
             "return" => "Enter".to_string(),
             "page_up" => "PageUp".to_string(),
             "page_down" => "PageDown".to_string(),
@@ -473,6 +495,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("ctrl+shift+period", "Terminal.OpenAgentPane"),
     ("ctrl+shift+i", "Terminal.FocusAgentPane"),
     ("ctrl+alt+period", "Terminal.TriggerAutofix"),
+    ("ctrl+shift+/", "Terminal.ToggleAgentSessions"),
     ("ctrl+shift+t", "Terminal.OpenNewTab"),
     ("ctrl+shift+n", "Terminal.OpenNewWindow"),
     ("ctrl+shift+1", "Terminal.OpenNewTabProfile0"),
@@ -631,6 +654,9 @@ mod tests {
         assert_eq!(chord("ctrl+plus"), chord("ctrl+="));
         assert_eq!(chord("alt+shift+-").key, "minus");
         assert_eq!(chord("ctrl+,").key, "comma");
+        assert_eq!(chord("ctrl+shift+/").key, "slash");
+        assert_eq!(chord("ctrl+shift+/").label(), "Ctrl+Shift+/");
+        assert_eq!(chord("ctrl+[").key, "bracketleft");
         assert_eq!(chord("f11"), KeyChord { ctrl: false, shift: false, alt: false, key: "f11".into() });
         assert_eq!(chord("ctrl+shift+pgup").key, "page_up");
         assert_eq!(chord("ctrl+numpad_plus").key, "kp_add");

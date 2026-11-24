@@ -209,6 +209,17 @@ const KNOWN_SHELLS: [(&str, &str); 8] = [
 /// Interpreters offered as profiles when found on `$PATH`.
 const KNOWN_INTERPRETERS: [(&str, &str); 2] = [("python3", "Python"), ("ipython3", "IPython")];
 
+/// Agent programs with a terminal interface of their own, offered as profiles when found on
+/// `$PATH`: a tab running the agent itself, beside the agent pane that talks to it over ACP.
+const KNOWN_AGENT_PROGRAMS: [(&str, &str); 6] = [
+    ("claude", "Claude Code"),
+    ("codex", "Codex"),
+    ("gemini", "Gemini CLI"),
+    ("grok", "Grok"),
+    ("copilot", "GitHub Copilot"),
+    ("opencode", "OpenCode"),
+];
+
 /// Everything read from the settings file, merged with what was found on the machine.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
@@ -502,6 +513,16 @@ fn generated_profiles(machine: &Machine) -> Vec<RawProfile> {
                 name: Some(name.into()),
                 commandline: Some(path.to_string_lossy().into_owned()),
                 source: Some("smarterterm.interpreters".into()),
+                ..Default::default()
+            });
+        }
+    }
+    for (program, name) in KNOWN_AGENT_PROGRAMS {
+        if let Some(path) = machine.find(program) {
+            profiles.push(RawProfile {
+                name: Some(name.into()),
+                commandline: Some(path.to_string_lossy().into_owned()),
+                source: Some("smarterterm.agents".into()),
                 ..Default::default()
             });
         }
