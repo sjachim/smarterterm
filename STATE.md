@@ -20,7 +20,7 @@ menu, drag and drop, `closeOnExit`, live settings reload, OSC 52/9/777/8, a side
 prompt integration, LaTeX formulas (`stex`), Markdown (`stmd`), program status (OSC 7501), layout restore
 and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
-`"keepSessionsRunning"`). 354 tests and the 41 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+`"keepSessionsRunning"`). 356 tests and the 41 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him; the status bar and everything about the agent pane have only been verified on Xvfb. Upstream's agent orchestrator
@@ -266,7 +266,7 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - `data/` (icon, desktop entry), `tools/install-local.sh` (per-user install, not run for Szymon).
 - `crates/st-rich/` (`render_math`, `render_markdown`), `crates/stex`, `crates/stmd`.
 - `crates/st-app/src/`: `sidebar.rs`, `search.rs`, `layout.rs` (saved window), `shell-integration/python/`.
-- `cargo test --workspace` (354 pass) · `cargo clippy --workspace --all-targets` (clean) · `cargo deny check` (all ok)
+- `cargo test --workspace` (356 pass) · `cargo clippy --workspace --all-targets` (clean) · `cargo deny check` (all ok)
   · `cargo run --release -p st-core --example throughput` — all verified 2026-11-23.
 - `vendor/intelligent-terminal/` — upstream's WTA: `VENDORED.md` (source, local changes, how to build and test),
   `linux-failing-tests.txt` (the 90 tests still failing on Linux), `tools/wta/` (the crate).

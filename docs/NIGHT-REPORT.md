@@ -99,7 +99,7 @@ Status: in progress. This section is rewritten as the run goes on.
   and search/command blocks in the emulator core.
 - Release binaries were built at about 02:10 (`target/release/smarterterm`, `stctl`, `stex`, and
   the helper), and are rebuilt at the end of the run.
-- Checks at the last commit: 354 tests pass, the smoke test's 41 checks pass, `cargo clippy` and `cargo deny check` clean. The
+- Checks at the last commit: 356 tests pass, the smoke test's 41 checks pass, `cargo clippy` and `cargo deny check` clean. The
   vendored crate's own test suite was not re-run after its two small changes.
 
 ### A mistake of mine you should know about
