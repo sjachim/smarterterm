@@ -1017,7 +1017,7 @@ fn direction(side: Side) -> Direction {
 }
 
 /// Create the settings file from the template if there is none, then open it in the user's editor.
-fn open_settings_file(ctx: &Ctx) {
+fn open_settings_file(window: Option<&adw::ApplicationWindow>) {
     let Some(path) = Settings::path() else { return };
     if !path.exists() {
         let written = path
@@ -1032,7 +1032,7 @@ fn open_settings_file(ctx: &Ctx) {
         watch_settings();
     }
     let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(&path)));
-    launcher.launch(ctx.window.upgrade().as_ref(), gio::Cancellable::NONE, |result| {
+    launcher.launch(window, gio::Cancellable::NONE, |result| {
         if let Err(err) = result {
             eprintln!("smarterterm: opening the settings file: {err}");
         }
@@ -1336,7 +1336,13 @@ fn run(ctx: &Ctx, action: Action) -> bool {
         Action::TriggerAutofix => trigger_autofix(ctx),
         Action::ToggleAgentSessions => toggle_agent_sessions(ctx),
         Action::OpenNewTabDropdown => ctx.profiles_button.popup(),
-        Action::OpenSettingsFile => open_settings_file(ctx),
+        Action::OpenSettingsFile => open_settings_file(ctx.window.upgrade().as_ref()),
+        Action::OpenSettings => {
+            if let Some(window) = ctx.window.upgrade() {
+                let weak = window.downgrade();
+                crate::prefs::show(&window, settings, move || open_settings_file(weak.upgrade().as_ref()));
+            }
+        }
         Action::RenameTab => rename_tab(ctx),
         Action::ToggleSidebar => {
             let show = !ctx.sidebar.is_visible();

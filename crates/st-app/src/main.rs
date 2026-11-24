@@ -8,6 +8,7 @@ mod hosted;
 mod layout;
 mod palette;
 mod panes;
+mod prefs;
 mod search;
 mod sidebar;
 mod tmux;
