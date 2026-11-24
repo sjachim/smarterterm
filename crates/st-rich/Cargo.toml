@@ -1,0 +1,15 @@
+[package]
+name = "st-rich"
+description = "Rich content for smarterterm, rendered without a display: LaTeX formulas to pixels"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+png.workspace = true
+ratex-layout.workspace = true
+ratex-parser.workspace = true
+ratex-render.workspace = true
+ratex-types.workspace = true

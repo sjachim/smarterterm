@@ -17,3 +17,12 @@ Add an entry in the same commit that brings the material in.
 
 - Microsoft Intelligent Terminal and Windows Terminal (MIT): feature set, settings schema, behaviour.
 - Pan-Maciek/LaTeRm (no licence): the idea of typesetting LaTeX inside a terminal. No code taken.
+
+## Bundled into binaries by a dependency
+
+Not in this repository, but compiled into programs built from it, under a licence that is not the
+code's. Ship the notice and licence named here with any binary that contains the material.
+
+| Material | Source | Licence | Copyright | Where it ends up |
+|---|---|---|---|---|
+| The 20 KaTeX fonts (`KaTeX_*.ttf`, 514 KB in all) | The [KaTeX](https://github.com/KaTeX/KaTeX) project, through the crate `ratex-katex-fonts` 0.1.16 ([erweixin/RaTeX](https://github.com/erweixin/RaTeX)), which carries them in `fonts/` with `OFL.txt` and `FONT_NOTICE.txt` | SIL Open Font License 1.1 (text in `crates/st-rich/KATEX-FONTS-LICENSE.txt`) | Copyright (c) 2009-2010, Design Science, Inc. (<www.mathjax.org>); Copyright (c) 2014-2018 Khan Academy (<www.khanacademy.org>), with Reserved Font Names KaTeX_AMS, KaTeX_Caligraphic, KaTeX_Fraktur, KaTeX_Main, KaTeX_Math, KaTeX_SansSerif, KaTeX_Script, KaTeX_Size1 to KaTeX_Size4 and KaTeX_Typewriter. The crate's `OFL.txt` has no copyright line; this is the notice in each font file's name table. | Whole and unmodified in the read-only data of every binary that links `st-rich`, today `stex`: `ratex-render`'s `embed-fonts` feature includes the files with `include_bytes!`. Szymon approved bundling them on 2026-11-24. |
