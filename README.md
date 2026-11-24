@@ -75,6 +75,11 @@ script through the shell's own start-up options (`bash --rcfile`, `ZDOTDIR` for 
 own start-up files as usual: nothing in your home directory is edited. Set
 `"shellIntegration": false` in a profile to turn it off. fish 4 and nushell report these by themselves.
 
+When a command fails, the status bar at the bottom of the window shows a warning with its exit
+code, until the next command in that pane starts.
+
+![A failed command shown in the status bar](docs/screenshots/m3-error-indicator.png)
+
 ## Settings
 
 `~/.config/smarterterm/settings.json` uses Windows Terminal's format (JSON with comments). Without

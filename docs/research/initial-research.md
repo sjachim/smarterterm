@@ -839,6 +839,16 @@ from a profile emit OSC 133 A/B/C/D and OSC 7 without any change to the user's d
   `(exit 7)` gave `C D;0 A B`, `C D;1 A B`, `A B`, `C D;7 A B`; the user's rc files still loaded,
   an existing `PROMPT_COMMAND` kept running, and a user-set `ZDOTDIR` came back unchanged.
 
+Szymon then ran it on his desktop with his own bash: `stctl listen` showed `A B C D;1 A B` for a
+failing command, his prompt unchanged, and the events kept the right ids after he dragged the tabs
+into a different order.
+
+**Status bar and error indicator.** A bar at the bottom of the window, as upstream has, shows
+"Command failed (exit N)" with a warning icon for the active pane's last command, from the `D` mark,
+and clears when the next command starts (`C`), succeeds, or another pane or tab becomes active.
+What upstream attaches to it (click to open the agent pane with the error loaded, the pane toggle,
+context and cost) comes with the agent pane.
+
 fish (4.0 and later) and nushell emit the marks themselves (unverified here: neither is installed).
 Not covered: login bash (`bash -l`), shells started inside the session (`ssh`, `sudo -i`, a nested
 shell), and prompts that are rebuilt by a framework after ours ran.

@@ -12,10 +12,10 @@ and good integration with Gemini, OpenAI, Claude and Grok. MIT-licensed.
 M1 (one working terminal) is functionally complete and M2 is well under way: `smarterterm` has tabs in
 a Windows-Terminal-style title bar, split panes, a command palette, and profiles, colour schemes and
 key bindings read from a Windows-Terminal-format `settings.json`, and a control socket with the
-`stctl` command-line tool, including an event stream, and shell integration for bash and zsh. 63 tests pass, lints and `cargo deny` clean. Szymon ran the
-builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs, panes, profiles, the palette
-and `stctl` (list-panes from inside a pane) all worked for him; the event stream and the WTA vendoring
-have only been verified on a private Xvfb display. Upstream's agent orchestrator
+`stctl` command-line tool, including an event stream, shell integration for bash and zsh, and a status bar that shows failed commands. 63 tests pass, lints and `cargo deny` clean. Szymon ran the
+builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
+new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
+bash all worked for him; the status bar and the WTA vendoring have only been verified on Xvfb. Upstream's agent orchestrator
 (WTA) is vendored in `vendor/intelligent-terminal/` and builds and runs on Linux (3,025 of its 3,121
 tests pass), but is not connected to smarterterm yet. Branch `m5-wta-vendor` (off `m2-tabs-panes`),
 all committed; no `main` branch and no remote yet.
@@ -24,8 +24,8 @@ all committed; no `main` branch and no remote yet.
 - Nothing half-done. Both research spikes have reported.
 
 ## Next
-1. Use the marks in the terminal itself: an error indicator when a command fails (upstream's status bar),
-   jump between prompts, `capture-pane --last-prompt`, and a tab title that follows OSC 7.
+1. More use of the marks: jump between prompts, `capture-pane --last-prompt` (the engine's zones),
+   a tab title that follows OSC 7.
 2. Point the vendored WTA at `stctl` (its `resolve_wtcli_path`), start `wta --master` from the app, and
    show a helper (`wta --connect-master …`) in a docked pane: the agent pane. Test with
    `docs/research/spike-b/mock_acp_agent.py` before a real agent.
@@ -150,6 +150,7 @@ all committed; no `main` branch and no remote yet.
   "a command ran" without a DEBUG trap. `PS0` and `PS1` understand `\033` and `\007`.
 - Test harness: never truncate a file another process is appending to with its own offset (the listener's
   output); count lines instead. And a shell function called inside `$( )` cannot update the caller's variables.
+- Tab ids are creation-order identifiers and stay with a tab when it is dragged; they are not positions.
 - Clipboard checks on Xvfb: `xclip -o -selection primary|clipboard` with `DISPLAY=:<n>` while the app runs.
 - Image protocols need the pixel size of the grid in `TerminalSize`, or images get no cells.
 - On Linux, reading a PTY master returns EIO (not EOF) once the child has exited: treat it as end of output.
@@ -195,6 +196,7 @@ all committed; no `main` branch and no remote yet.
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-24 Status bar with the error indicator (active pane's last command, from the D mark).
 - 2026-11-24 Shell integration for bash and zsh, injected without touching dotfiles; verified with real shells.
 - 2026-11-24 Event stream: OSC 133 marks, pane and tab lifecycle, published events; `stctl listen`, `publish`,
   `send-event`. Cargo's build variables no longer leak into pane shells.

@@ -97,6 +97,9 @@ mod imp {
         pub(super) profile: RefCell<String>,
         /// Set once the program has ended.
         pub(super) exit_code: Cell<Option<u32>>,
+        /// Exit code of the last command the shell reported as finished (OSC 133;D); cleared
+        /// when the next command starts.
+        pub(super) last_command: Cell<Option<i32>>,
         pub(super) font: RefCell<pango::FontDescription>,
         /// The profile's font size in Pango units, which Ctrl+0 returns to.
         pub(super) base_font_size: Cell<i32>,
@@ -137,6 +140,7 @@ mod imp {
                 id: RefCell::new(String::new()),
                 profile: RefCell::new(String::new()),
                 exit_code: Cell::new(None),
+                last_command: Cell::new(None),
                 font: RefCell::new(pango::FontDescription::from_string(DEFAULT_FONT)),
                 base_font_size: Cell::new(0),
                 metrics: Cell::new(None),
@@ -335,6 +339,12 @@ impl TerminalView {
         self.imp().exit_code.get()
     }
 
+    /// How the last command in the shell ended, if the shell reports that (shell integration):
+    /// its exit code, or `None` while a command is running or before the first one has ended.
+    pub fn last_command_exit_code(&self) -> Option<i32> {
+        self.imp().last_command.get()
+    }
+
     /// The last `max_lines` lines of output as plain text, history included.
     pub fn tail_text(&self, max_lines: usize) -> String {
         self.with_emulator(|e| e.tail_text(max_lines)).unwrap_or_default()
@@ -516,10 +526,15 @@ impl TerminalView {
             let new_title = (title != imp.title.borrow().as_str()).then(|| title.to_string());
             (new_title, session.emulator.take_shell_marks())
         };
-        if !marks.is_empty()
-            && let Some(f) = imp.on_mark.borrow().as_ref()
-        {
-            for mark in &marks {
+        for mark in &marks {
+            // Remember how the last command ended before telling anyone, so that a callback
+            // asking for it gets the new answer.
+            if mark == "C" {
+                imp.last_command.set(None);
+            } else if let Some(code) = mark.strip_prefix("D;") {
+                imp.last_command.set(code.parse().ok());
+            }
+            if let Some(f) = imp.on_mark.borrow().as_ref() {
                 f(mark);
             }
         }

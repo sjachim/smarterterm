@@ -70,6 +70,9 @@ window.smarterterm tabbar tab { min-height: 32px; margin: 6px 0 0 0; border-radi
 window.smarterterm tabbar tab:selected { background: #0c0c0c; }
 window.smarterterm windowcontrols { margin: 0 6px; }
 window.smarterterm paned > separator { background: #2b2b2b; min-width: 1px; min-height: 1px; }
+window.smarterterm .statusbar { background: #0c0c0c; border-top: 1px solid #2b2b2b; min-height: 28px; padding: 0 10px; }
+window.smarterterm .statusbar label { font-size: 0.9em; }
+window.smarterterm .statusbar .failed { color: #f9c23c; }
 window.smarterterm .palette { background: #2c2c2c; border: 1px solid #454545; border-radius: 8px;
   padding: 8px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.6); }
 window.smarterterm .palette list { background: transparent; }
@@ -222,6 +225,7 @@ pub(crate) fn new_terminal(tabs: &adw::TabView, command: &Command, options: &Ter
             }
             pane.add_css_class(ACTIVE);
             show_title(&tabs, &pane);
+            refresh_status(&tabs);
         }
     ));
     pane.connect_exited(glib::clone!(
@@ -243,9 +247,38 @@ pub(crate) fn new_terminal(tabs: &adw::TabView, command: &Command, options: &Ter
         move |mark| {
             let sequence = format!("osc:133;{mark}");
             crate::control::emit("vt_sequence", pane_event(&tabs, &pane, json!({ "sequence": sequence })));
+            refresh_status(&tabs);
         }
     ));
     Some(pane)
+}
+
+/// Show in the status bar how the last command of the active pane ended: a warning with the
+/// exit code if it failed, nothing otherwise.
+fn refresh_status(tabs: &adw::TabView) {
+    let Some(root) = tabs.root() else { return };
+    let Some(bar) = find_named(root.upcast_ref(), "st-statusbar") else { return };
+    let (Some(icon), Some(text)) = (find_named(&bar, "st-status-icon"), find_named(&bar, "st-status-text")) else { return };
+    let failure = active_pane(tabs).and_then(|pane| pane.last_command_exit_code()).filter(|code| *code != 0);
+    icon.set_visible(failure.is_some());
+    if let Ok(text) = text.downcast::<gtk::Label>() {
+        text.set_label(&failure.map(|code| format!("Command failed (exit {code})")).unwrap_or_default());
+    }
+}
+
+/// The first widget under `root` with this widget name.
+fn find_named(root: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+    if root.widget_name() == name {
+        return Some(root.clone());
+    }
+    let mut child = root.first_child();
+    while let Some(c) = child {
+        if let Some(found) = find_named(&c, name) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
 }
 
 /// The id of the window that holds these tabs, in the control protocol.
@@ -557,8 +590,26 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
     let palette = CommandPalette::new(settings);
     let content = gtk::Overlay::builder().child(&toasts).build();
     content.add_overlay(palette.widget());
+    // The status bar, as in upstream: the error indicator sits at its left.
+    let status = gtk::Box::builder()
+        .orientation(gtk::Orientation::Horizontal)
+        .spacing(8)
+        .name("st-statusbar")
+        .css_classes(["statusbar"])
+        .build();
+    status.append(
+        &gtk::Image::builder()
+            .icon_name("dialog-warning-symbolic")
+            .name("st-status-icon")
+            .css_classes(["failed"])
+            .visible(false)
+            .build(),
+    );
+    status.append(&gtk::Label::builder().name("st-status-text").css_classes(["failed"]).build());
+
     let layout = adw::ToolbarView::new();
     layout.add_top_bar(&title_bar);
+    layout.add_bottom_bar(&status);
     layout.set_content(Some(&content));
 
     let window = adw::ApplicationWindow::builder()
