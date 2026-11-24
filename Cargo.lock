@@ -2476,6 +2476,7 @@ dependencies = [
  "anyhow",
  "regex",
  "termwiz",
+ "wezterm-input-types",
  "wezterm-surface",
  "wezterm-term",
 ]

@@ -556,8 +556,24 @@ impl AlertHandler for Outbox {
     }
 }
 
+/// The way to the program, shared between the engine (which writes replies and keys encoded
+/// the classic way) and the emulator itself (keys in the kitty keyboard protocol).
+#[derive(Clone)]
+struct ToProgram(Arc<Mutex<Box<dyn Write + Send>>>);
+
+impl Write for ToProgram {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.lock().unwrap().flush()
+    }
+}
+
 pub struct Emulator {
     term: Terminal,
+    to_program: ToProgram,
     outbox: Outbox,
     marks: MarkScanner,
     /// Shell-integration marks seen since [`Emulator::take_shell_marks`] was last called.
@@ -581,12 +597,13 @@ impl Emulator {
 
     /// Like [`new`](Emulator::new), with a colour scheme, history size and default cursor.
     pub fn with_options(size: GridSize, to_program: Box<dyn Write + Send>, options: Options) -> Self {
+        let to_program = ToProgram(Arc::new(Mutex::new(to_program)));
         let mut term = Terminal::new(
             size.to_terminal_size(),
             Arc::new(Config { scrollback: options.scrollback, palette: options.palette }),
             TERM_PROGRAM,
             env!("CARGO_PKG_VERSION"),
-            to_program,
+            Box::new(to_program.clone()),
         );
         let outbox = Outbox::default();
         let clipboard: Arc<dyn Clipboard> = Arc::new(outbox.clone());
@@ -595,6 +612,7 @@ impl Emulator {
         let initial_title = term.get_title().to_string();
         Self {
             term,
+            to_program,
             outbox,
             marks: MarkScanner::default(),
             pending_marks: Vec::new(),
@@ -945,6 +963,48 @@ impl Emulator {
             Key::PageDown => KeyCode::PageDown,
             Key::Function(n) => KeyCode::Function(n),
         };
+        // A program that has switched on the kitty keyboard protocol (fish, nushell, neovim and
+        // others do) is sent keys in that protocol's form. The engine keeps the flags but
+        // leaves the encoding to its embedder.
+        if let termwiz::input::KeyboardEncoding::Kitty(flags) = self.term.get_keyboard_encoding() {
+            use wezterm_input_types as input;
+            let key = match key {
+                Key::Char(c) => input::KeyCode::Char(c),
+                Key::Enter => input::KeyCode::Char('\r'),
+                Key::Tab => input::KeyCode::Char('\t'),
+                Key::Backspace => input::KeyCode::Char('\u{8}'),
+                Key::Escape => input::KeyCode::Char('\u{1b}'),
+                Key::Delete => input::KeyCode::Char('\u{7f}'),
+                Key::Insert => input::KeyCode::Insert,
+                Key::Up => input::KeyCode::UpArrow,
+                Key::Down => input::KeyCode::DownArrow,
+                Key::Left => input::KeyCode::LeftArrow,
+                Key::Right => input::KeyCode::RightArrow,
+                Key::Home => input::KeyCode::Home,
+                Key::End => input::KeyCode::End,
+                Key::PageUp => input::KeyCode::PageUp,
+                Key::PageDown => input::KeyCode::PageDown,
+                Key::Function(n) => input::KeyCode::Function(n),
+            };
+            let mut modifiers = input::Modifiers::NONE;
+            modifiers.set(input::Modifiers::SHIFT, mods.shift);
+            modifiers.set(input::Modifiers::CTRL, mods.ctrl);
+            modifiers.set(input::Modifiers::ALT, mods.alt);
+            let event = input::KeyEvent {
+                key,
+                modifiers,
+                leds: input::KeyboardLedStatus::empty(),
+                repeat_count: 1,
+                key_is_down: true,
+                raw: None,
+            };
+            let encoded = event.encode_kitty(flags);
+            if !encoded.is_empty() {
+                self.to_program.write_all(encoded.as_bytes()).ok();
+                self.to_program.flush().ok();
+            }
+            return;
+        }
         // The only failure is a closed PTY, which the reader side reports as the program exiting.
         self.term.key_down(code, mods.into()).ok();
     }
@@ -1190,6 +1250,38 @@ mod tests {
             out.extend(more);
         }
         out
+    }
+
+    #[test]
+    fn keys_follow_the_kitty_keyboard_protocol_once_a_program_asks_for_it() {
+        let (mut e, rx) = emu_with_replies();
+        let ctrl = Modifiers { ctrl: true, ..Default::default() };
+        let shift = Modifiers { shift: true, ..Default::default() };
+        // The classic encodings cannot tell Ctrl+I from Tab, or Shift+Enter from Enter.
+        e.key_down(Key::Char('i'), ctrl);
+        assert_eq!(sent(&rx), b"\t");
+        e.key_down(Key::Enter, shift);
+        assert_eq!(sent(&rx), b"\r");
+
+        // "Disambiguate escape codes", as fish, nushell and neovim push at start.
+        e.feed(b"\x1b[>1u");
+        e.key_down(Key::Char('i'), ctrl);
+        assert_eq!(sent(&rx), b"\x1b[105;5u");
+        e.key_down(Key::Enter, shift);
+        assert_eq!(sent(&rx), b"\x1b[13;2u");
+        e.key_down(Key::Escape, Modifiers::default());
+        assert_eq!(sent(&rx), b"\x1b[27;1u");
+        // Keys that were never ambiguous stay as they are.
+        e.key_down(Key::Enter, Modifiers::default());
+        assert_eq!(sent(&rx), b"\r");
+        // An arrow is the same sequence with the modifier field written out.
+        e.key_down(Key::Up, Modifiers::default());
+        assert_eq!(sent(&rx), b"\x1b[1;1A");
+
+        // The program pops its flags when it leaves: back to the classic encodings.
+        e.feed(b"\x1b[<u");
+        e.key_down(Key::Char('i'), ctrl);
+        assert_eq!(sent(&rx), b"\t");
     }
 
     #[test]

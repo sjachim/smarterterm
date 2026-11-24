@@ -73,6 +73,11 @@ Status: in progress. This section is rewritten as the run goes on.
   the sidebar, tabs marked when their program stops to wait.
 - Ctrl+Shift+/ switches the agent pane to the helper's session list; the agent programs installed
   (Claude Code, Codex, Gemini CLI, Grok) are offered as profiles in the new-tab menu.
+- **Kitty keyboard protocol**: programs that switch it on (fish 4, nushell, neovim, agent TUIs) now
+  get its encodings, so Ctrl+I differs from Tab and Shift+Enter from Enter. The terminal used to
+  advertise the protocol and then send the classic codes. Checked with a probe program in the real
+  widget: Ctrl+I, Shift+Enter and Escape arrive as `CSI 105;5u`, `CSI 13;2u`, `CSI 27;1u`.
+- `smarterterm --help` and `--version`; "Attach to tmux" asks which session when there are several.
 - Small things: select all, clear buffer, rename tab; a profile whose program cannot start now
   says so and opens your shell instead of an empty window; an inline image whose height is not a
   whole number of rows no longer has its last row stretched (found on a plot's axis labels).

@@ -47,3 +47,6 @@ unicode-width = "0.2"
 # Same repository and commit as wezterm-term, which already builds it. st-core needs the name of
 # the keyboard encoding type the engine returns, to write a terminal's state out as a snapshot.
 termwiz = { version = "0.24.0", git = "https://github.com/wezterm/wezterm", rev = "89e01990a5ad0b30e67d84d68b2fc4ad4eb71276", default-features = false }
+# Same repository and commit again, and already built: the key event type that knows the kitty
+# keyboard protocol's encodings, which the engine leaves to its embedder.
+wezterm-input-types = { version = "0.1.0", git = "https://github.com/wezterm/wezterm", rev = "89e01990a5ad0b30e67d84d68b2fc4ad4eb71276" }

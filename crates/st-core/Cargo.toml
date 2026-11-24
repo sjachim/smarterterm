@@ -13,5 +13,6 @@ anyhow.workspace = true
 regex.workspace = true
 # Only for the type of the keyboard encoding, which wezterm-term returns but does not re-export.
 termwiz.workspace = true
+wezterm-input-types.workspace = true
 wezterm-surface.workspace = true
 wezterm-term.workspace = true
