@@ -49,6 +49,8 @@ thread_local! {
     static TAB_NAMES: RefCell<std::collections::HashMap<u32, String>> = RefCell::new(std::collections::HashMap::new());
     /// What the agent helper last reported about a failed command, by tab id.
     static FIX_STATES: RefCell<std::collections::HashMap<u32, FixState>> = RefCell::new(std::collections::HashMap::new());
+    /// Which agent each tab's helper is talking to, as it last reported, by tab id.
+    static AGENTS: RefCell<std::collections::HashMap<u32, String>> = RefCell::new(std::collections::HashMap::new());
 }
 
 /// Where the agent helper stands with a tab's failed command: its `autofix_state` event.
@@ -65,12 +67,23 @@ enum FixState {
 /// An event a tool sent through the control socket. The agent helper reports the state of its
 /// work on a failed command this way; the status bar shows it.
 pub(crate) fn on_event(event: &serde_json::Value) {
-    if event["method"].as_str() != Some("autofix_state") {
-        return;
-    }
     let params = &event["params"];
     let Some(tab) = params["tab_id"].as_str().and_then(|id| id.parse::<u32>().ok()) else { return };
     let text = |key: &str| params[key].as_str().unwrap_or_default().to_string();
+    match event["method"].as_str() {
+        Some("autofix_state") => {}
+        // The agent's name, version and model, and whether it is connected: shown at the
+        // right of the status bar.
+        Some("agent_status") => {
+            let label = agent_label(&text("name"), &text("version"), &text("model"), &text("state"));
+            AGENTS.with_borrow_mut(|agents| agents.insert(tab, label));
+            for window in windows() {
+                refresh_status(&window.tabs);
+            }
+            return;
+        }
+        _ => return,
+    }
     let state = match params["state"].as_str() {
         Some("detected") => Some(FixState::Detected { pane: text("pane_id"), summary: text("summary") }),
         Some("pending") => Some(FixState::Pending { summary: text("summary") }),
@@ -88,8 +101,30 @@ pub(crate) fn on_event(event: &serde_json::Value) {
 
 /// Forget what the helper said about a tab: the tab or its helper is gone.
 fn clear_fix_state(tabs: &adw::TabView, tab: u32) {
-    if FIX_STATES.with_borrow_mut(|states| states.remove(&tab)).is_some() {
+    let had_agent = AGENTS.with_borrow_mut(|agents| agents.remove(&tab)).is_some();
+    if FIX_STATES.with_borrow_mut(|states| states.remove(&tab)).is_some() || had_agent {
         refresh_status(tabs);
+    }
+}
+
+/// One line about a tab's agent from what its helper reports: "Gemini CLI v0.68.0 · model",
+/// with the connection state unless it is simply connected.
+fn agent_label(name: &str, version: &str, model: &str, state: &str) -> String {
+    let mut label = [name, version].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
+    if !model.is_empty() {
+        label = if label.is_empty() { model.to_string() } else { format!("{label} · {model}") };
+    }
+    let state = match state {
+        "connected" | "" => "",
+        "connecting" => "connecting…",
+        "failed" => "could not start",
+        "disconnected" => "disconnected",
+        other => other,
+    };
+    match (label.is_empty(), state.is_empty()) {
+        (_, true) => label,
+        (true, false) => format!("Agent {state}"),
+        (false, false) => format!("{label} · {state}"),
     }
 }
 
@@ -567,6 +602,9 @@ fn refresh_status(tabs: &adw::TabView) {
 
     let tab = tabs.selected_page().and_then(|page| pane_root(&page)).map(|root| tab_id(&root));
     let fix = tab.and_then(|tab| FIX_STATES.with_borrow(|states| states.get(&tab).cloned()));
+    if let Some(label) = find_named(&bar, "st-agent-label").and_downcast::<gtk::Label>() {
+        label.set_label(&tab.and_then(|tab| AGENTS.with_borrow(|agents| agents.get(&tab).cloned())).unwrap_or_default());
+    }
     let failure = active_pane(tabs).and_then(|pane| pane.last_command_exit_code()).filter(|code| *code != 0);
     let shown = match (fix, failure) {
         _ if !detection => None,
@@ -1188,6 +1226,9 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         .visible(false)
         .build();
     status.append(&pill);
+    // At the right: which agent this tab talks to.
+    status.append(&gtk::Box::builder().hexpand(true).build());
+    status.append(&gtk::Label::builder().name("st-agent-label").css_classes(["dim-label"]).build());
 
     // The sidebar, when shown, lists the tabs at the left and the tab strip goes away.
     let side = sidebar::build(&tabs);
@@ -1257,6 +1298,7 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         GIVEN_TITLES.with_borrow_mut(|titles| titles.remove(&closed));
         TAB_NAMES.with_borrow_mut(|names| names.remove(&closed));
         FIX_STATES.with_borrow_mut(|states| states.remove(&closed));
+        AGENTS.with_borrow_mut(|agents| agents.remove(&closed));
         for pane in panes::terminals(&page.child()) {
             pane.kill();
         }
@@ -1397,4 +1439,18 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
 
     show_warnings(&toasts, settings);
     window.present();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::agent_label;
+
+    #[test]
+    fn the_agent_label_says_who_and_adds_the_state_only_when_it_matters() {
+        assert_eq!(agent_label("Gemini CLI", "v0.68.0", "", "connected"), "Gemini CLI v0.68.0");
+        assert_eq!(agent_label("Claude", "2.1", "opus", "connected"), "Claude 2.1 · opus");
+        assert_eq!(agent_label("", "", "", "connecting"), "Agent connecting…");
+        assert_eq!(agent_label("Codex", "", "", "failed"), "Codex · could not start");
+        assert_eq!(agent_label("", "", "", ""), "");
+    }
 }
