@@ -52,6 +52,22 @@ pub(crate) fn windows() -> Vec<WindowHandle> {
     })
 }
 
+/// The pane tree of a tab. A tab's content is a vertical `Paned`: the pane tree above, and the
+/// agent pane below once it has been opened.
+pub(crate) fn pane_root(page: &adw::TabPage) -> Option<adw::Bin> {
+    page.child().downcast::<gtk::Paned>().ok()?.start_child().and_downcast()
+}
+
+/// The tab that holds a pane tree.
+pub(crate) fn page_of(tabs: &adw::TabView, root: &adw::Bin) -> Option<adw::TabPage> {
+    Some(tabs.page(&root.parent()?))
+}
+
+/// A tab's agent pane, if it has been opened (it may be hidden).
+pub(crate) fn agent_pane(page: &adw::TabPage) -> Option<TerminalView> {
+    page.child().downcast::<gtk::Paned>().ok()?.end_child().and_downcast()
+}
+
 /// A tab's id in the control protocol. It is kept in the widget name of the tab's content.
 pub(crate) fn tab_id(root: &impl IsA<gtk::Widget>) -> u32 {
     root.widget_name().strip_prefix("tab-").and_then(|n| n.parse().ok()).unwrap_or(0)
@@ -62,6 +78,8 @@ const RESIZE_STEP: i32 = 24;
 /// CSS class of the pane of each tab that last had the keyboard focus. It is how the window
 /// remembers where to act while the focus is elsewhere (in the command palette, a menu).
 const ACTIVE: &str = "active";
+/// CSS class of a tab's agent pane, which is a terminal too but is not one of the tab's panes.
+const AGENT_PANE: &str = "agent-pane";
 
 const STYLE: &str = "
 window.smarterterm .titlebar { background: #202020; min-height: 40px; }
@@ -70,6 +88,7 @@ window.smarterterm tabbar tab { min-height: 32px; margin: 6px 0 0 0; border-radi
 window.smarterterm tabbar tab:selected { background: #0c0c0c; }
 window.smarterterm windowcontrols { margin: 0 6px; }
 window.smarterterm paned > separator { background: #2b2b2b; min-width: 1px; min-height: 1px; }
+window.smarterterm .agent-pane { border-top: 2px solid #0078d4; }
 window.smarterterm .statusbar { background: #0c0c0c; border-top: 1px solid #2b2b2b; min-height: 28px; padding: 0 10px; }
 window.smarterterm .statusbar label { font-size: 0.9em; }
 window.smarterterm .statusbar .failed { color: #f9c23c; }
@@ -179,8 +198,7 @@ fn title_for(pane: &TerminalView) -> String {
 
 /// Show `pane`'s title on its tab, and on the window if that tab is the selected one.
 fn show_title(tabs: &adw::TabView, pane: &TerminalView) {
-    let Some(root) = panes::root_of(pane) else { return };
-    let page = tabs.page(&root);
+    let Some(page) = panes::root_of(pane).and_then(|root| page_of(tabs, &root)) else { return };
     let title = title_for(pane);
     page.set_title(&title);
     if tabs.selected_page().as_ref() == Some(&page)
@@ -315,7 +333,13 @@ pub(crate) fn open_tab(
     if let Some(title) = title {
         GIVEN_TITLES.with_borrow_mut(|titles| titles.insert(id, title.to_string()));
     }
-    let page = tabs.append(&root);
+    let container = gtk::Paned::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .start_child(&root)
+        .resize_start_child(true)
+        .shrink_start_child(false)
+        .build();
+    let page = tabs.append(&container);
     page.set_title(&title_for(&pane));
     pane.add_css_class(ACTIVE);
     crate::control::emit("connection_state", pane_event(tabs, &pane, json!({ "state": "connected" })));
@@ -345,9 +369,11 @@ pub(crate) fn active_pane(tabs: &adw::TabView) -> Option<TerminalView> {
                 .downcast::<TerminalView>()
                 .ok()
                 .or_else(|| widget.ancestor(TerminalView::static_type()).and_downcast())
-        });
+        })
+        // The agent pane is where the user talks about a pane, not a pane to act on.
+        .filter(|pane| !pane.has_css_class(AGENT_PANE));
     focused.or_else(|| {
-        let terminals = panes::terminals(&tabs.selected_page()?.child());
+        let terminals = panes::terminals(&pane_root(&tabs.selected_page()?)?);
         let last_active = terminals.iter().find(|pane| pane.has_css_class(ACTIVE)).cloned();
         last_active.or_else(|| terminals.into_iter().next())
     })
@@ -366,8 +392,7 @@ fn split_active(tabs: &adw::TabView, settings: &Settings, how: Split) {
 /// Remove a pane and stop its program; a tab left without panes is closed.
 pub(crate) fn close_pane(tabs: &adw::TabView, pane: &TerminalView) {
     // Already taken out of the tree: this is the program's exit arriving after the pane closed.
-    let Some(root) = panes::root_of(pane) else { return };
-    let page = tabs.page(&root);
+    let Some(page) = panes::root_of(pane).and_then(|root| page_of(tabs, &root)) else { return };
     let removed = panes::remove(pane);
     pane.kill();
     match removed {
@@ -389,6 +414,7 @@ fn select_relative(tabs: &adw::TabView, step: i32) {
 struct Ctx {
     app: glib::WeakRef<adw::Application>,
     window: glib::WeakRef<adw::ApplicationWindow>,
+    toasts: adw::ToastOverlay,
     tabs: adw::TabView,
     profiles_button: gtk::MenuButton,
     palette: Rc<CommandPalette>,
@@ -445,6 +471,93 @@ fn open_settings_file(ctx: &Ctx) {
             eprintln!("smarterterm: opening the settings file: {err}");
         }
     });
+}
+
+/// Rows the agent pane gets when it is first opened.
+const AGENT_PANE_ROWS: i32 = 12;
+
+/// Show the selected tab's agent pane, starting it on first use; hide it if it is showing.
+/// Hiding keeps the conversation: the helper keeps running and comes back as it was.
+fn toggle_agent_pane(ctx: &Ctx) {
+    let Some(page) = ctx.tabs.selected_page() else { return };
+    let Ok(container) = page.child().downcast::<gtk::Paned>() else { return };
+    if let Some(pane) = agent_pane(&page) {
+        let show = !pane.is_visible();
+        pane.set_visible(show);
+        if show {
+            panes::focus_later(&pane);
+        } else if let Some(shell) = active_pane(&ctx.tabs) {
+            panes::focus_later(&shell);
+        }
+        return;
+    }
+    let Some(root) = pane_root(&page) else { return };
+    let command = match crate::agent::chat_command(&ctx.settings, tab_id(&root), window_id(&ctx.tabs)) {
+        Ok(command) => command,
+        Err(message) => {
+            ctx.toasts.add_toast(adw::Toast::builder().title(message.as_str()).timeout(10).build());
+            return;
+        }
+    };
+    // The chat looks like the terminal it belongs to: the default profile's font and colours.
+    let options = options_for(&ctx.settings, ctx.settings.default_profile());
+    let pane = match TerminalView::spawn(&command, &options) {
+        Ok(pane) => pane,
+        Err(err) => {
+            ctx.toasts.add_toast(adw::Toast::builder().title(format!("{err:#}")).timeout(10).build());
+            return;
+        }
+    };
+    pane.add_css_class(AGENT_PANE);
+    // The helper ending (the agent could not start, or it was closed) takes its pane away.
+    pane.connect_exited(glib::clone!(
+        #[weak]
+        container,
+        #[weak(rename_to = tabs)]
+        ctx.tabs,
+        move |_| {
+            if let Some(root) = container.root() {
+                root.set_focus(gtk::Widget::NONE);
+            }
+            container.set_end_child(gtk::Widget::NONE);
+            if let Some(shell) = active_pane(&tabs) {
+                panes::focus_later(&shell);
+            }
+        }
+    ));
+    let rows_height = pane.measure(gtk::Orientation::Vertical, -1).1 * AGENT_PANE_ROWS / 24;
+    container.set_end_child(Some(&pane));
+    container.set_resize_end_child(false);
+    container.set_shrink_end_child(false);
+    container.set_position((container.height() - rows_height).max(container.height() / 3));
+    panes::focus_later(&pane);
+}
+
+/// Move the keyboard between the agent pane and the terminal; open the agent pane if it is not showing.
+fn focus_agent_pane(ctx: &Ctx) {
+    let Some(page) = ctx.tabs.selected_page() else { return };
+    match agent_pane(&page) {
+        Some(pane) if pane.is_visible() && pane.has_focus() => {
+            if let Some(shell) = active_pane(&ctx.tabs) {
+                shell.grab_focus();
+            }
+        }
+        Some(pane) if pane.is_visible() => {
+            pane.grab_focus();
+        }
+        _ => toggle_agent_pane(ctx),
+    }
+}
+
+/// Open the agent pane and ask it to diagnose the terminal (`/fix`).
+fn trigger_autofix(ctx: &Ctx) {
+    let Some(page) = ctx.tabs.selected_page() else { return };
+    if !agent_pane(&page).is_some_and(|pane| pane.is_visible()) {
+        toggle_agent_pane(ctx);
+    }
+    let Some(pane) = agent_pane(&page) else { return };
+    // Give a helper that has just started a moment to draw its prompt before typing into it.
+    glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || pane.send_text("/fix\r"));
 }
 
 /// Carry out an action. Returns whether it applied; a key whose action does not apply right now
@@ -508,6 +621,9 @@ fn run(ctx: &Ctx, action: Action) -> bool {
                 ctx.palette.open();
             }
         }
+        Action::OpenAgentPane => toggle_agent_pane(ctx),
+        Action::FocusAgentPane => focus_agent_pane(ctx),
+        Action::TriggerAutofix => trigger_autofix(ctx),
         Action::OpenNewTabDropdown => ctx.profiles_button.popup(),
         Action::OpenSettingsFile => open_settings_file(ctx),
         // The rest act on the active terminal.
@@ -597,6 +713,12 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         .name("st-statusbar")
         .css_classes(["statusbar"])
         .build();
+    let agent_button = gtk::Button::builder()
+        .icon_name("view-dual-symbolic")
+        .tooltip_text("Agent pane (Ctrl+Shift+.)")
+        .css_classes(["flat"])
+        .build();
+    status.append(&agent_button);
     status.append(
         &gtk::Image::builder()
             .icon_name("dialog-warning-symbolic")
@@ -645,7 +767,7 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
 
     // Closing a tab stops every program in it.
     tabs.connect_close_page(|tabs, page| {
-        let closed = tab_id(&page.child());
+        let closed = pane_root(page).map_or(0, |root| tab_id(&root));
         crate::control::emit("tab_closed", json!({ "tab_id": closed.to_string(), "window_id": window_id(tabs).to_string() }));
         GIVEN_TITLES.with_borrow_mut(|titles| titles.remove(&closed));
         for pane in panes::terminals(&page.child()) {
@@ -671,7 +793,7 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         move |tabs| {
             let Some(page) = tabs.selected_page() else { return };
             window.set_title(Some(&page.title()));
-            let selected = tab_id(&page.child());
+            let selected = pane_root(&page).map_or(0, |root| tab_id(&root));
             crate::control::emit("tab_changed", json!({ "tab_id": selected.to_string(), "window_id": window_id(tabs).to_string() }));
             let terminals = panes::terminals(&page.child());
             if !terminals.iter().any(|pane| pane.has_focus())
@@ -697,6 +819,7 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
     let ctx = Rc::new(Ctx {
         app: app.downgrade(),
         window: window.downgrade(),
+        toasts: toasts.clone(),
         tabs: tabs.clone(),
         profiles_button: profiles.clone(),
         palette: palette.clone(),
@@ -718,6 +841,12 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
                 panes::focus_later(&pane);
             }
         }
+    ));
+
+    agent_button.connect_clicked(glib::clone!(
+        #[weak]
+        ctx,
+        move |_| toggle_agent_pane(&ctx)
     ));
 
     // Bound keys are looked at before the terminal sees them.

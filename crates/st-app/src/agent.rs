@@ -1,0 +1,153 @@
+//! The agent side of the terminal: starting the agent tooling and building the chat pane's command.
+//!
+//! The chat pane is not drawn by smarterterm. It is a terminal program, `wta` (the agent
+//! orchestrator vendored from Microsoft's Intelligent Terminal), running in a pane: one master
+//! process per smarterterm, which owns the connection to the agent, and one helper per chat pane,
+//! which draws the conversation. They reach the terminal through `stctl`.
+
+use std::cell::RefCell;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
+
+use st_pty::Command;
+use st_settings::{Machine, ResolvedAgent, Settings};
+
+/// The running master, if the agent pane has been used.
+struct Master {
+    process: Child,
+    /// The name helpers connect to (a socket under the runtime directory).
+    name: String,
+    agent: ResolvedAgent,
+}
+
+thread_local! {
+    static MASTER: RefCell<Option<Master>> = const { RefCell::new(None) };
+}
+
+/// Find one of our helper programs: named by an environment variable, next to our own
+/// executable, in the build tree of a development checkout, or on `$PATH`.
+fn locate(program: &str, variable: &str, build_dirs: &[&str]) -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os(variable).map(PathBuf::from).filter(|p| p.is_file()) {
+        return Some(path);
+    }
+    let exe = std::env::current_exe().ok()?;
+    let beside = exe.parent()?.join(program);
+    if beside.is_file() {
+        return Some(beside);
+    }
+    // Run from a checkout (`target/<profile>/smarterterm`): look in the checkout's build output.
+    for root in exe.ancestors().skip(1) {
+        for dir in build_dirs {
+            let candidate = root.join(dir).join(program);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    std::env::var_os("PATH")
+        .and_then(|path| std::env::split_paths(&path).map(|dir| dir.join(program)).find(|p| p.is_file()))
+}
+
+fn locate_wta() -> Result<PathBuf, String> {
+    const BUILDS: [&str; 2] = [
+        "vendor/intelligent-terminal/tools/wta/target/release",
+        "vendor/intelligent-terminal/tools/wta/target/debug",
+    ];
+    locate("wta", "SMARTERTERM_WTA", &BUILDS).ok_or_else(|| {
+        "the agent helper `wta` was not found; build it with `cargo build --release` in vendor/intelligent-terminal/tools/wta".to_string()
+    })
+}
+
+fn locate_stctl() -> Result<PathBuf, String> {
+    locate("stctl", "SMARTERTERM_STCTL", &[])
+        .ok_or_else(|| "`stctl` was not found next to smarterterm or on PATH; build it with `cargo build -p stctl`".to_string())
+}
+
+/// What `wta` needs in its environment to reach this terminal. It looks for the variable that
+/// identifies an Intelligent Terminal and for the path of that terminal's control tool; ours is
+/// `stctl`, which speaks the same commands.
+fn environment(stctl: &Path) -> Vec<(String, String)> {
+    let mut env = vec![
+        ("WT_COM_CLSID".to_string(), format!("smarterterm-{}", std::process::id())),
+        ("WT_WTCLI_PATH".to_string(), stctl.to_string_lossy().into_owned()),
+    ];
+    if let Some(socket) = crate::control::socket() {
+        env.push((st_proto::SOCKET_ENV.to_string(), socket.to_string_lossy().into_owned()));
+    }
+    env
+}
+
+/// The options that name the agent, shared by the master and its helpers.
+fn agent_arguments(agent: &ResolvedAgent) -> Vec<String> {
+    vec!["--agent".into(), agent.command.clone(), "--agent-id".into(), agent.id.clone()]
+}
+
+/// Start the master if it is not running, and return the name helpers connect to.
+fn ensure_master(settings: &Settings, wta: &Path, stctl: &Path) -> Result<(String, ResolvedAgent), String> {
+    MASTER.with_borrow_mut(|slot| {
+        // A master that has died (the agent could not start, say) is replaced.
+        if let Some(master) = slot.as_mut() {
+            match master.process.try_wait() {
+                Ok(None) => return Ok((master.name.clone(), master.agent.clone())),
+                _ => *slot = None,
+            }
+        }
+        let agent = settings.agent.resolve(&Machine::detect())?;
+        let name = format!("smarterterm-{}", std::process::id());
+        let mut command = std::process::Command::new(wta);
+        command.arg("--master").arg(&name).args(agent_arguments(&agent));
+        // Only the chosen agent: by default the master would start every agent it finds
+        // installed, downloading their adapters and touching their configuration.
+        command.arg("--allowed-agent-ids").arg(&agent.id);
+        if !settings.agent.session_management {
+            command.arg("--no-session-management");
+        }
+        command.envs(environment(stctl));
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        // The master must not outlive the terminal, however the terminal ends (a crash or a
+        // kill runs no shutdown code). Ask the kernel to send it SIGTERM when we die.
+        //
+        // SAFETY: the closure runs in the child between fork and exec and only makes one
+        // async-signal-safe system call, prctl, with constant arguments.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let process = command.spawn().map_err(|err| format!("the agent helper could not be started: {err}"))?;
+        *slot = Some(Master { process, name: name.clone(), agent: agent.clone() });
+        Ok((name, agent))
+    })
+}
+
+/// The command for a tab's chat pane, starting the master first if needed.
+/// `Err` is a message for the user: no agent installed, helper not built, and so on.
+pub fn chat_command(settings: &Settings, tab_id: u32, window_id: u64) -> Result<Command, String> {
+    let wta = locate_wta()?;
+    let stctl = locate_stctl()?;
+    let (master, agent) = ensure_master(settings, &wta, &stctl)?;
+
+    let mut args = vec!["--connect-master".to_string(), master];
+    args.extend(agent_arguments(&agent));
+    args.extend(["--owner-tab-id".into(), tab_id.to_string(), "--owner-window-id".into(), window_id.to_string()]);
+    if !settings.agent.error_detection {
+        args.push("--no-autofix".into());
+    }
+    let mut command = Command::new(wta.to_string_lossy()).args(args);
+    command.env = environment(&stctl);
+    Ok(command)
+}
+
+/// Stop the master; called when the application shuts down.
+pub fn stop() {
+    MASTER.with_borrow_mut(|slot| {
+        if let Some(mut master) = slot.take() {
+            master.process.kill().ok();
+            master.process.wait().ok();
+        }
+    });
+}

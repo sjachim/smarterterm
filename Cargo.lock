@@ -2159,6 +2159,7 @@ dependencies = [
  "async-channel",
  "gtk4",
  "libadwaita",
+ "libc",
  "serde_json",
  "st-gtk",
  "st-proto",

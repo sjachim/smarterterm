@@ -8,11 +8,13 @@
 //! [`ColorScheme`] into what those need.
 
 mod actions;
+mod agent;
 mod jsonc;
 
 use std::path::{Path, PathBuf};
 
 pub use actions::{Action, KeyBindings, KeyChord, Side};
+pub use agent::{AgentSettings, KNOWN_AGENTS, KnownAgent, PanePosition, ResolvedAgent};
 
 use serde::Deserialize;
 
@@ -143,6 +145,11 @@ impl Machine {
     fn find(&self, program: &str) -> Option<PathBuf> {
         self.path.iter().map(|dir| dir.join(program)).find(|p| p.is_file())
     }
+
+    /// Whether a program of this name is on `$PATH`.
+    pub fn has_program(&self, program: &str) -> bool {
+        self.find(program).is_some()
+    }
 }
 
 /// Shells offered as profiles when present, with the name shown for each.
@@ -170,6 +177,8 @@ pub struct Settings {
     pub schemes: Vec<ColorScheme>,
     /// Which key does what: Windows Terminal's defaults with the file's changes applied.
     pub key_bindings: KeyBindings,
+    /// Which agent the agent pane uses, and how it behaves.
+    pub agent: AgentSettings,
     /// Problems found while loading, in plain words, for the user to see.
     pub warnings: Vec<String>,
     /// The file the settings were read from, if there was one.
@@ -189,6 +198,13 @@ struct RawSettings {
     keybindings: Vec<serde_json::Value>,
     #[serde(default)]
     actions: Vec<serde_json::Value>,
+    acp_agent: Option<String>,
+    acp_custom_command: Option<String>,
+    acp_model: Option<String>,
+    agent_pane_position: Option<PanePosition>,
+    auto_error_detection_enabled: Option<bool>,
+    auto_fix_enabled: Option<bool>,
+    agent_session_management: Option<bool>,
 }
 
 /// `profiles` is an object with `defaults` and `list`; very old files have just the list.
@@ -561,7 +577,18 @@ impl Settings {
         let mut key_bindings = KeyBindings::default();
         warnings.extend(key_bindings.apply(&raw.keybindings, &raw.actions));
 
-        Settings { profiles, default_profile, schemes, key_bindings, warnings, file: None }
+        let non_empty = |text: Option<String>| text.filter(|t| !t.trim().is_empty());
+        let agent = AgentSettings {
+            agent: non_empty(raw.acp_agent),
+            custom_command: non_empty(raw.acp_custom_command),
+            model: non_empty(raw.acp_model),
+            pane_position: raw.agent_pane_position.unwrap_or_default(),
+            error_detection: raw.auto_error_detection_enabled.unwrap_or(true),
+            auto_fix: raw.auto_fix_enabled.unwrap_or(false),
+            session_management: raw.agent_session_management.unwrap_or(false),
+        };
+
+        Settings { profiles, default_profile, schemes, key_bindings, agent, warnings, file: None }
     }
 
     pub fn default_profile(&self) -> &Profile {
@@ -683,6 +710,23 @@ mod tests {
         assert!(build.shell_integration, "on unless turned off");
         assert_eq!(settings.scheme(&build.color_scheme).background, Color(0x10, 0x10, 0x10));
         assert_eq!(settings.schemes.len(), 17);
+    }
+
+    #[test]
+    fn agent_settings_use_upstreams_names() {
+        let defaults = Settings::parse("", &machine()).agent;
+        assert_eq!(defaults, AgentSettings { error_detection: true, ..Default::default() });
+        assert_eq!(defaults.pane_position, PanePosition::Bottom);
+
+        let text = r#"{ "acpAgent": "custom:mock", "acpCustomCommand": "python3 mock.py", "acpModel": "",
+                        "agentPanePosition": "right", "autoErrorDetectionEnabled": false, "autoFixEnabled": true,
+                        "agentSessionManagement": true }"#;
+        let agent = Settings::parse(text, &machine()).agent;
+        assert_eq!(agent.agent.as_deref(), Some("custom:mock"));
+        assert_eq!(agent.custom_command.as_deref(), Some("python3 mock.py"));
+        assert_eq!(agent.model, None, "an empty model means none");
+        assert_eq!(agent.pane_position, PanePosition::Right);
+        assert!(!agent.error_detection && agent.auto_fix && agent.session_management);
     }
 
     #[test]

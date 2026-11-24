@@ -190,15 +190,21 @@ struct Located {
     window: WindowHandle,
     root: adw::Bin,
     pane: TerminalView,
+    /// The tab's agent pane rather than one of its panes.
+    is_agent: bool,
 }
 
 fn all_panes() -> Vec<Located> {
     let mut found = Vec::new();
     for window in window::windows() {
         for index in 0..window.tabs.n_pages() {
-            let Ok(root) = window.tabs.nth_page(index).child().downcast::<adw::Bin>() else { continue };
+            let page = window.tabs.nth_page(index);
+            let Some(root) = window::pane_root(&page) else { continue };
             for pane in panes::terminals(&root) {
-                found.push(Located { window: window.clone(), root: root.clone(), pane });
+                found.push(Located { window: window.clone(), root: root.clone(), pane, is_agent: false });
+            }
+            if let Some(pane) = window::agent_pane(&page) {
+                found.push(Located { window: window.clone(), root: root.clone(), pane, is_agent: true });
             }
         }
     }
@@ -252,7 +258,7 @@ fn target(params: &Value) -> Result<Located, String> {
             let window = current_window()?;
             let pane = window::active_pane(&window.tabs).ok_or("the window has no pane")?;
             let root = panes::root_of(&pane).ok_or("the pane is not in a tab")?;
-            Ok(Located { window, root, pane })
+            Ok(Located { window, root, pane, is_agent: false })
         }
     }
 }
@@ -266,9 +272,10 @@ fn pane_json(located: &Located) -> Value {
         .and_then(|pid| std::fs::read_to_string(format!("/proc/{pid}/comm")).ok())
         .map(|name| name.trim().to_string())
         .unwrap_or_default();
-    let active_in_tab = window::active_pane(&located.window.tabs).as_ref() == Some(pane)
-        || (pane.has_css_class("active") && panes::terminals(&located.root).len() > 1)
-        || panes::terminals(&located.root).len() == 1;
+    let active_in_tab = !located.is_agent
+        && (window::active_pane(&located.window.tabs).as_ref() == Some(pane)
+            || (pane.has_css_class("active") && panes::terminals(&located.root).len() > 1)
+            || panes::terminals(&located.root).len() == 1);
     json!({
         "session_id": pane.id(),
         "tab_id": window::tab_id(&located.root),
@@ -276,7 +283,7 @@ fn pane_json(located: &Located) -> Value {
         "title": pane.title(),
         "profile": pane.profile(),
         "is_active": active_in_tab,
-        "is_agent_pane": false,
+        "is_agent_pane": located.is_agent,
         "native_agent_provider_id": "",
         "pid": pid.unwrap_or(0),
         "rows": rows,
@@ -354,7 +361,7 @@ fn handle(method: &str, params: &Value) -> Outcome {
                 let selected = w.tabs.selected_page();
                 for index in 0..w.tabs.n_pages() {
                     let page = w.tabs.nth_page(index);
-                    let root = page.child();
+                    let Some(root) = window::pane_root(&page) else { continue };
                     tabs.push(json!({
                         "tab_id": window::tab_id(&root),
                         "window_id": w.id,
@@ -476,6 +483,9 @@ fn handle(method: &str, params: &Value) -> Outcome {
 
         "split_pane" => {
             let located = target(params)?;
+            if located.is_agent {
+                return Err("the agent pane cannot be split".into());
+            }
             let profile = profile_for(&located.window, params)?;
             let command = command_for(profile, params, Some(&located.pane))?;
             let how = match text_param(params, "direction").unwrap_or("auto") {
@@ -496,13 +506,18 @@ fn handle(method: &str, params: &Value) -> Outcome {
         "close_pane" => {
             let located = target(params)?;
             let id = located.pane.id();
-            window::close_pane(&located.window.tabs, &located.pane);
+            if located.is_agent {
+                // Ending its program removes the agent pane.
+                located.pane.kill();
+            } else {
+                window::close_pane(&located.window.tabs, &located.pane);
+            }
             Ok(json!({ "ok": true, "session_id": id }))
         }
 
         "focus_pane" => {
             let located = target(params)?;
-            let page = located.window.tabs.page(&located.root);
+            let page = window::page_of(&located.window.tabs, &located.root).ok_or("the pane is not in a tab")?;
             located.window.tabs.set_selected_page(&page);
             located.window.window.present();
             panes::focus_later(&located.pane);
