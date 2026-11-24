@@ -35,7 +35,8 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 ## Next
 1. More use of the marks: select a command's output, exit codes in command blocks (record the marks'
    rows in `Emulator::feed`), a tab title that follows OSC 7.
-2. Agent pane, what is left: why Gemini does not pick up the helper's action tool (night report); the
+2. Agent pane, what is left: why Gemini does not use the helper's action tool even from a trusted folder
+   (night report: it connects to an offered MCP server only in trusted folders, and that is not all of it); the
    helper's session view; `stctl agent-hook` and `get-settings`; usage figures from `agent_state_changed`;
    Szymon trying it on the real desktop.
 3. Rest of M2: a settings UI; more actions (select all, clear buffer, rename tab).

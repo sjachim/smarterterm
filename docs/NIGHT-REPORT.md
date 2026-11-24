@@ -123,14 +123,20 @@ in `CLAUDE.md`, and each later run was followed by a check that the default serv
 
 ### Found, not fixed
 
-- **Gemini does not get the "run this command" tool.** With Gemini the same failed-command request
-  was diagnosed correctly ("`gti status --short` appears to be a typo for `git status --short`") but
-  Gemini answered that the action tool `run_command_in_current_shell` "is unavailable in this
-  session", so no card appeared. The helper offers that tool through a small MCP server on
-  127.0.0.1; I probed it by hand and it answers and lists the tool, and Claude uses it. So Gemini
-  CLI 0.68 either does not connect to an MCP server handed over in the session, or your Gemini
-  settings keep it from doing so (folder trust is one candidate). Not investigated further: each
-  try costs a prompt.
+- **Gemini does not use the "run this command" tool.** With Gemini the failed-command request is
+  diagnosed correctly ("`gti log --oneline -1` failed due to a typo for `git log --oneline -1`") but
+  Gemini answers that the action tool `run_command_in_current_shell` "is unavailable", so no card
+  appears and the fix has to be typed. Claude gets the card. What I established, without spending
+  more than three Gemini prompts on it:
+  - The helper offers the tool through a small MCP server on 127.0.0.1 named in the session. I
+    probed that server by hand: it answers and lists the tool.
+  - Gemini CLI 0.68 connects to such a server only when the session's folder is one it trusts
+    (`~/.gemini/trustedFolders.json`; yours trusts `/home/szymon`). A probe with a throwaway server
+    and no prompt showed `initialize` and `tools/list` from a trusted folder and nothing at all from
+    `/tmp`. So an agent pane opened in an untrusted folder never has the tools.
+  - From a trusted folder it still said "unavailable" in the one run I made. Why is open: Gemini
+    may expose the tool under a prefixed name the helper's prompt does not use, or drop the server
+    over something in its answers (Gemini also sends a `GET` for a stream).
 - A test-harness trap worth knowing: Gemini CLI reads its login from the keyring over D-Bus. With
   the session bus cut off (as my tests do for the terminal itself) it fails with "API key not
   valid". On your desktop the bus is there.
