@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session && tools/build-wta.sh --release   #
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 42 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 44 checks
 ```
 
 To have it in the applications menu, `tools/install-local.sh` copies the release programs into
@@ -111,15 +111,25 @@ stctl new-tab -c htop -n monitor        # open a tab running a command
 stctl split-pane -d down -p Zsh         # split with a profile
 stctl --json active-pane                # machine-readable
 stctl listen                            # print events as they happen, one JSON object per line
+stctl listen --time                     # the same, each with the time it arrived
+stctl screenshot -o window.png          # a picture of the window as it is drawn now
 ```
 
 Events include every shell-integration mark (`vt_sequence` with `osc:133;D;<exit code>` when a
 command ends), panes starting and ending, and tabs changing. `stctl
 publish` and `stctl send-event` hand an event to everyone listening.
 
+To follow what someone does in a running terminal (to help find a problem, or in a test), listen
+and take pictures. `user_action` names each action asked for by key, menu or palette
+(`Terminal.OpenNewTab`, with whether it applied), `toast` carries each message the window showed,
+and `tab_changed` says which tab is in front. What is typed is not among the events. The picture
+is drawn by the terminal itself, so it works on Wayland, where no other program may look at a
+window; menus and other popups are not in it. With several smarterterms running, name one with
+`SMARTERTERM_SOCKET=$XDG_RUNTIME_DIR/smarterterm/<pid>.sock`.
+
 Inside a pane, `$SMARTERTERM_SOCKET` and `$SMARTERTERM_PANE` tell programs which smarterterm and
 which pane they are in. Any program running as you can use the socket, including to type into
-your shells; finer-grained permissions are planned.
+your shells, read them and take pictures of the window; finer-grained permissions are planned.
 
 ## Shell integration
 

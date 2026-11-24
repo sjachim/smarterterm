@@ -594,6 +594,6 @@ fn client_size(tabs: &adw::TabView, options: &TerminalOptions) -> (u32, u32) {
 fn say(tabs: &adw::TabView, text: &str) {
     eprintln!("smarterterm: {text}");
     if let Some(toasts) = tabs.ancestor(adw::ToastOverlay::static_type()).and_downcast::<adw::ToastOverlay>() {
-        toasts.add_toast(adw::Toast::builder().title(text).timeout(10).build());
+        crate::window::toast(&toasts, text, 10);
     }
 }

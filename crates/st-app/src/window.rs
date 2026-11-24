@@ -185,7 +185,7 @@ pub fn reload_settings() {
         }
         refresh_status(&ctx.tabs);
         if settings.warnings.is_empty() {
-            ctx.toasts.add_toast(adw::Toast::builder().title("Settings reloaded").timeout(2).build());
+            toast(&ctx.toasts, "Settings reloaded", 2);
         }
         show_warnings(&ctx.toasts, &settings);
     }
@@ -211,6 +211,13 @@ pub fn watch_settings() {
     SETTINGS_MONITOR.set(Some(monitor));
 }
 
+/// Say something in the window for a few seconds. It is also an event (`toast`), so that
+/// whoever follows the terminal through the control socket learns what the user was told.
+pub(crate) fn toast(toasts: &adw::ToastOverlay, text: &str, seconds: u32) {
+    toasts.add_toast(adw::Toast::builder().title(text).timeout(seconds).build());
+    crate::control::emit("toast", json!({ "text": text }));
+}
+
 /// Problems in the settings file are shown, not just logged: the user may never see stderr.
 fn show_warnings(toasts: &adw::ToastOverlay, settings: &Settings) {
     let file = settings.file.as_deref().map(|path| path.display().to_string()).unwrap_or_default();
@@ -218,7 +225,7 @@ fn show_warnings(toasts: &adw::ToastOverlay, settings: &Settings) {
         eprintln!("smarterterm: {file}: {warning}");
         // The toast leads with the problem; the full path would push it out of sight.
         let text = format!("settings.json: {warning}");
-        toasts.add_toast(adw::Toast::builder().title(text.as_str()).timeout(15).build());
+        toast(toasts, &text, 15);
     }
 }
 
@@ -430,7 +437,7 @@ pub(crate) fn new_terminal(tabs: &adw::TabView, command: &Command, options: &Ter
         // Said in the window as well: stderr is rarely seen.
         eprintln!("smarterterm: {text}");
         if let Some(toasts) = tabs.ancestor(adw::ToastOverlay::static_type()).and_downcast::<adw::ToastOverlay>() {
-            toasts.add_toast(adw::Toast::builder().title(text).timeout(15).build());
+            toast(&toasts, text, 15);
         }
     };
     let plain = || TerminalView::spawn(command, options).map_err(|err| format!("{err:#}"));
@@ -581,7 +588,7 @@ fn attention(tabs: &adw::TabView, pane: &TerminalView, notification: Option<(&st
         None => {
             let text = if title.is_empty() { body.to_string() } else { format!("{title}: {body}") };
             if let Some(toasts) = tabs.ancestor(adw::ToastOverlay::static_type()).and_downcast::<adw::ToastOverlay>() {
-                toasts.add_toast(adw::Toast::builder().title(text.as_str()).timeout(8).build());
+                toast(&toasts, &text, 8);
             }
         }
     }
@@ -1111,7 +1118,7 @@ fn toggle_agent_pane(ctx: &Ctx) {
     let command = match crate::agent::chat_command(&settings, tab_id(&root), window_id(&ctx.tabs), cwd.as_deref()) {
         Ok(command) => command,
         Err(message) => {
-            ctx.toasts.add_toast(adw::Toast::builder().title(message.as_str()).timeout(10).build());
+            toast(&ctx.toasts, &message, 10);
             return;
         }
     };
@@ -1120,7 +1127,7 @@ fn toggle_agent_pane(ctx: &Ctx) {
     let pane = match TerminalView::spawn(&command, &options) {
         Ok(pane) => pane,
         Err(err) => {
-            ctx.toasts.add_toast(adw::Toast::builder().title(format!("{err:#}")).timeout(10).build());
+            toast(&ctx.toasts, &format!("{err:#}"), 10);
             return;
         }
     };
@@ -1256,9 +1263,18 @@ fn trigger_autofix(ctx: &Ctx) {
     }
 }
 
+/// Carry out an action, and say so as an event (`user_action`): the name of what was asked for
+/// by key, menu or palette, never what was typed. Returns whether the action applied.
+fn run(ctx: &Ctx, action: Action) -> bool {
+    let id = action.id();
+    let applied = carry_out(ctx, action);
+    crate::control::emit("user_action", json!({ "action": id, "applied": applied, "window_id": window_id(&ctx.tabs).to_string() }));
+    applied
+}
+
 /// Carry out an action. Returns whether it applied; a key whose action does not apply right now
 /// (moving focus where there is no pane) goes on to the terminal instead.
-fn run(ctx: &Ctx, action: Action) -> bool {
+fn carry_out(ctx: &Ctx, action: Action) -> bool {
     let current = current_settings();
     let (tabs, settings) = (&ctx.tabs, &current);
     let pane = active_pane(tabs);

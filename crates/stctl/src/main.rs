@@ -28,7 +28,8 @@ Usage: stctl [--json] <command> [options]
   focus-pane   -t PANE
   send-keys    [-t PANE] [--raw] [--] KEYS...   keys: text, Enter, Tab, Space, Escape, BSpace, C-c
   wait-for     -t PANE [--timeout SECONDS] [--interval MS]
-  listen       [-t PANE] [--event NAME|PREFIX*]   print events as they happen, one JSON per line
+  screenshot   [-w WINDOW] [-o FILE]    a picture of a window as it is drawn now (default: smarterterm.png)
+  listen       [-t PANE] [--event NAME|PREFIX*] [--time]   print events as they happen, one JSON per line
   publish      JSON | --stdin           hand an event to everyone listening
   send-event   -e NAME [-p PANE] [JSON] publish an agent event with extra fields
   info                                  connection and protocol
@@ -118,6 +119,13 @@ fn keys_to_text(keys: &[String]) -> String {
 }
 
 /// Whether a name matches a pattern: equal, or with a prefix when the pattern ends in `*`.
+/// The time of day in UTC as `HH:MM:SS.mmmZ`: enough to line a trace up with what was seen.
+fn clock() -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let seconds = now.as_secs() % 86_400;
+    format!("{:02}:{:02}:{:02}.{:03}Z", seconds / 3600, seconds / 60 % 60, seconds % 60, now.subsec_millis())
+}
+
 fn name_matches(name: &str, pattern: &str) -> bool {
     match pattern.strip_suffix('*') {
         Some(prefix) => name.starts_with(prefix),
@@ -375,6 +383,15 @@ fn run(session: &Session, command: &str, args: &[String]) -> Result<(), String> 
             let done = session.call("focus_pane", json!({ "session_id": opts.value("target") }))?;
             session.show(&done, |d| println!("Session {} focused.", text(d, "session_id")));
         }
+        "screenshot" => {
+            let spec = Spec { values: &[(&["-w", "--window-id"], "window"), (&["-o", "--output"], "output")], flags: &[] };
+            let opts = parse(args, &spec)?;
+            // The terminal writes the file, and it runs somewhere else: give it the whole path.
+            let output = Path::new(opts.value("output").unwrap_or("smarterterm.png"));
+            let output = std::path::absolute(output).map_err(|err| format!("{}: {err}", output.display()))?;
+            let done = session.call("screenshot", json!({ "window_id": opts.value("window"), "path": output }))?;
+            session.show(&done, |d| println!("{} ({}x{})", text(d, "path"), d["width"], d["height"]));
+        }
         "send-keys" => {
             let spec = Spec { values: &[(&["-t", "--target"], "target")], flags: &[(&["--raw"], "raw")] };
             let opts = parse(args, &spec)?;
@@ -444,7 +461,7 @@ fn run(session: &Session, command: &str, args: &[String]) -> Result<(), String> 
                     (&["--ready-token"], "ready-token"),
                 ],
                 // smarterterm is never started just to be listened to, so this changes nothing.
-                flags: &[(&["--existing-only"], "existing-only")],
+                flags: &[(&["--existing-only"], "existing-only"), (&["--time"], "time")],
             };
             let opts = parse(args, &spec)?;
             if let Some(parent) = opts.number("parent-pid")? {
@@ -469,8 +486,12 @@ fn run(session: &Session, command: &str, args: &[String]) -> Result<(), String> 
                         print(&json!({ "_wtcli": "listener_ready", "token": token }));
                     }
                 },
-                |event| {
+                |mut event| {
                     if event_matches(&event, opts.value("target"), opts.value("event")) {
+                        // --time: when it arrived here, for reading a trace afterwards.
+                        if opts.flag("time") && event.is_object() {
+                            event["time"] = json!(clock());
+                        }
                         print(&event);
                     }
                     true

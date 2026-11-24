@@ -23,7 +23,7 @@ prompt integration, LaTeX formulas (`stex`), Markdown (`stmd`), program status (
 and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-361 tests and the 42 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+361 tests and the 44 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him; the status bar and everything about the agent pane have only been verified on Xvfb. Upstream's agent orchestrator
@@ -299,6 +299,8 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-24 Looking at a running terminal from outside: `stctl screenshot` (the app draws its own window into
+  a PNG, so it works on Wayland), events `user_action` and `toast`, `stctl listen --time`. Two smoke checks.
 - 2026-11-24 Szymon's first run on Wayland: features fine, agent pane failed ("Claude is not installed"). The
   helper looked for `claude.exe` only; fixed, and the built-in Claude and Codex agents verified on Xvfb.
 - 2026-11-24 (morning) Gemini and the "run this command" card: the agent session starts in the pane's folder

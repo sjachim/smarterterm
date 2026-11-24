@@ -324,6 +324,25 @@ fn created(window: &WindowHandle, pane: &TerminalView) -> Value {
     })
 }
 
+/// Draw `window` into a PNG file. Menus and other popups are surfaces of their own and are not
+/// in the picture.
+fn shoot(window: &adw::ApplicationWindow, path: &Path) -> Result<(i32, i32), String> {
+    let (width, height) = (window.width(), window.height());
+    if width <= 0 || height <= 0 {
+        return Err("the window is not on screen".to_string());
+    }
+    let snapshot = gtk::Snapshot::new();
+    gtk::WidgetPaintable::new(Some(window)).snapshot(&snapshot, f64::from(width), f64::from(height));
+    let node = snapshot.to_node().ok_or("the window has drawn nothing yet")?;
+    let renderer = window.renderer().ok_or("the window has no renderer")?;
+    let area = gtk::graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
+    let texture = renderer.render_texture(&node, Some(&area));
+    texture
+        .save_to_png(path)
+        .map_err(|err| format!("the picture could not be written to {}: {err}", path.display()))?;
+    Ok((width, height))
+}
+
 fn handle(method: &str, params: &Value) -> Outcome {
     match method {
         // An event from a tool (the agent helper, mostly): subscribers get it, and so does the
@@ -338,6 +357,19 @@ fn handle(method: &str, params: &Value) -> Outcome {
         }
 
         "get_capabilities" => Ok(json!(st_proto::METHODS)),
+
+        // A picture of a window as it is drawn right now, for looking at a running terminal
+        // from outside: a test, or someone helping to find out what went wrong. The terminal
+        // draws it itself, so it works where nothing else may look at a window (Wayland).
+        "screenshot" => {
+            let window = window_by_id(params)?;
+            let path = Path::new(text_param(params, "path").ok_or("screenshot needs the path of the file to write")?);
+            if !path.is_absolute() {
+                return Err("screenshot needs an absolute path".to_string());
+            }
+            let (width, height) = shoot(&window.window, path)?;
+            Ok(json!({ "path": path, "width": width, "height": height, "window_id": window.id }))
+        }
 
         "list_windows" => Ok(Value::Array(
             window::windows()

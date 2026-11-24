@@ -60,6 +60,7 @@ pub fn show(parent: &impl IsA<gtk::Widget>, settings: &Settings, open_file: impl
                 && let Some(dialog) = dialog.upgrade()
             {
                 dialog.add_toast(adw::Toast::builder().title(message.as_str()).timeout(8).build());
+                crate::control::emit("toast", json!({ "text": message }));
             }
         }
     };

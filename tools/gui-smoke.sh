@@ -166,6 +166,10 @@ settings
 x key ctrl+shift+p sleep 0.5 type "rename" sleep 0.3 key Return sleep 0.8 type "smoke-tab" key Return sleep 0.8
 check "a tab can be renamed" sh -c "'$bin/stctl' --json list-tabs | grep -q smoke-tab"
 
+# ---- looking at a running terminal from outside: what was asked of it, and a picture ----
+check "an action is reported as an event (user_action)" events_have '"action":"Terminal.OpenTabRenamer"'
+check "stctl screenshot writes a picture of the window" sh -c "'$bin/stctl' screenshot -o '$work/own.png' && head -c 4 '$work/own.png' | grep -q PNG"
+
 # ---- the agent pane, with the mock agent ----
 mkdir -p "$home/proj"
 x type "cd proj" key Return sleep 0.4 type "ls /nonexistent-again" key Return sleep 0.6

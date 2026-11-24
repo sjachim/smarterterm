@@ -43,6 +43,7 @@ pub const METHODS: &[&str] = &[
     "close_pane",
     "focus_pane",
     "send_input",
+    "screenshot",
     "subscribe",
     "send_event",
 ];
