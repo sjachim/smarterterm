@@ -8,5 +8,6 @@ authors.workspace = true
 publish.workspace = true
 
 [dependencies]
+regex.workspace = true
 wezterm-surface.workspace = true
 wezterm-term.workspace = true
