@@ -234,8 +234,13 @@ fn find_configured_native_executable(
         .extension()
         .and_then(OsStr::to_str)
         .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
-    // smarterterm: outside Windows an executable has no extension to check.
-    let is_exe = is_exe || cfg!(not(windows));
+    // smarterterm: outside Windows a program needs no `.exe`; a Windows script shim is
+    // still not one.
+    let is_shim = path
+        .extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|extension| ["cmd", "bat", "ps1"].iter().any(|shim| extension.eq_ignore_ascii_case(shim)));
+    let is_exe = is_exe || (cfg!(not(windows)) && !is_shim);
     (is_exe && is_file(&path)).then_some(path)
 }
 
