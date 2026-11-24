@@ -788,8 +788,9 @@ mod tests {
         assert!(copy.wants_mouse());
         assert_eq!(copy.frame(0).cursor, None, "the cursor stays hidden");
 
+        // The kitty keyboard flags are in force, so keys come in that protocol's form.
         copy.key_down(Key::Up, Modifiers::default());
-        assert_eq!(sent(&rx), b"\x1bOA", "application cursor keys");
+        assert_eq!(sent(&rx), b"\x1b[1;1A", "kitty keyboard encoding");
         copy.paste("ls");
         assert_eq!(sent(&rx), b"\x1b[200~ls\x1b[201~");
         copy.mouse(crate::MouseAction::Press, Some(crate::MouseButton::Left), 4, 2, Modifiers::default());
@@ -798,9 +799,15 @@ mod tests {
         copy.feed(b"\x1b[?u");
         assert_eq!(sent(&rx), b"\x1b[?5u");
 
-        // The program pops its keyboard flags when it leaves; that returns both to plain keys.
+        // The program pops its keyboard flags when it leaves: application cursor keys, which
+        // came along too, then show; switching those off returns both to plain keys.
         for e in [&mut host, &mut copy] {
-            e.feed(b"\x1b[<u\x1b[?1l");
+            e.feed(b"\x1b[<u");
+        }
+        copy.key_down(Key::Up, Modifiers::default());
+        assert_eq!(sent(&rx), b"\x1bOA", "application cursor keys");
+        for e in [&mut host, &mut copy] {
+            e.feed(b"\x1b[?1l");
         }
         assert_same(&host, &copy);
         copy.key_down(Key::Up, Modifiers::default());
