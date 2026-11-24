@@ -1535,7 +1535,7 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         SESSION_VIEWS.with_borrow_mut(|views| views.remove(&closed));
         // Closing a tab of a tmux session leaves the session: its programs run on in tmux.
         if panes::terminals(&page.child()).iter().any(crate::tmux::owns) {
-            crate::tmux::detach();
+            crate::tmux::detach(Some(page));
         }
         for pane in panes::terminals(&page.child()) {
             pane.kill();

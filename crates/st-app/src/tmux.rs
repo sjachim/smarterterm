@@ -118,10 +118,14 @@ pub fn kill_pane(pane: &TerminalView) {
     }
 }
 
-/// Leave the session: its tabs go, its programs stay in tmux.
-pub fn detach() {
-    let Some(client) = CLIENT.take() else { return };
+/// Leave the session: its tabs go, its programs stay in tmux. `closing` is a tab that is
+/// already being closed by whoever calls, and is left to them.
+pub fn detach(closing: Option<&adw::TabPage>) {
+    let Some(mut client) = CLIENT.take() else { return };
     client.requests.send(Request::Detach).ok();
+    if let (Some(closing), Some(tabs)) = (closing, client.tabs.upgrade()) {
+        client.windows.retain(|_, root| window::page_of(&tabs, root).as_ref() != Some(closing));
+    }
     close_tabs(&client, None);
 }
 
