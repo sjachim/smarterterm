@@ -534,6 +534,7 @@ NOTICE file ship with binaries.
 | oo7 | 0.7.3 | MIT |
 | rustix-openpty | 0.2.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | unicode-width, unicode-segmentation | 0.2.3 / 1.13.3 | MIT OR Apache-2.0 |
+| regex (search in scrollback, `st-core`) | 1.13.2 | MIT OR Apache-2.0; its engine crates `regex-automata` and `regex-syntax` (same licence) were already in the tree through `fancy-regex` |
 
 ### 13.1 Licence check of the chosen stack (2026-11-23)
 

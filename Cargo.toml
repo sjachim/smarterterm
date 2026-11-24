@@ -20,6 +20,8 @@ adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 libc = "0.2"
 portable-pty = "0.9"
+# Search in scrollback. Linear-time matching, so a hostile pattern cannot stall the terminal.
+regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 shell-words = "1"

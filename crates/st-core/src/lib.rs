@@ -16,6 +16,12 @@ use wezterm_term::{
     TerminalSize, Underline,
 };
 
+mod commands;
+mod search;
+
+pub use commands::CommandBlock;
+pub use search::{Match, SEARCH_MATCH_LIMIT, SearchError, SearchQuery};
+
 /// Name reported to programs that ask which terminal they run in (XTVERSION).
 pub const TERM_PROGRAM: &str = "smarterterm";
 
