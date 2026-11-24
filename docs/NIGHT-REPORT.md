@@ -46,6 +46,19 @@ Status: in progress. This section is rewritten as the run goes on.
   3.15 in a pseudo-terminal.
 - **Markdown** (`stmd`, a third background branch, merged after I ran it in a smarterterm window):
   `docs/screenshots/m9-stmd-markdown.png`.
+- **A smoke test you can run yourself**: `tools/gui-smoke.sh` starts the app on a private display
+  and makes 28 checks, from typing to the agent pane (mock agent) and layout restore. All pass.
+  It is how the features in this list were re-checked together at the end.
+- **tmux**: `st-tmux`, a client for tmux control mode (protocol, layouts, sessions, initial pane
+  contents), a fourth background branch. 82 tests of its own against a real tmux 3.6a on a private
+  socket; I added one that replays a captured pane into our own emulator and compares screen,
+  cursor, history and colour. It is a library only: no tmux tabs in the window yet.
+- **Layout restore** (`"firstWindowPreference": "persistedWindowLayout"`, off by default): tabs,
+  splits, profiles, directories and tab names come back in the next window.
+- **Program status** (OSC 7501, as upstream): Working / Waiting for input / Completed / Failed in
+  the sidebar, tabs marked when their program stops to wait.
+- Ctrl+Shift+/ switches the agent pane to the helper's session list; the agent programs installed
+  (Claude Code, Codex, Gemini CLI, Grok) are offered as profiles in the new-tab menu.
 - Small things: select all, clear buffer, rename tab; a profile whose program cannot start now
   says so and opens your shell instead of an empty window; an inline image whose height is not a
   whole number of rows no longer has its last row stretched (found on a plot's axis labels).
@@ -67,7 +80,7 @@ Status: in progress. This section is rewritten as the run goes on.
   and search/command blocks in the emulator core.
 - Release binaries were built at about 02:10 (`target/release/smarterterm`, `stctl`, `stex`, and
   the helper), and are rebuilt at the end of the run.
-- Checks at the last commit: 229 tests pass, `cargo clippy` and `cargo deny check` clean. The
+- Checks at the last commit: 316 tests pass, the smoke test's 28 checks pass, `cargo clippy` and `cargo deny check` clean. The
   vendored crate's own test suite was not re-run after its two small changes.
 
 ### Found, not fixed

@@ -17,8 +17,9 @@ The agent pane works (start of M5): upstream's chat helper docked under each tab
 (Claude, Codex, Gemini and Grok checked) and offering to look at failed commands; with Claude the whole
 loop was run, down to the suggested command executing in the shell. Search, prompt jumping, a right-click
 menu, drag and drop, `closeOnExit`, live settings reload, OSC 52/9/777/8, a sidebar, Python and IPython
-prompt integration, LaTeX formulas (`stex`) and Markdown (`stmd`) were added in the night of 2026-11-24.
-229 tests pass, lints and `cargo deny` clean. Szymon ran the
+prompt integration, LaTeX formulas (`stex`), Markdown (`stmd`), program status (OSC 7501), layout restore
+and a tmux control-mode client crate (`st-tmux`, no UI yet) were added in the night of 2026-11-24.
+316 tests and the 28 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him; the status bar and everything about the agent pane have only been verified on Xvfb. Upstream's agent orchestrator
@@ -28,8 +29,8 @@ all committed; no `main` branch and no remote yet. Unattended runs are logged in
 with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 
 ## In progress
-- Two background branches still out, to be verified and merged when they report: `st-tmux` (a tmux
-  control-mode client crate) and `st-session` (spike D: a session host for detach/attach).
+- One background branch still out, to be verified and merged when it reports: `st-session` (spike D: a
+  session host for detach/attach).
 
 ## Next
 1. More use of the marks: select a command's output, exit codes in command blocks (record the marks'
@@ -38,9 +39,11 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
    helper's session view; `stctl agent-hook` and `get-settings`; usage figures from `agent_state_changed`;
    Szymon trying it on the real desktop.
 3. Rest of M2: a settings UI; more actions (select all, clear buffer, rename tab).
-4. Then M3 leftovers (shell-integration scripts for fish and nushell, kitty keyboard check) and moving
-   PTYs into a daemon (detach/attach); then tmux in the UI on top of `st-tmux`.
-5. M1 leftovers, none blocking: procedural box-drawing glyphs, animated images, wide-glyph centring,
+4. tmux in the UI on top of `st-tmux` (`docs/research/tmux-control-mode.md` says what a UI needs): a
+   `TerminalView` fed by `%output` instead of a PTY, panes sized by tmux's layout, tabs per tmux window.
+5. Moving PTYs into a session host (detach/attach), from spike D; M3 leftovers (fish and nushell scripts,
+   kitty keyboard check); `?prompt` in the palette (upstream's delegation, which starts an agent in a tab).
+6. M1 leftovers, none blocking: procedural box-drawing glyphs, animated images, wide-glyph centring,
    auto-scroll while dragging.
 
 ## Blockers & open questions
@@ -231,7 +234,12 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - `crates/st-app/src/agent.rs` — finding and starting `wta` (master and helpers) and their environment;
   `crates/st-settings/src/agent.rs` — the agent settings and the known agents.
 - `tools/build-wta.sh [--release]` — builds the vendored helper with our product name.
-- `cargo test --workspace` (68 pass) · `cargo clippy --workspace --all-targets` (clean) · `cargo deny check` (all ok)
+- `tools/gui-smoke.sh [display]` — the whole app on Xvfb, 28 checks; `tools/xtest.py` — its synthetic keyboard
+  and mouse (use it for new GUI checks instead of ad-hoc scripts).
+- `crates/st-tmux/` — tmux control mode: `Parser`, `Layout`, `Session`, `Snapshot`/`PaneState::replay`.
+- `crates/st-rich/` (`render_math`, `render_markdown`), `crates/stex`, `crates/stmd`.
+- `crates/st-app/src/`: `sidebar.rs`, `search.rs`, `layout.rs` (saved window), `shell-integration/python/`.
+- `cargo test --workspace` (316 pass) · `cargo clippy --workspace --all-targets` (clean) · `cargo deny check` (all ok)
   · `cargo run --release -p st-core --example throughput` — all verified 2026-11-23.
 - `vendor/intelligent-terminal/` — upstream's WTA: `VENDORED.md` (source, local changes, how to build and test),
   `linux-failing-tests.txt` (the 90 tests still failing on Linux), `tools/wta/` (the crate).
@@ -243,6 +251,8 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-24 `tools/gui-smoke.sh`; `st-tmux` merged and cross-checked against `st-core`; layout restore; OSC 7501
+  program status; agent session view key; agent programs as profiles.
 - 2026-11-24 Markdown merged (`render_markdown`, `stmd`); Grok as a known agent; the failed-command loop run
   with Claude; Python and IPython prompt integration; sidebar; agent pane on any side; agent label; select all,
   clear buffer, rename tab; image last-row fix.
