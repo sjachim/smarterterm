@@ -1,5 +1,5 @@
 # STATE — smarterterm (Intelligent Terminal for Ubuntu, GTK4 + Rust)
-Updated: 2026-11-24 (morning follow-up) · by Claude Code (Fable 5.2)
+Updated: 2026-11-24 (afternoon run) · by Claude Code (Fable 5.2)
 
 ## Goal
 A Linux (Ubuntu first) terminal emulator in Rust + GTK4 that matches Microsoft's Intelligent Terminal
@@ -12,7 +12,8 @@ and good integration with Gemini, OpenAI, Claude and Grok. MIT-licensed.
 M1 (one working terminal) is functionally complete and M2 is well under way: `smarterterm` has tabs in
 a Windows-Terminal-style title bar, split panes, a command palette, and profiles, colour schemes and
 key bindings read from a Windows-Terminal-format `settings.json`, and a control socket with the
-`stctl` command-line tool, including an event stream, shell integration for bash and zsh, and a status bar that shows failed commands.
+`stctl` command-line tool, including an event stream, shell integration for bash, zsh and fish (nushell and
+fish 4 need none), and a status bar that shows failed commands.
 The agent pane works (start of M5): upstream's chat helper docked under each tab, talking to a real agent
 (Claude, Codex, Gemini and Grok checked) and offering to look at failed commands; with Claude and with
 Gemini the whole loop was run, down to the suggested command executing in the shell (Gemini needed two
@@ -37,7 +38,8 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 
 ## Next
 1. More use of the marks, what is left: something to see for a command's exit code (a mark beside failed
-   commands, "scroll to the last failed command"); the blocks know the code since 2026-11-24.
+   commands, "scroll to the last failed command"); the blocks know the code since 2026-11-24. Not started
+   because it changes how the terminal looks: see `docs/OPEN-QUESTIONS.md`.
 2. Agent pane, what is left: the helper's session view; `stctl agent-hook` and `get-settings`; usage figures from `agent_state_changed`;
    Szymon trying it on the real desktop.
 3. Settings window: more rows (per-profile settings, key bindings, colour scheme editor).
