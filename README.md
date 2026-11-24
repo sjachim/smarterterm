@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session && tools/build-wta.sh --release   #
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 61 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 66 checks
 ```
 
 To have it in the applications menu, `tools/install-local.sh` copies the release programs into
@@ -273,8 +273,16 @@ Its "Profiles" page has, for every profile, the command line, the starting direc
 scheme, font, font size and cursor of its own, what happens when the program ends, and shell
 integration. A profile that
 smarterterm found by itself gets an entry in the file's `profiles.list` the first time you change
-it. The "Keys" page lists every action with the key it is bound to now (the list can be searched);
-the keys themselves are changed under `"keybindings"` in the file.
+it. The "Keys" page lists every action with its keys (the list can be searched). Choosing one
+opens a dialog that takes the next key you press: "Set" makes it the action's key, optionally
+keeping its others, "No key" leaves it without one, and "Default" brings back Windows Terminal's.
+A key that did something else is said so first and then does this instead. Keys without Ctrl or
+Alt are refused, apart from the function keys and Shift with Insert, Home, End and the page keys:
+on their own they would no longer reach the terminal. Changes go to the end of `"keybindings"`
+in the file as `{ "id": ..., "keys": ... }` entries; what the file said about that key before is
+taken out, so a key put back as it was leaves no trace.
+
+![Choosing a key](docs/screenshots/settings-keys.png)
 
 ![A profile's own settings](docs/screenshots/settings-profiles.png)
 

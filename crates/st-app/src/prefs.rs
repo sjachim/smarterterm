@@ -5,11 +5,14 @@
 //! (`st_settings::edit`); the window then follows the file like any other change to it. What
 //! has no row here is still set in the file, which the last row opens.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use adw::prelude::*;
 use gtk::glib;
 use serde_json::{Value, json};
 
-use st_settings::{Action, CloseOnExit, KNOWN_AGENTS, Machine, PanePosition, Settings};
+use st_settings::{Action, CloseOnExit, KNOWN_AGENTS, KeyBindings, KeyChord, Machine, PanePosition, Settings};
 
 /// Cursor shapes as the settings file names them, with what to call them.
 const CURSORS: [(&str, &str); 6] = [
@@ -348,22 +351,235 @@ pub fn show(parent: &impl IsA<gtk::Widget>, settings: &Settings, open_file: impl
     }
     dialog.add(&profiles);
 
-    // ---- Keys: what every action is bound to ----
+    // ---- Keys: what every action is bound to, and a dialog to change it ----
     let keys = adw::PreferencesPage::builder().title("Keys").icon_name("input-keyboard-symbolic").build();
     let bound = adw::PreferencesGroup::builder()
         .title("Keys")
-        .description("Shown as they are now. They are changed under \"keybindings\" in settings.json.")
+        .description("Choose an action to give it another key. Changes are written under \"keybindings\" in settings.json.")
         .build();
+    let titles: Rc<Vec<String>> = Rc::new(names.iter().map(|name| name.to_string()).collect());
+    let bindings = Rc::new(RefCell::new(settings.key_bindings.clone()));
+    let rows: Rc<RefCell<Vec<(Action, gtk::Label)>>> = Rc::default();
+    // After a change: what the file now says, on every row (a key taken from one action
+    // changes two rows).
+    let refresh = glib::clone!(
+        #[strong]
+        bindings,
+        #[strong]
+        rows,
+        move || {
+            let text = Settings::path().and_then(|file| std::fs::read_to_string(file).ok()).unwrap_or_default();
+            *bindings.borrow_mut() = Settings::parse(&text, &Machine::default()).key_bindings;
+            for (action, label) in rows.borrow().iter() {
+                show_keys(label, &bindings.borrow(), action);
+            }
+        }
+    );
+    let change = glib::clone!(
+        #[strong]
+        said,
+        move |edit: KeyEdit, action: Action| {
+            let written = write_with(|text| match &edit {
+                KeyEdit::Set { chord, keep_others } => st_settings::edit::set_keys(text, action, std::slice::from_ref(chord), *keep_others),
+                KeyEdit::Remove => st_settings::edit::set_keys(text, action, &[], false),
+                KeyEdit::Reset => st_settings::edit::reset_keys(text, action),
+            });
+            if written.is_ok() {
+                refresh();
+            }
+            said(written);
+        }
+    );
     for action in Action::palette(settings.profiles.len()) {
-        let row = adw::ActionRow::builder().title(glib::markup_escape_text(&action.title(&names)).as_str()).build();
-        let key = settings.key_bindings.chord_for(&action).map(|chord| chord.label());
-        let label = gtk::Label::builder().label(key.as_deref().unwrap_or("not set")).build();
-        label.add_css_class(if key.is_some() { "monospace" } else { "dim-label" });
+        let title = action.title(&names);
+        let row = adw::ActionRow::builder().title(glib::markup_escape_text(&title).as_str()).activatable(true).build();
+        let label = gtk::Label::builder().build();
+        show_keys(&label, &settings.key_bindings, &action);
         row.add_suffix(&label);
+        row.connect_activated(glib::clone!(
+            #[weak]
+            dialog,
+            #[strong]
+            bindings,
+            #[strong]
+            titles,
+            #[strong]
+            change,
+            move |_| {
+                let names: Vec<&str> = titles.iter().map(String::as_str).collect();
+                let change = change.clone();
+                choose_key(&dialog, action, &title, &bindings.borrow(), &names, move |edit| change(edit, action));
+            }
+        ));
+        rows.borrow_mut().push((action, label));
         bound.add(&row);
     }
     keys.add(&bound);
     dialog.add(&keys);
     dialog.set_search_enabled(true);
     dialog.present(Some(parent));
+}
+
+/// What the key dialog asks for.
+enum KeyEdit {
+    /// This key for the action, instead of its others or as well as them.
+    Set { chord: KeyChord, keep_others: bool },
+    /// No key at all.
+    Remove,
+    /// Its default keys.
+    Reset,
+}
+
+/// Show an action's keys beside it: `Ctrl+Shift+C, Ctrl+Insert`, or "not set".
+fn show_keys(label: &gtk::Label, bindings: &KeyBindings, action: &Action) {
+    let chords = bindings.chords_for(action);
+    let text = if chords.is_empty() { "not set".to_string() } else { chords.iter().map(|chord| chord.label()).collect::<Vec<_>>().join(", ") };
+    label.set_label(&text);
+    label.set_css_classes(if chords.is_empty() { &["dim-label"] } else { &["monospace"] });
+}
+
+/// Whether a chord can be a shortcut. A key without Ctrl or Alt is typed into the terminal, so
+/// only the function keys and Shift with the keys that page and paste are allowed bare.
+fn bindable(chord: &KeyChord) -> bool {
+    let function_key = chord.key.strip_prefix('f').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let shifted = chord.shift && matches!(chord.key.as_str(), "insert" | "page_up" | "page_down" | "home" | "end");
+    chord.ctrl || chord.alt || function_key || shifted
+}
+
+/// Keys that only modify others: pressed alone they are not a choice yet.
+fn is_modifier(key: gtk::gdk::Key) -> bool {
+    use gtk::gdk::Key;
+    [
+        Key::Control_L,
+        Key::Control_R,
+        Key::Shift_L,
+        Key::Shift_R,
+        Key::Alt_L,
+        Key::Alt_R,
+        Key::Meta_L,
+        Key::Meta_R,
+        Key::Super_L,
+        Key::Super_R,
+        Key::Hyper_L,
+        Key::Hyper_R,
+        Key::ISO_Level3_Shift,
+        Key::ISO_Level5_Shift,
+        Key::Caps_Lock,
+        Key::Num_Lock,
+    ]
+    .contains(&key)
+}
+
+/// Ask which key `action` should have, over the settings window. `done` gets the answer; a
+/// cancelled dialog changes nothing.
+fn choose_key(over: &adw::PreferencesDialog, action: Action, title: &str, bindings: &KeyBindings, names: &[&str], done: impl Fn(KeyEdit) + 'static) {
+    let now: Vec<KeyChord> = bindings.chords_for(&action).into_iter().cloned().collect();
+    let defaults = KeyBindings::default().chords_for(&action).into_iter().cloned().collect::<Vec<_>>();
+    let labels = |chords: &[KeyChord]| chords.iter().map(KeyChord::label).collect::<Vec<_>>().join(", ");
+    let ask = adw::AlertDialog::builder()
+        .heading(title)
+        .body("Press the keys to use for it, such as Ctrl+Shift+Y. Esc cancels.")
+        .close_response("cancel")
+        .default_response("set")
+        .build();
+    ask.add_response("cancel", "Cancel");
+    ask.add_response("remove", "No key");
+    ask.add_response("default", "Default");
+    ask.add_response("set", "Set");
+    ask.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+    ask.set_response_appearance("set", adw::ResponseAppearance::Suggested);
+    ask.set_response_enabled("remove", !now.is_empty());
+    ask.set_response_enabled("default", now != defaults);
+    ask.set_response_enabled("set", false);
+
+    // The key chosen so far, what it does now, and whether the action keeps its other keys.
+    let shown = gtk::Label::builder().label(if now.is_empty() { "not set".to_string() } else { labels(&now) }).wrap(true).build();
+    shown.add_css_class("title-2");
+    if now.is_empty() {
+        shown.add_css_class("dim-label");
+    }
+    let note = gtk::Label::builder().wrap(true).justify(gtk::Justification::Center).build();
+    note.add_css_class("dim-label");
+    let keep = gtk::CheckButton::builder().label(format!("Keep {} as well", labels(&now))).visible(false).halign(gtk::Align::Center).build();
+    let extra = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
+    extra.append(&shown);
+    extra.append(&note);
+    extra.append(&keep);
+    ask.set_extra_child(Some(&extra));
+
+    let chosen: Rc<RefCell<Option<KeyChord>>> = Rc::default();
+    let titles: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+    let current = bindings.clone();
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(glib::clone!(
+        #[weak]
+        ask,
+        #[weak]
+        shown,
+        #[weak]
+        note,
+        #[weak]
+        keep,
+        #[strong]
+        chosen,
+        #[strong]
+        now,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |controller, key, keycode, state| {
+            if is_modifier(key) {
+                return glib::Propagation::Proceed;
+            }
+            if state.intersects(gtk::gdk::ModifierType::SUPER_MASK | gtk::gdk::ModifierType::HYPER_MASK | gtk::gdk::ModifierType::META_MASK) {
+                note.set_label("Keys held with the Super key belong to the desktop.");
+                return glib::Propagation::Stop;
+            }
+            let chord = crate::window::chord_for(controller, key, keycode, state);
+            // Enter takes the key chosen (GTK activates a default button only from an entry).
+            if !chord.ctrl && !chord.alt && matches!(chord.key.as_str(), "return" | "kp_enter") {
+                if chosen.borrow().is_some() {
+                    ask.emit_by_name::<()>("response", &[&"set"]);
+                    ask.close();
+                }
+                return glib::Propagation::Stop;
+            }
+            if !bindable(&chord) {
+                // Tab, Enter, Esc and the arrows still move about the dialog.
+                let printable = key.to_unicode().is_some_and(|c| !c.is_control() && c != ' ');
+                if !printable {
+                    return glib::Propagation::Proceed;
+                }
+                note.set_label(&format!("On its own, {} is typed into the terminal: hold Ctrl or Alt with it.", chord.label()));
+                return glib::Propagation::Stop;
+            }
+            shown.set_label(&chord.label());
+            shown.remove_css_class("dim-label");
+            let names: Vec<&str> = titles.iter().map(String::as_str).collect();
+            let message = match current.action_for(&chord) {
+                Some(other) if other == action => "This is already one of its keys.".to_string(),
+                Some(other) => format!("It is now the key for \"{}\", which will be left without it.", other.title(&names)),
+                None => String::new(),
+            };
+            note.set_label(&message);
+            let others: Vec<&KeyChord> = now.iter().filter(|old| **old != chord).collect();
+            keep.set_visible(!others.is_empty());
+            keep.set_label(Some(&format!("Keep {} as well", others.iter().map(|c| c.label()).collect::<Vec<_>>().join(", "))));
+            *chosen.borrow_mut() = Some(chord);
+            ask.set_response_enabled("set", true);
+            glib::Propagation::Stop
+        }
+    ));
+    ask.add_controller(keys);
+    ask.connect_response(None, move |_, response| match response {
+        "set" => {
+            if let Some(chord) = chosen.borrow_mut().take() {
+                done(KeyEdit::Set { chord, keep_others: keep.is_visible() && keep.is_active() });
+            }
+        }
+        "remove" => done(KeyEdit::Remove),
+        "default" => done(KeyEdit::Reset),
+        _ => {}
+    });
+    ask.present(Some(over));
 }

@@ -1,5 +1,5 @@
 # STATE — smarterterm (Intelligent Terminal for Ubuntu, GTK4 + Rust)
-Updated: 2026-11-24 (evening) · by Claude Code (Fable 5.2)
+Updated: 2026-11-24 (late evening) · by Claude Code (Fable 5.2)
 
 ## Goal
 A Linux (Ubuntu first) terminal emulator in Rust + GTK4 that matches Microsoft's Intelligent Terminal
@@ -25,7 +25,7 @@ and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode; also f
 pane, locally or over `ssh -t`) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-383 tests and the 61 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+390 tests and the 66 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -43,8 +43,8 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
    because it changes how the terminal looks: see `docs/OPEN-QUESTIONS.md`.
 2. Agent pane, what is left: the helper's session view; `stctl agent-hook` and `get-settings`;
    Szymon trying it on the real desktop.
-3. Settings window, what is left: changing keys in the window (they are listed, not edited), a colour
-   scheme editor, adding and removing profiles.
+3. Settings window, what is left: a colour scheme editor, adding and removing profiles. Done: keys
+   are changed in the window (2026-11-24, late evening).
 4. tmux, what is left: more than one session at a time (a second `tmux -CC` is detached at once), `-CC` in a
    hosted pane (`keepSessionsRunning`: its output does not pass the detector), a setting to turn the
    detection off. Done: session picker, flow control, `tmux -CC` typed in a pane (also over `ssh -t`).
@@ -323,6 +323,10 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
   A flood of 3 million lines in a tmux pane: 5 s in the release build, window responsive (plain pane: 1.7 s).
 - 2026-11-24 (evening) Dragging the divider between tmux panes resizes them in tmux (`follow_divider` in
   `st-app/src/tmux.rs`: only a press-to-release drag counts, sent as `resize-pane -x/-y` on release).
+- 2026-11-24 (late evening) Key editor: the settings window's "Keys" rows open a dialog that takes the next
+  key pressed (Set, keep the others or not, No key, Default). `st_settings::edit::bind_key` / `set_keys` /
+  `reset_keys` change `keybindings` in place: what the file said about the key goes, an entry is added only
+  where the defaults differ. While any dialog is open in a window, the window's shortcuts are off.
 - 2026-11-24 (evening) Ctrl+Shift+T in a tab that shows a tmux session makes a new tmux window (shown and
   focused when tmux reports it); a profile chosen outright still opens a tab of the terminal's own.
 - 2026-11-24 (evening) Settings window: a "Profiles" page (command line, starting directory, colour scheme,

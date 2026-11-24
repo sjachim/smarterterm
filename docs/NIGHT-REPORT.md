@@ -3,6 +3,31 @@
 What happened while Szymon was away. Newest run first. Each entry says what was done, how it was
 verified, what failed or is unverified, and what needs him.
 
+## Late evening, 2026-11-24 from 22:30: the key editor
+
+Szymon's pick after tmux -CC.
+
+- **Keys are changed in the settings window.** Each row on the "Keys" page opens a dialog that
+  takes the next key pressed and says what that key does now, if anything. "Set" makes it the
+  action's key (a check box keeps its other keys), "No key" leaves the action without one, and
+  "Default" brings back the default keys. Enter sets, Esc cancels.
+- **The file:** an entry `{ "id": ..., "keys": ... }` goes at the end of `"keybindings"`. What the
+  file said about that key before goes, from `keybindings` or as the `keys` of an `actions`
+  entry, which keeps its command for the palette. An entry is written only where the defaults
+  differ, so "Default" leaves the file as it was. Comments and layout stay as they are.
+- **Also fixed:** while a dialog was open in a window, the window's shortcuts still ran:
+  Ctrl+Shift+T opened a tab behind the settings window. Now any open dialog has the keyboard.
+- **Verified:** 7 new unit tests (adding, replacing, removing and resetting keys; list elements
+  coming out with their commas and lines; every chord written out reads back the same), 390 in
+  all. 5 new smoke checks, 66 in all, all pass: the dialog takes the key rather than the window,
+  the file gets the entry, the new key opens a tab and the old one no longer does, and "Default"
+  takes the entries out again. Screenshot: `docs/screenshots/settings-keys.png`.
+- **Needs you:** three rows in `docs/OPEN-QUESTIONS.md`.
+  - Which keys may be bound: Ctrl/Alt combinations, function keys, and Shift with
+    Insert/Home/End/Page keys. A bare letter is refused.
+  - A new key replaces the action's keys unless the box is ticked.
+  - Window shortcuts are off while a dialog is open.
+
 ## Evening, 2026-11-24 from 19:30: tmux -CC in a pane
 
 Szymon picked this over the key editor.

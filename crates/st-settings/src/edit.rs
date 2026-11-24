@@ -5,9 +5,9 @@
 //! text itself: the value at a path is replaced where it stands, or a member is added at the
 //! top of its object, and every other byte stays as written.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::jsonc;
+use crate::{Action, KeyBindings, KeyChord, Machine, Settings, jsonc};
 
 /// One member of an object, by where it is in the text.
 struct Member {
@@ -116,40 +116,210 @@ pub fn set_in_profile(text: &str, name: &str, path: &[&str], value: Option<&Valu
         Some(_) => return Err("\"profiles\" is neither an object nor a list in the settings file".into()),
     };
 
-    // The elements of the list; the profile is the object whose "name" is the one asked for.
-    let mut last_element: Option<(usize, usize)> = None;
-    let mut i = skip_space(bytes, list + 1);
+    // The profile is the object in the list whose "name" is the one asked for.
+    for &(start, _) in &elements(bytes, list)?.0 {
+        if bytes[start] == b'{' {
+            let (inside, _) = members(bytes, start)?;
+            let named = inside.iter().find(|m| m.key == "name").and_then(|m| serde_json::from_slice::<String>(&bytes[m.value_start..m.value_end]).ok());
+            if named.as_deref() == Some(name) {
+                return set_in(text, bytes, start, path, value);
+            }
+        }
+    }
+    let Some(value) = value else { return Ok(text.to_string()) };
+    append(text, bytes, list, &entry(value))
+}
+
+/// Make `chord` do `action`, or nothing with `None`. What the file said about the key before,
+/// in `keybindings` or as the `keys` of an entry in `actions`, is taken out; an entry
+/// `{ "id": ..., "keys": ... }` is added at the end of `keybindings` only where the defaults do
+/// not already do what is asked. So putting a key back as it was leaves no trace in the file.
+pub fn bind_key(text: &str, chord: &KeyChord, action: Option<Action>) -> Result<String, String> {
+    let mut text = text.to_string();
+    while let Some(edited) = without_key_entry(&text, chord)? {
+        text = edited;
+    }
+    if bound(&text).action_for(chord) != action {
+        let entry = json!({ "id": action.map(|action| action.id()), "keys": chord.notation() });
+        let clean = jsonc::to_json(&text);
+        let bytes = clean.as_bytes();
+        let start = skip_space(bytes, 0);
+        let top = match bytes.get(start) {
+            Some(b'{') => members(bytes, start)?.0,
+            _ => Vec::new(),
+        };
+        text = match top.iter().find(|m| m.key == "keybindings") {
+            Some(list) if bytes[list.value_start] == b'[' => append(&text, bytes, list.value_start, &render(&entry))?,
+            Some(_) => return Err("\"keybindings\" is not a list in the settings file".into()),
+            None => {
+                // A new list, one entry per line, indented like the members beside it.
+                let indent = top
+                    .first()
+                    .and_then(|first| {
+                        let line_start = text[..first.key_start].rfind('\n').map_or(0, |n| n + 1);
+                        let lead = &text[line_start..first.key_start];
+                        lead.trim().is_empty().then(|| lead.to_string())
+                    })
+                    .unwrap_or_else(|| "    ".into());
+                set_text(&text, &["keybindings"], Some(&format!("[\n{indent}{indent}{}\n{indent}]", render(&entry))))?
+            }
+        };
+    }
+    // A key the file's notation cannot say would be written and then not be found.
+    if bound(&text).action_for(chord) != action {
+        return Err(format!("{} cannot be written in the settings file", chord.label()));
+    }
+    Ok(text)
+}
+
+/// Give `action` the keys `chords`, as well as or instead of the ones it has (`keep_others`).
+/// A key that did something else does this instead.
+pub fn set_keys(text: &str, action: Action, chords: &[KeyChord], keep_others: bool) -> Result<String, String> {
+    let before = bound(text);
+    let now = before.chords_for(&action);
+    let mut text = text.to_string();
+    if !keep_others {
+        for chord in now.iter().filter(|chord| !chords.contains(chord)) {
+            text = bind_key(&text, chord, None)?;
+        }
+    }
+    for chord in chords.iter().filter(|chord| !now.contains(chord)) {
+        text = bind_key(&text, chord, Some(action))?;
+    }
+    Ok(text)
+}
+
+/// Give `action` back its default keys. A key it has besides them goes back to its own
+/// default, if it has one.
+pub fn reset_keys(text: &str, action: Action) -> Result<String, String> {
+    let defaults = KeyBindings::default();
+    let now = bound(text);
+    let mut chords: Vec<&KeyChord> = defaults.chords_for(&action);
+    chords.extend(now.chords_for(&action).into_iter().filter(|chord| !defaults.chords_for(&action).contains(chord)));
+    let mut text = text.to_string();
+    for chord in chords {
+        text = bind_key(&text, chord, defaults.action_for(chord))?;
+    }
+    Ok(text)
+}
+
+/// The keys as `text` binds them.
+fn bound(text: &str) -> KeyBindings {
+    Settings::parse(text, &Machine::default()).key_bindings
+}
+
+/// `text` with one thing it says about `chord` taken out, or `None` if it says nothing more.
+fn without_key_entry(text: &str, chord: &KeyChord) -> Result<Option<String>, String> {
+    let clean = jsonc::to_json(text);
+    let bytes = clean.as_bytes();
+    let start = skip_space(bytes, 0);
+    if bytes.get(start) != Some(&b'{') {
+        return Ok(None);
+    }
+    let is_chord = |value: &[u8]| match serde_json::from_slice::<Value>(value) {
+        Ok(Value::String(keys)) => KeyChord::parse(&keys).as_ref() == Some(chord),
+        Ok(Value::Array(list)) => list.first().and_then(Value::as_str).and_then(KeyChord::parse).as_ref() == Some(chord),
+        _ => false,
+    };
+    for section in members(bytes, start)?.0.iter().filter(|m| m.key == "keybindings" || m.key == "actions") {
+        if bytes[section.value_start] != b'[' {
+            continue;
+        }
+        for (first, end) in elements(bytes, section.value_start)?.0 {
+            if bytes[first] != b'{' {
+                continue;
+            }
+            let (inside, _) = members(bytes, first)?;
+            let Some(keys) = inside.iter().find(|m| m.key == "keys") else { continue };
+            if !is_chord(&bytes[keys.value_start..keys.value_end]) {
+                continue;
+            }
+            // An entry in "actions" names a command for the palette too: only its key goes,
+            // unless binding the key is all it does.
+            let says = |key: &str| inside.iter().find(|m| m.key == key).map(|m| &bytes[m.value_start..m.value_end]);
+            let only_a_key = match (says("command"), says("id")) {
+                (Some(b"null") | Some(b"\"unbound\""), _) | (_, Some(b"null")) | (None, None) => true,
+                _ => section.key == "keybindings",
+            };
+            return Ok(Some(if only_a_key { remove_element(text, bytes, first, end) } else { set_in(text, bytes, first, &["keys"], None)? }));
+        }
+    }
+    Ok(None)
+}
+
+/// The elements of the list that opens at `open`, as (first byte, end), and where it closes.
+fn elements(bytes: &[u8], open: usize) -> Result<(Vec<(usize, usize)>, usize), String> {
+    let mut found = Vec::new();
+    let mut i = skip_space(bytes, open + 1);
     while bytes.get(i) != Some(&b']') {
         if i >= bytes.len() {
             return Err("the settings file ends inside a list".into());
         }
         let end = value_end(bytes, i)?;
-        if bytes[i] == b'{' {
-            let (inside, _) = members(bytes, i)?;
-            let named = inside.iter().find(|m| m.key == "name").and_then(|m| serde_json::from_slice::<String>(&bytes[m.value_start..m.value_end]).ok());
-            if named.as_deref() == Some(name) {
-                return set_in(text, bytes, i, path, value);
-            }
-        }
-        last_element = Some((i, end));
+        found.push((i, end));
         i = skip_space(bytes, end);
         if bytes.get(i) == Some(&b',') {
             i = skip_space(bytes, i + 1);
         }
     }
-    let Some(value) = value else { return Ok(text.to_string()) };
-    let new = entry(value);
-    Ok(match last_element {
-        // After the last entry, on a line of its own if that entry has one. A comma the user
-        // left after the last entry now follows the new one.
-        Some((first_byte, end)) => {
+    Ok((found, i))
+}
+
+/// Add `new`, JSON text, at the end of the list that opens at `open`: on a line of its own if
+/// the last element has one. A comma the user left after the last element now follows it.
+fn append(text: &str, bytes: &[u8], open: usize, new: &str) -> Result<String, String> {
+    let (elements, close) = elements(bytes, open)?;
+    Ok(match elements.last() {
+        Some(&(first_byte, end)) => {
             let line_start = text[..first_byte].rfind('\n').map_or(0, |n| n + 1);
             let lead = &text[line_start..first_byte];
             let separator = if lead.trim().is_empty() { format!(",\n{lead}") } else { ", ".to_string() };
             format!("{}{separator}{new}{}", &text[..end], &text[end..])
         }
-        None => format!("{} {new} {}", &text[..list + 1], &text[i..]),
+        None => format!("{} {new} {}", &text[..open + 1], &text[close..]),
     })
+}
+
+/// Take out the list element at `start..end`, with one of the commas beside it, and its line
+/// if it had one to itself. Comments beside it are the user's and stay.
+fn remove_element(text: &str, bytes: &[u8], start: usize, end: usize) -> String {
+    let after = skip_space(bytes, end);
+    let (from, to) = if bytes.get(after) == Some(&b',') {
+        if !text[end..after].trim().is_empty() {
+            return format!("{}{}{}", &text[..start], &text[end..after], &text[after + 1..]);
+        }
+        let mut to = after + 1;
+        while text.as_bytes().get(to) == Some(&b' ') {
+            to += 1;
+        }
+        (start, to)
+    } else {
+        match bytes[..start].iter().rposition(|b| !b.is_ascii_whitespace()) {
+            // The last element: the comma before it goes instead.
+            Some(comma) if bytes[comma] == b',' => {
+                let mut between = &text[comma + 1..start];
+                // The indentation of its line goes, where nothing else is left on that line.
+                let rest_of_line = text[end..].find('\n').map_or(&text[end..], |n| &text[end..end + n]);
+                if let Some(newline) = between.rfind('\n')
+                    && between[newline..].trim().is_empty()
+                    && rest_of_line.trim().is_empty()
+                {
+                    between = &between[..newline];
+                }
+                let between = if between.trim().is_empty() { "" } else { between };
+                return format!("{}{between}{}", &text[..comma], &text[end..]);
+            }
+            _ => (start, end),
+        }
+    };
+    // Its own line goes with it.
+    let line_start = text[..from].rfind('\n').map_or(0, |n| n + 1);
+    let line_end = text[to..].find('\n').map_or(text.len(), |n| to + n + 1);
+    if text[line_start..from].trim().is_empty() && text[to..line_end].trim().is_empty() {
+        format!("{}{}", &text[..line_start], &text[line_end..])
+    } else {
+        format!("{}{}", &text[..from], &text[to..])
+    }
 }
 
 /// A value as it is written into the file: on one line, with room inside brackets.
@@ -442,6 +612,127 @@ mod tests {
         // So does a member added to any object written on one line, before a comma left at its end.
         let inline = set(r#"{ "a": { "b": 1, } }"#, &["a", "c"], Some(&json!([1, { "d": null }]))).unwrap();
         assert_eq!(inline, r#"{ "a": { "b": 1, "c": [ 1, { "d": null } ], } }"#);
+    }
+
+    fn chord(keys: &str) -> KeyChord {
+        KeyChord::parse(keys).unwrap()
+    }
+
+    fn keys_of(text: &str, action: Action) -> Vec<String> {
+        bound(text).chords_for(&action).iter().map(|chord| chord.notation()).collect()
+    }
+
+    const KEYS: &str = r#"{
+    // Mine.
+    "keybindings": [
+        { "keys": "ctrl+shift+e", "id": "Terminal.DuplicatePaneRight" }, // splits
+        { "keys": "ctrl+shift+t", "id": null }
+    ],
+    "actions": [
+        { "command": { "action": "splitPane", "split": "down" }, "keys": "ctrl+shift+o" },
+        { "command": "unbound", "keys": "alt+left" },
+        { "command": "newTab" }
+    ]
+}
+"#;
+
+    #[test]
+    fn a_new_key_goes_at_the_end_of_keybindings() {
+        let edited = bind_key(KEYS, &chord("ctrl+shift+y"), Some(Action::NewTab(None))).unwrap();
+        assert!(
+            edited.contains("        { \"keys\": \"ctrl+shift+t\", \"id\": null },\n        { \"id\": \"Terminal.OpenNewTab\", \"keys\": \"ctrl+shift+y\" }\n    ],"),
+            "{edited}"
+        );
+        assert_eq!(bound(&edited).action_for(&chord("ctrl+shift+y")), Some(Action::NewTab(None)));
+        assert!(edited.contains("// Mine.") && edited.contains("// splits"));
+
+        // A key that did something else does this instead; there is one entry for it.
+        let edited = bind_key(KEYS, &chord("ctrl+shift+e"), Some(Action::Find)).unwrap();
+        assert_eq!(edited.matches("ctrl+shift+e").count(), 1, "{edited}");
+        assert_eq!(bound(&edited).action_for(&chord("ctrl+shift+e")), Some(Action::Find));
+        assert!(edited.contains("// splits"), "the comment beside the old entry stays");
+    }
+
+    #[test]
+    fn a_key_put_back_as_it_was_leaves_no_trace() {
+        // Ctrl+Shift+T is a default the file freed; giving it its default back removes the entry.
+        let edited = bind_key(KEYS, &chord("ctrl+shift+t"), Some(Action::NewTab(None))).unwrap();
+        assert!(!edited.contains("ctrl+shift+t"), "{edited}");
+        assert!(edited.contains("\"Terminal.DuplicatePaneRight\" } // splits\n    ],"), "{edited}");
+        assert_eq!(parsed(&edited)["keybindings"].as_array().unwrap().len(), 1);
+
+        // Alt+Left was freed in "actions": that entry only bound a key, so it goes whole.
+        let edited = bind_key(KEYS, &chord("alt+left"), Some(Action::MoveFocus(crate::Side::Left))).unwrap();
+        assert!(!edited.contains("alt+left") && !edited.contains("unbound"), "{edited}");
+        assert_eq!(parsed(&edited)["actions"].as_array().unwrap().len(), 2);
+
+        // A command in "actions" keeps its place in the palette, without its key.
+        let edited = bind_key(KEYS, &chord("ctrl+shift+o"), None).unwrap();
+        assert_eq!(parsed(&edited)["actions"][0], json!({ "command": { "action": "splitPane", "split": "down" } }));
+        // Ctrl+Shift+O has a default of its own, so freeing it needs an entry.
+        assert_eq!(bound(&edited).action_for(&chord("ctrl+shift+o")), None);
+    }
+
+    #[test]
+    fn keys_are_set_and_reset_for_an_action() {
+        // Copy has two keys by default; replacing them leaves one.
+        let edited = set_keys(KEYS, Action::Copy, &[chord("ctrl+alt+c")], false).unwrap();
+        assert_eq!(keys_of(&edited, Action::Copy), ["ctrl+alt+c"]);
+        assert_eq!(bound(&edited).action_for(&chord("ctrl+insert")), None);
+        // Or keeps them.
+        let kept = set_keys(KEYS, Action::Copy, &[chord("ctrl+alt+c")], true).unwrap();
+        assert_eq!(keys_of(&kept, Action::Copy), ["ctrl+shift+c", "ctrl+insert", "ctrl+alt+c"]);
+        // Setting what is already there changes nothing.
+        assert_eq!(set_keys(KEYS, Action::Copy, &[chord("ctrl+insert")], true).unwrap(), KEYS);
+
+        // Reset: the defaults back, and the file as it was apart from what it said about them.
+        let reset = reset_keys(&edited, Action::Copy).unwrap();
+        assert_eq!(keys_of(&reset, Action::Copy), ["ctrl+shift+c", "ctrl+insert"]);
+        assert_eq!(reset, KEYS);
+
+        // A key taken from another action goes back to it when this one is reset.
+        let taken = set_keys(KEYS, Action::Find, &[chord("ctrl+shift+n")], false).unwrap();
+        assert_eq!(bound(&taken).action_for(&chord("ctrl+shift+n")), Some(Action::Find));
+        let reset = reset_keys(&taken, Action::Find).unwrap();
+        assert_eq!(bound(&reset).action_for(&chord("ctrl+shift+n")), Some(Action::NewWindow));
+        assert_eq!(reset, KEYS);
+    }
+
+    #[test]
+    fn a_file_without_keybindings_gets_a_list_one_entry_per_line() {
+        for (start, list) in [
+            ("", "{\n    \"keybindings\": [\n        { \"id\": \"Terminal.FindText\", \"keys\": \"f3\" }\n    ]\n}\n"),
+            ("{\n  \"defaultProfile\": \"Bash\"\n}\n", "{\n  \"keybindings\": [\n    { \"id\": \"Terminal.FindText\", \"keys\": \"f3\" }\n  ],\n  \"defaultProfile\": \"Bash\"\n}\n"),
+        ] {
+            let edited = bind_key(start, &chord("f3"), Some(Action::Find)).unwrap();
+            assert_eq!(edited, list);
+            // The next one joins it on a line of its own.
+            let again = bind_key(&edited, &chord("f4"), Some(Action::FindNext)).unwrap();
+            assert!(again.contains("\"keys\": \"f3\" },\n"), "{again}");
+            assert_eq!(bound(&again).action_for(&chord("f3")), Some(Action::Find));
+        }
+        assert!(bind_key(r#"{ "keybindings": {} }"#, &chord("f3"), Some(Action::Find)).unwrap_err().contains("not a list"));
+    }
+
+    #[test]
+    fn list_elements_come_out_with_one_comma() {
+        let take = |text: &str, n: usize| {
+            let clean = jsonc::to_json(text);
+            let bytes = clean.as_bytes();
+            let open = bytes.iter().position(|b| *b == b'[').unwrap();
+            let (start, end) = elements(bytes, open).unwrap().0[n];
+            remove_element(text, bytes, start, end)
+        };
+        assert_eq!(take("[ 1, 2, 3 ]", 0), "[ 2, 3 ]");
+        assert_eq!(take("[ 1, 2, 3 ]", 1), "[ 1, 3 ]");
+        assert_eq!(take("[ 1, 2, 3 ]", 2), "[ 1, 2 ]");
+        assert_eq!(take("[ 1 ]", 0), "[  ]");
+        assert_eq!(take("[\n  1,\n  2\n]", 0), "[\n  2\n]");
+        assert_eq!(take("[\n  1,\n  2\n]", 1), "[\n  1\n]");
+        assert_eq!(take("[\n  1,\n  // two\n  2\n]", 1), "[\n  1\n  // two\n]");
+        assert_eq!(take("[\n  1, // one\n  2 ]", 1), "[\n  1 // one\n   ]");
+        assert_eq!(take("[\n  1, // one\n  2\n]", 0), "[\n  // one\n  2\n]");
+        assert_eq!(take("[\n  1 /* one */,\n  2\n]", 0), "[\n   /* one */\n  2\n]");
     }
 
     #[test]

@@ -1079,7 +1079,7 @@ struct Ctx {
 
 /// The key that was pressed, named independently of Shift and of the keyboard layout's symbols:
 /// the first-level key of the physical key, as bindings are written ("ctrl+shift+1", not "!").
-fn chord_for(controller: &gtk::EventControllerKey, key: gdk::Key, keycode: u32, state: gdk::ModifierType) -> KeyChord {
+pub(crate) fn chord_for(controller: &gtk::EventControllerKey, key: gdk::Key, keycode: u32, state: gdk::ModifierType) -> KeyChord {
     let base = controller
         .widget()
         .and_then(|widget| widget.display().map_keycode(keycode))
@@ -1812,6 +1812,10 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     keys.connect_key_pressed(move |controller, key, keycode, state| {
+        // A dialog open in the window (the settings, a key being chosen) has the keyboard.
+        if ctx.window.upgrade().is_some_and(|window| window.visible_dialog().is_some()) {
+            return glib::Propagation::Proceed;
+        }
         let chord = chord_for(controller, key, keycode, state);
         let Some(action) = current_settings().key_bindings.action_for(&chord) else {
             return glib::Propagation::Proceed;

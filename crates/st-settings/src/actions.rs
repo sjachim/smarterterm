@@ -507,6 +507,49 @@ impl KeyChord {
         parts.push(key);
         parts.join("+")
     }
+
+    /// The chord as the settings file writes it, in Windows Terminal's notation:
+    /// `ctrl+shift+t`, `alt+shift+plus`, `ctrl+pgup`. [`KeyChord::parse`] reads it back.
+    pub fn notation(&self) -> String {
+        let mut parts = Vec::new();
+        if self.ctrl {
+            parts.push("ctrl");
+        }
+        if self.alt {
+            parts.push("alt");
+        }
+        if self.shift {
+            parts.push("shift");
+        }
+        let numpad;
+        let key = match self.key.as_str() {
+            "equal" => "plus",
+            "comma" => ",",
+            "period" => ".",
+            "slash" => "/",
+            "semicolon" => ";",
+            "apostrophe" => "'",
+            "bracketleft" => "[",
+            "bracketright" => "]",
+            "backslash" => "\\",
+            "grave" => "`",
+            "return" => "enter",
+            "escape" => "esc",
+            "page_up" => "pgup",
+            "page_down" => "pgdn",
+            "kp_add" => "numpad_plus",
+            "kp_subtract" => "numpad_minus",
+            key => match key.strip_prefix("kp_") {
+                Some(digit) if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {
+                    numpad = format!("numpad_{digit}");
+                    numpad.as_str()
+                }
+                _ => key,
+            },
+        };
+        parts.push(key);
+        parts.join("+")
+    }
 }
 
 /// Which key does what.
@@ -625,6 +668,11 @@ impl KeyBindings {
         self.0.iter().find(|(_, bound)| bound == action).map(|(chord, _)| chord)
     }
 
+    /// Every chord bound to an action: the defaults first, then the settings file's own.
+    pub fn chords_for(&self, action: &Action) -> Vec<&KeyChord> {
+        self.0.iter().filter(|(_, bound)| bound == action).map(|(chord, _)| chord).collect()
+    }
+
     /// Apply the `keybindings` and `actions` sections of a settings file on top of these.
     /// Returns a warning for each entry that could not be used.
     pub fn apply(&mut self, keybindings: &[Value], actions: &[Value]) -> Vec<String> {
@@ -678,6 +726,26 @@ mod tests {
 
     fn chord(text: &str) -> KeyChord {
         KeyChord::parse(text).unwrap()
+    }
+
+    #[test]
+    fn a_chord_written_out_reads_back_the_same() {
+        let mut keys: Vec<&str> = DEFAULTS.iter().map(|(keys, _)| *keys).collect();
+        keys.extend(["ctrl+shift+;", "alt+'", "ctrl+[", "ctrl+]", "ctrl+\\", "ctrl+`", "ctrl+esc", "ctrl+numpad_7", "shift+f3", "ctrl+space", "ctrl+kp_multiply"]);
+        for keys in keys {
+            let chord = chord(keys);
+            assert_eq!(KeyChord::parse(&chord.notation()), Some(chord.clone()), "{keys} -> {}", chord.notation());
+        }
+        assert_eq!(chord("Shift+Ctrl+Plus").notation(), "ctrl+shift+plus");
+        assert_eq!(chord("ctrl+shift+pgup").notation(), "ctrl+shift+pgup");
+        assert_eq!(chord("ctrl+numpad_0").notation(), "ctrl+numpad_0");
+    }
+
+    #[test]
+    fn every_action_in_the_palette_has_an_id_that_names_it() {
+        for action in Action::palette(9) {
+            assert_eq!(Action::from_id(&action.id()), Some(action), "{}", action.id());
+        }
     }
 
     #[test]

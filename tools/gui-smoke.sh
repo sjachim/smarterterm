@@ -182,6 +182,25 @@ check "a key added to the settings file works at once" is "$(count panes)" 2
 x key ctrl+shift+w sleep 0.8
 settings
 
+# ---- a key chosen in the settings window: Keys page, the first row (New tab) ----
+sleep 1.5
+x key ctrl+comma sleep 1.5 click 572 52 sleep 1 click 450 180 sleep 1
+tabs_then=$(count tabs)
+x key ctrl+shift+y sleep 0.6
+check "a key pressed in the key dialog is taken by it, not by the window" is "$(count tabs)" "$tabs_then"
+x key Return sleep 1
+check "a key chosen in the settings window is written to the file" grep -qF '{ "id": "Terminal.OpenNewTab", "keys": "ctrl+shift+y" }' "$home/.config/smarterterm/settings.json"
+x key Escape sleep 1.5
+x key ctrl+shift+t sleep 1.2
+check "and the old key no longer opens a tab" is "$(count tabs)" "$tabs_then"
+x key ctrl+shift+y sleep 1.5
+check "the new one does" is "$(count tabs)" $((tabs_then + 1))
+x key ctrl+shift+w sleep 1
+# "Default" in the same dialog.
+x key ctrl+comma sleep 1.5 click 572 52 sleep 1 click 450 180 sleep 1 click 497 377 sleep 1 key Escape sleep 1
+check "Default gives the key back and the file no longer mentions it" sh -c "! grep -q 'ctrl+shift+[ty]' '$home/.config/smarterterm/settings.json'"
+settings
+
 # ---- rename a tab through the command palette ----
 x key ctrl+shift+p sleep 0.5 type "rename" sleep 0.3 key Return sleep 0.8 type "smoke-tab" key Return sleep 0.8
 check "a tab can be renamed" sh -c "'$bin/stctl' --json list-tabs | grep -q smoke-tab"
