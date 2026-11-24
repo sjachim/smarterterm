@@ -333,7 +333,10 @@ fn shoot(window: &adw::ApplicationWindow, path: &Path) -> Result<(i32, i32), Str
     }
     let snapshot = gtk::Snapshot::new();
     gtk::WidgetPaintable::new(Some(window)).snapshot(&snapshot, f64::from(width), f64::from(height));
-    let node = snapshot.to_node().ok_or("the window has drawn nothing yet")?;
+    // GTK does not draw a window nobody can see, and then there is nothing to take a picture of.
+    let node = snapshot
+        .to_node()
+        .ok_or("the window is not being drawn right now (hidden behind another window, minimised or on another workspace); bring it to the front and try again")?;
     let renderer = window.renderer().ok_or("the window has no renderer")?;
     let area = gtk::graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
     let texture = renderer.render_texture(&node, Some(&area));

@@ -164,6 +164,10 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
   agent skips the helper's install check, which is how a Windows-only lookup (`claude.exe`) got past the night
   run. With a scratch home, put wrappers named `npx` and `gemini` first on `PATH` that restore `HOME` and the
   session bus for the agent only.
+- `st-tmux`'s real-tmux test `a_replayed_pane_looks_like_the_original` failed once on 2026-11-24 with the
+  machine busy and passed three times straight after: it depends on timing. Re-run before believing it.
+- `stctl screenshot` has nothing to save while the window is hidden (covered, minimised, other workspace):
+  on Wayland GTK does not draw such a window. Ask for the window to be in front.
 - The app runs `target/release/wta` when it exists, before `target/debug/wta`: a helper change is not
   tested through the app until `tools/build-wta.sh --release` has run.
 - To see what an agent does with the helper's tools without the GUI: drive `gemini --acp` by hand over

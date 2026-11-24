@@ -124,7 +124,8 @@ and take pictures. `user_action` names each action asked for by key, menu or pal
 (`Terminal.OpenNewTab`, with whether it applied), `toast` carries each message the window showed,
 and `tab_changed` says which tab is in front. What is typed is not among the events. The picture
 is drawn by the terminal itself, so it works on Wayland, where no other program may look at a
-window; menus and other popups are not in it. With several smarterterms running, name one with
+window; menus and other popups are not in it, and a window that is hidden (behind another one,
+minimised, on another workspace) cannot be pictured until it is in front again. With several smarterterms running, name one with
 `SMARTERTERM_SOCKET=$XDG_RUNTIME_DIR/smarterterm/<pid>.sock`.
 
 Inside a pane, `$SMARTERTERM_SOCKET` and `$SMARTERTERM_PANE` tell programs which smarterterm and
