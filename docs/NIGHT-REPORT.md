@@ -34,6 +34,19 @@ only being listened to.
     wrongly (ż went out as `%17C`), so a new pane opened from `~/Zdjęcia` would not have found
     its folder by that report. Fixed and checked in real bash 5.2 and zsh 5.9, including that
     typing ż, ó, ę at the prompt still works afterwards.
+- **fish and nushell, tried for the first time** (they were on the "never tested" list):
+  - *fish:* your fish is 3.7, and only fish 4 reports prompts and exit codes by itself. In 3.7
+    nothing arrived, so a failed command in fish went unnoticed and prompt jumping did nothing.
+    fish now gets a script of ours (loaded through `XDG_DATA_DIRS`, your `~/.config/fish` is
+    not touched). Verified in the app on a private display: `ls /nonexistent` lit the status
+    bar with "exit 2", `capture-pane --last-prompt` and Ctrl+Shift+O worked. Smoke check added.
+  - *nushell:* already worked (it sends everything itself; I saw it in the trace of your
+    window too). One thing would have broken with today's change: nushell draws and marks its
+    prompt again at every key, which made the terminal forget the last exit code. Allowed for,
+    with a test built from nushell's real output. Verified in the app the same way.
+  - One false alarm on the way: my new fish check made a later smoke check fail. Cause was the
+    check itself (it left fish with a failing status, so the pane rightly stayed open), not the
+    product. Fixed; 48 of 48 pass.
 - **A slip, checked and harmless:** I ran the helper's own test suite once with the real home
   directory instead of a scratch one (its notes ask for a scratch home because some tests install
   hook bundles under the home). Result was the usual 3,026 pass / 90 fail. I then listed every file

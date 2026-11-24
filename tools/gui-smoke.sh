@@ -209,6 +209,15 @@ JSON
     x type "exit()" key Return sleep 1.0
 fi
 
+# ---- fish, if there is one: a fish older than 4 marks nothing by itself and gets our script ----
+if command -v fish >/dev/null; then
+    st new-tab -p fish >/dev/null; sleep 2.5
+    x type "sh -c 'exit 9'" key Return sleep 1.0
+    check "a failed command in fish is reported with its exit code" events_have '"osc:133;D;9"'
+    # `exit` alone would end fish with that 9, and a pane whose program failed stays open.
+    x type "exit 0" key Return sleep 1.0
+fi
+
 # ---- a tmux session as tabs and panes, if there is a tmux; on a server of our own ----
 if command -v tmux >/dev/null; then
     tm() { tmux -S "$work/tmux.sock" "$@"; }

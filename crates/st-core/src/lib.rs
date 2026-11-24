@@ -584,6 +584,8 @@ pub struct Emulator {
     command_ends: Vec<(i64, i32)>,
     /// Whether a command's end has been reported since the last prompt started.
     end_is_fresh: bool,
+    /// The row the last prompt started in.
+    prompt_row: Option<i64>,
     /// The title the engine starts with, before any program has set one.
     initial_title: String,
     default_cursor: (CursorShape, bool),
@@ -624,6 +626,7 @@ impl Emulator {
             pending_marks: Vec::new(),
             command_ends: Vec::new(),
             end_is_fresh: false,
+            prompt_row: None,
             initial_title,
             default_cursor: options.cursor,
         }
@@ -700,6 +703,11 @@ impl Emulator {
         // (Ctrl+L redraws the prompt at the top without a word to the terminal).
         let row = self.cursor_row();
         let fresh = std::mem::take(&mut self.end_is_fresh);
+        // A prompt starting where the last one did is that prompt drawn again: nushell marks
+        // its prompt afresh at every key.
+        if self.prompt_row.replace(row) == Some(row) && !fresh {
+            return;
+        }
         self.command_ends.retain(|(end, _)| *end < row || (*end == row && fresh));
     }
 

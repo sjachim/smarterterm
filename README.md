@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session && tools/build-wta.sh --release   #
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 47 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 48 checks
 ```
 
 To have it in the applications menu, `tools/install-local.sh` copies the release programs into
@@ -135,11 +135,13 @@ your shells, read them and take pictures of the window; finer-grained permission
 
 ## Shell integration
 
-bash and zsh started from a profile tell the terminal where each prompt starts, where a command's
-output starts, how the command ended and which directory the shell is in. smarterterm loads its
-script through the shell's own start-up options (`bash --rcfile`, `ZDOTDIR` for zsh), then your
-own start-up files as usual: nothing in your home directory is edited. Set
-`"shellIntegration": false` in a profile to turn it off. fish 4 and nushell report these by themselves.
+bash, zsh and fish started from a profile tell the terminal where each prompt starts, where a
+command's output starts, how the command ended and which directory the shell is in. smarterterm
+loads its script through the shell's own start-up options (`bash --rcfile`, `ZDOTDIR` for zsh, one
+more directory on `XDG_DATA_DIRS` for fish), then your own start-up files as usual: nothing in your
+home directory is edited. Set `"shellIntegration": false` in a profile to turn it off. nushell
+and fish from 4.0 on report these by themselves; the fish script is for older ones, such as the
+fish 3.7 of Ubuntu 24.04, which say nothing.
 
 When a command fails, the status bar at the bottom of the window shows a warning with its exit
 code, until the next command in that pane starts.

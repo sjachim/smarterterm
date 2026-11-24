@@ -728,6 +728,23 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_drawn_again_at_every_key_keeps_the_exit_code_above_it() {
+        // nushell 0.117, as captured: for each key it goes to the prompt's row, clears from
+        // there and marks and draws the prompt again, then what has been typed so far.
+        let prompt = |row: usize, typed: &str| format!("\x1b[{row};2H\x1b[J\x1b[{row};1H\x1b]133;A;k=i;click_events=1\x1b\\> \x1b]133;B\x1b\\{typed}");
+        let mut e = emu(24, 80);
+        for typed in ["", "l", "ls", "ls /nope"] {
+            e.feed(prompt(1, typed).as_bytes());
+        }
+        e.feed(b"\x1b[J\r\n\x1b]133;C\x1b\\no such file\r\n\x1b]133;D;1\x1b\\");
+        for typed in ["", "e", "ec", "echo"] {
+            e.feed(prompt(3, typed).as_bytes());
+        }
+        assert_eq!(e.last_command().map(|block| (block.command, block.exit_code)), Some(("ls /nope".to_string(), Some(1))));
+        assert_eq!(e.prompts(), [0, 2]);
+    }
+
+    #[test]
     fn the_nearest_output_above_or_below_a_row() {
         let mut e = shell(24, 80);
         run(&mut e, "echo one", "one\r\n", 0); // prompt 0, output 1

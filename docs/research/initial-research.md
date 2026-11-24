@@ -843,6 +843,17 @@ from a profile emit OSC 133 A/B/C/D and OSC 7 without any change to the user's d
 - zsh: `ZDOTDIR` points at a directory with our `.zshenv`, which restores the user's `ZDOTDIR`,
   sources their `.zshenv`, and adds `precmd`/`preexec` hooks; zsh then reads the user's other files
   itself. The B mark is appended to `PS1` in `precmd`, since `.zshrc` sets the prompt later.
+- fish (added 2026-11-24): fish 4.0 and later marks its prompts itself, fish 3.7 (Ubuntu 24.04)
+  sends neither OSC 133 nor OSC 7. Our directory is put first on `XDG_DATA_DIRS`, where fish
+  reads `fish/vendor_conf.d/*.fish` before the user's configuration; the script removes the
+  directory from the variable again, does nothing more on fish 4, and otherwise hooks the events
+  `fish_prompt` (OSC 7, then A), `fish_preexec` (C) and `fish_postexec` (D with `$status`). The B
+  mark needs the prompt's end, so `fish_prompt` is wrapped, at the first prompt event, by which
+  time the user's configuration has defined it. Checked in fish 3.7: `C D;0`, `C D;1`, nothing
+  for an empty Enter, the prompt's `[1]` still shown, cursor in the right column.
+- nushell 0.117 marks everything itself (with `ST` terminators and `A;k=i;click_events=1`), and
+  draws and marks its prompt again at every key: go to the prompt's row, clear, `A`, prompt, `B`,
+  the text typed so far. A prompt starting in the row of the last one is therefore not news.
 - Injected only where it can work: a plain or `-i` bash (not a login shell, script or `-c`), any
   zsh not told to skip its start-up files. Per profile, `"shellIntegration": false` turns it off.
 - The folder goes out percent-encoded byte by byte, for which the function switches to the C
