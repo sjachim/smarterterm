@@ -497,6 +497,13 @@ impl Emulator {
         }
     }
 
+    /// Change the colours, history size and default cursor of a running terminal: what a
+    /// changed profile needs. Text already on screen in default or palette colours follows.
+    pub fn set_options(&mut self, options: Options) {
+        self.term.set_config(Arc::new(Config { scrollback: options.scrollback, palette: options.palette }));
+        self.default_cursor = options.cursor;
+    }
+
     /// Feed bytes written by the program. Chunks may split escape sequences anywhere.
     pub fn feed(&mut self, bytes: &[u8]) {
         self.marks.scan(bytes, &mut self.pending_marks);
@@ -1282,5 +1289,24 @@ mod tests {
         assert!(e.take_shell_marks().is_empty());
         // The engine still records the zones from the same bytes.
         assert!(!e.zone_kinds().is_empty());
+    }
+
+    #[test]
+    fn changed_options_recolour_a_running_terminal() {
+        let mut emulator = Emulator::new(GridSize::new(4, 20), Box::new(std::io::sink()));
+        emulator.feed(b"plain \x1b[31mred");
+        let palette = Palette {
+            foreground: Rgb(1, 2, 3),
+            background: Rgb(4, 5, 6),
+            cursor: Rgb(7, 8, 9),
+            ansi: [Rgb(200, 10, 10); 16],
+        };
+        emulator.set_options(Options { palette: Some(palette), scrollback: 100, cursor: (CursorShape::Bar, true) });
+        let frame = emulator.frame(0);
+        assert_eq!((frame.default_fg, frame.default_bg), (Rgb(1, 2, 3), Rgb(4, 5, 6)));
+        // Text that was already there follows: default colour and palette colour alike.
+        assert_eq!(frame.rows[0].cells[0].fg, Rgb(1, 2, 3));
+        assert_eq!(frame.rows[0].cells[6].fg, Rgb(200, 10, 10));
+        assert_eq!(frame.cursor_shape, CursorShape::Bar);
     }
 }

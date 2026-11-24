@@ -26,13 +26,19 @@ pub(crate) struct WindowHandle {
     pub settings: Rc<Settings>,
 }
 
-/// A registered window: its id, weak references to it and its tabs, and its settings.
-type WindowEntry = (u64, glib::WeakRef<adw::ApplicationWindow>, glib::WeakRef<adw::TabView>, Rc<Settings>);
+/// A registered window: its id and weak references to it and its tabs.
+type WindowEntry = (u64, glib::WeakRef<adw::ApplicationWindow>, glib::WeakRef<adw::TabView>);
 
 thread_local! {
     /// The open windows, oldest first. Entries hold weak references and are dropped once their
     /// window is gone.
     static WINDOWS: RefCell<Vec<WindowEntry>> = const { RefCell::new(Vec::new()) };
+    /// The settings in force: read at start and again whenever the settings file changes.
+    static SETTINGS: RefCell<Option<Rc<Settings>>> = const { RefCell::new(None) };
+    /// What each open window needs to follow changed settings.
+    static CONTEXTS: RefCell<Vec<std::rc::Weak<Ctx>>> = const { RefCell::new(Vec::new()) };
+    /// Watches the settings file; kept so that it keeps watching.
+    static SETTINGS_MONITOR: RefCell<Option<gio::FileMonitor>> = const { RefCell::new(None) };
     static NEXT_WINDOW_ID: Cell<u64> = const { Cell::new(1) };
     static NEXT_TAB_ID: Cell<u32> = const { Cell::new(1) };
     /// Titles given to tabs when they were opened (`stctl new-tab -n`), by tab id. Such a title
@@ -84,17 +90,88 @@ fn clear_fix_state(tabs: &adw::TabView, tab: u32) {
     }
 }
 
+/// The settings in force. Callers take them afresh each time: they change when the file does.
+pub(crate) fn current_settings() -> Rc<Settings> {
+    SETTINGS.with_borrow(|settings| settings.clone()).expect("settings are set when the first window opens")
+}
+
 /// The windows that are open now.
 pub(crate) fn windows() -> Vec<WindowHandle> {
+    let settings = current_settings();
     WINDOWS.with_borrow_mut(|windows| {
-        windows.retain(|(_, window, tabs, _)| window.upgrade().is_some() && tabs.upgrade().is_some());
+        windows.retain(|(_, window, tabs)| window.upgrade().is_some() && tabs.upgrade().is_some());
         windows
             .iter()
-            .filter_map(|(id, window, tabs, settings)| {
+            .filter_map(|(id, window, tabs)| {
                 Some(WindowHandle { id: *id, window: window.upgrade()?, tabs: tabs.upgrade()?, settings: settings.clone() })
             })
             .collect()
     })
+}
+
+/// Read the settings file again and apply it to everything that is open: colours, fonts and
+/// cursors of the terminals (by the name of their profile), the profile menu, the keys and the
+/// command palette. The agent keeps the settings it was started with.
+pub fn reload_settings() {
+    let settings = Rc::new(Settings::load());
+    let contexts: Vec<Rc<Ctx>> = CONTEXTS.with_borrow_mut(|contexts| {
+        contexts.retain(|ctx| ctx.strong_count() > 0);
+        contexts.iter().filter_map(std::rc::Weak::upgrade).collect()
+    });
+    // A file that does not parse (half-saved, or a mistake being typed) says what is wrong
+    // and changes nothing: falling back to the defaults would re-theme every terminal.
+    if settings.unparsed {
+        for ctx in contexts {
+            show_warnings(&ctx.toasts, &settings);
+        }
+        return;
+    }
+    SETTINGS.set(Some(settings.clone()));
+    for ctx in contexts {
+        ctx.profiles_button.set_menu_model(Some(&profile_menu(&settings)));
+        ctx.palette.reload(&settings);
+        for pane in panes::terminals(&ctx.tabs) {
+            let name = pane.profile();
+            let profile = settings.profiles.iter().find(|p| p.name == name).unwrap_or(settings.default_profile());
+            pane.apply_options(&options_for(&settings, profile));
+        }
+        refresh_status(&ctx.tabs);
+        if settings.warnings.is_empty() {
+            ctx.toasts.add_toast(adw::Toast::builder().title("Settings reloaded").timeout(2).build());
+        }
+        show_warnings(&ctx.toasts, &settings);
+    }
+}
+
+/// Reload the settings whenever their file is saved, created or removed.
+pub fn watch_settings() {
+    let Some(path) = Settings::path() else { return };
+    let file = gio::File::for_path(&path);
+    let Ok(monitor) = file.monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE) else { return };
+    // Editors save in several steps; wait until the file has been quiet for a moment.
+    let pending = Rc::new(Cell::new(false));
+    monitor.connect_changed(move |_, _, _, _| {
+        if pending.replace(true) {
+            return;
+        }
+        let pending = pending.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+            pending.set(false);
+            reload_settings();
+        });
+    });
+    SETTINGS_MONITOR.set(Some(monitor));
+}
+
+/// Problems in the settings file are shown, not just logged: the user may never see stderr.
+fn show_warnings(toasts: &adw::ToastOverlay, settings: &Settings) {
+    let file = settings.file.as_deref().map(|path| path.display().to_string()).unwrap_or_default();
+    for warning in &settings.warnings {
+        eprintln!("smarterterm: {file}: {warning}");
+        // The toast leads with the problem; the full path would push it out of sight.
+        let text = format!("settings.json: {warning}");
+        toasts.add_toast(adw::Toast::builder().title(text.as_str()).timeout(15).build());
+    }
 }
 
 /// The pane tree of a tab. A tab's content is a vertical `Paned`: the pane tree above, and the
@@ -148,7 +225,7 @@ window.smarterterm .palette row { padding: 6px 8px; border-radius: 4px; }
 
 /// What a new settings file starts as: valid, and showing the shape of the things most often changed.
 const SETTINGS_TEMPLATE: &str = r#"// smarterterm settings. The format is Windows Terminal's settings.json.
-// Changes apply the next time smarterterm starts.
+// Changes apply as soon as the file is saved.
 {
     // The profile new tabs use: a profile's name or guid. Without it, your login shell.
     // "defaultProfile": "Bash",
@@ -393,12 +470,9 @@ fn refresh_status(tabs: &adw::TabView) {
     else {
         return;
     };
-    let settings = windows().into_iter().find(|w| &w.tabs == tabs).map(|w| w.settings);
-    let detection = settings.as_ref().is_none_or(|settings| settings.agent.error_detection);
-    let key = settings
-        .as_ref()
-        .and_then(|settings| settings.key_bindings.chord_for(&Action::TriggerAutofix).map(KeyChord::label))
-        .unwrap_or_default();
+    let settings = current_settings();
+    let detection = settings.agent.error_detection;
+    let key = settings.key_bindings.chord_for(&Action::TriggerAutofix).map(KeyChord::label).unwrap_or_default();
     let with_key = |what: &str| if key.is_empty() { String::new() } else { format!(" · {key} {what}") };
 
     let tab = tabs.selected_page().and_then(|page| pane_root(&page)).map(|root| tab_id(&root));
@@ -568,7 +642,6 @@ struct Ctx {
     profiles_button: gtk::MenuButton,
     palette: Rc<CommandPalette>,
     search: Rc<SearchBar>,
-    settings: Rc<Settings>,
 }
 
 /// The key that was pressed, named independently of Shift and of the keyboard layout's symbols:
@@ -614,6 +687,8 @@ fn open_settings_file(ctx: &Ctx) {
             eprintln!("smarterterm: {}: {err}", path.display());
             return;
         }
+        // The file's directory may not have existed when the watch was set up.
+        watch_settings();
     }
     let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(&path)));
     launcher.launch(ctx.window.upgrade().as_ref(), gio::Cancellable::NONE, |result| {
@@ -646,7 +721,8 @@ fn toggle_agent_pane(ctx: &Ctx) {
         }
         return;
     }
-    let command = match crate::agent::chat_command(&ctx.settings, tab_id(&root), window_id(&ctx.tabs)) {
+    let settings = current_settings();
+    let command = match crate::agent::chat_command(&settings, tab_id(&root), window_id(&ctx.tabs)) {
         Ok(command) => command,
         Err(message) => {
             ctx.toasts.add_toast(adw::Toast::builder().title(message.as_str()).timeout(10).build());
@@ -654,7 +730,7 @@ fn toggle_agent_pane(ctx: &Ctx) {
         }
     };
     // The chat looks like the terminal it belongs to: the default profile's font and colours.
-    let options = options_for(&ctx.settings, ctx.settings.default_profile());
+    let options = options_for(&settings, settings.default_profile());
     let pane = match TerminalView::spawn(&command, &options) {
         Ok(pane) => pane,
         Err(err) => {
@@ -743,7 +819,8 @@ fn trigger_autofix(ctx: &Ctx) {
 /// Carry out an action. Returns whether it applied; a key whose action does not apply right now
 /// (moving focus where there is no pane) goes on to the terminal instead.
 fn run(ctx: &Ctx, action: Action) -> bool {
-    let (tabs, settings) = (&ctx.tabs, &ctx.settings);
+    let current = current_settings();
+    let (tabs, settings) = (&ctx.tabs, &current);
     let pane = active_pane(tabs);
     match action {
         Action::NewTab(None) | Action::DuplicateTab => {
@@ -859,6 +936,13 @@ fn profile_menu(settings: &Settings) -> gio::Menu {
 /// Open a window. Its first tab runs `command` if given (from the command line), else the
 /// default profile.
 pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Command>) {
+    // The first window brings the settings read at start; later ones use what is in force.
+    SETTINGS.with_borrow_mut(|current| {
+        if current.is_none() {
+            *current = Some(settings.clone());
+        }
+    });
+    let settings = &current_settings();
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
     install_style();
 
@@ -939,17 +1023,17 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
     new_tab.connect_clicked(glib::clone!(
         #[weak]
         tabs,
-        #[strong]
-        settings,
-        move |_| add_profile_tab(&tabs, &settings, settings.default_profile())
+        move |_| {
+            let settings = current_settings();
+            add_profile_tab(&tabs, &settings, settings.default_profile());
+        }
     ));
     let new_tab_action = gio::SimpleAction::new("new-tab", Some(glib::VariantTy::INT32));
     new_tab_action.connect_activate(glib::clone!(
         #[weak]
         tabs,
-        #[strong]
-        settings,
         move |_, index| {
+            let settings = current_settings();
             let index = index.and_then(|v| v.get::<i32>()).unwrap_or(0) as usize;
             if let Some(profile) = settings.profiles.get(index) {
                 add_profile_tab(&tabs, &settings, profile);
@@ -1023,8 +1107,8 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         profiles_button: profiles.clone(),
         palette: palette.clone(),
         search: search.clone(),
-        settings: settings.clone(),
     });
+    CONTEXTS.with_borrow_mut(|contexts| contexts.push(Rc::downgrade(&ctx)));
     search.connect_closed(glib::clone!(
         #[weak]
         ctx,
@@ -1080,7 +1164,7 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     keys.connect_key_pressed(move |controller, key, keycode, state| {
         let chord = chord_for(controller, key, keycode, state);
-        let Some(action) = ctx.settings.key_bindings.action_for(&chord) else {
+        let Some(action) = current_settings().key_bindings.action_for(&chord) else {
             return glib::Propagation::Proceed;
         };
         // While the palette is open the keyboard belongs to it, except the key that closes it.
@@ -1093,20 +1177,13 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
 
     let id = NEXT_WINDOW_ID.replace(NEXT_WINDOW_ID.get() + 1);
     WINDOWS.with_borrow_mut(|windows| {
-        windows.push((id, window.downgrade(), tabs.downgrade(), settings.clone()));
+        windows.push((id, window.downgrade(), tabs.downgrade()));
     });
 
     let profile = settings.default_profile();
     let command = command.map(with_control_socket).unwrap_or_else(|| command_for(profile, None));
     add_tab(&tabs, &command, &options_for(settings, profile));
 
-    // Problems in the settings file are shown, not just logged: the user may never see stderr.
-    let file = settings.file.as_deref().map(|path| path.display().to_string()).unwrap_or_default();
-    for warning in &settings.warnings {
-        eprintln!("smarterterm: {file}: {warning}");
-        // The toast leads with the problem; the full path would push it out of sight.
-        let text = format!("settings.json: {warning}");
-        toasts.add_toast(adw::Toast::builder().title(text.as_str()).timeout(15).build());
-    }
+    show_warnings(&toasts, settings);
     window.present();
 }

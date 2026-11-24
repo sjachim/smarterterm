@@ -164,7 +164,9 @@ Keys read so far: `defaultProfile`; per profile `name`, `guid`, `commandline`, `
 `keybindings` / `actions`, for example `{ "keys": "ctrl+t", "id": "Terminal.OpenNewTab" }`
 (`"id": null` frees a key).
 Windows Terminal's 16 colour schemes are built in (Campbell is the default). The file is read at
-start; a mistake in it is reported in the window and the built-in defaults are used.
+start and again whenever it is saved: open terminals take the new colours, fonts and cursors, and
+the keys, profile menu and palette follow. A mistake in it is reported in the window; a file that
+does not parse at start means the built-in defaults, and later leaves things as they were.
 
 Mouse in a terminal:
 

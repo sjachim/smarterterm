@@ -19,7 +19,7 @@ pub struct CommandPalette {
     entry: gtk::Entry,
     list: gtk::ListBox,
     /// Every action on offer, with its title and the label of its key.
-    entries: Vec<(Action, String, String)>,
+    entries: RefCell<Vec<(Action, String, String)>>,
     /// The actions behind the rows currently listed, in row order.
     listed: RefCell<Vec<Action>>,
     on_run: RefCell<Option<RunCallback>>,
@@ -34,14 +34,7 @@ fn matches(title: &str, query: &str) -> bool {
 
 impl CommandPalette {
     pub fn new(settings: &Settings) -> Rc<Self> {
-        let names: Vec<&str> = settings.profiles.iter().map(|p| p.name.as_str()).collect();
-        let entries = Action::palette(settings.profiles.len())
-            .into_iter()
-            .map(|action| {
-                let key = settings.key_bindings.chord_for(&action).map(|c| c.label()).unwrap_or_default();
-                (action, action.title(&names), key)
-            })
-            .collect();
+        let entries = RefCell::new(Self::entries_for(settings));
 
         let entry = gtk::Entry::builder().placeholder_text("Type a command").build();
         let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Browse).build();
@@ -111,6 +104,26 @@ impl CommandPalette {
         palette
     }
 
+    /// What the palette offers under these settings: the actions with their titles and keys.
+    fn entries_for(settings: &Settings) -> Vec<(Action, String, String)> {
+        let names: Vec<&str> = settings.profiles.iter().map(|p| p.name.as_str()).collect();
+        Action::palette(settings.profiles.len())
+            .into_iter()
+            .map(|action| {
+                let key = settings.key_bindings.chord_for(&action).map(|c| c.label()).unwrap_or_default();
+                (action, action.title(&names), key)
+            })
+            .collect()
+    }
+
+    /// Take the profiles and keys of changed settings.
+    pub fn reload(&self, settings: &Settings) {
+        self.entries.replace(Self::entries_for(settings));
+        if self.is_open() {
+            self.refill();
+        }
+    }
+
     /// The widget to lay over the window's content.
     pub fn widget(&self) -> &gtk::Box {
         &self.root
@@ -152,7 +165,7 @@ impl CommandPalette {
         let query = self.entry.text();
         self.list.remove_all();
         let mut listed = Vec::new();
-        for (action, title, key) in &self.entries {
+        for (action, title, key) in self.entries.borrow().iter() {
             if !matches(title, &query) {
                 continue;
             }

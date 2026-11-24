@@ -284,6 +284,16 @@ glib::wrapper! {
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
 }
 
+/// A Pango font from a profile's description; one without a size, such as just a family name,
+/// gets the default size.
+fn font_from(description: &str) -> pango::FontDescription {
+    let mut font = pango::FontDescription::from_string(description);
+    if font.size() == 0 {
+        font.set_size(pango::FontDescription::from_string(DEFAULT_FONT).size());
+    }
+    font
+}
+
 fn grid_size(rows: usize, cols: usize, m: CellMetrics) -> GridSize {
     GridSize {
         rows,
@@ -316,11 +326,7 @@ impl TerminalView {
     pub fn spawn(command: &Command, options: &TerminalOptions) -> anyhow::Result<Self> {
         let view: Self = glib::Object::new();
         let imp = view.imp();
-        let mut font = pango::FontDescription::from_string(&options.font);
-        if font.size() == 0 {
-            // A description without a size, such as just a family name.
-            font.set_size(pango::FontDescription::from_string(DEFAULT_FONT).size());
-        }
+        let font = font_from(&options.font);
         imp.base_font_size.set(font.size());
         imp.font.replace(font);
         let m = view.cell_metrics();
@@ -340,6 +346,29 @@ impl TerminalView {
         imp.session.replace(Some(Session { emulator, pty }));
         view.start_reading(output);
         Ok(view)
+    }
+
+    /// Give a running terminal other options: what a changed profile needs. Colours change
+    /// at once, for text already on screen too. A changed font replaces the current one, zoom
+    /// included; if only something else changed, the zoom stays.
+    pub fn apply_options(&self, options: &TerminalOptions) {
+        let imp = self.imp();
+        imp.profile.replace(options.profile.clone());
+        imp.keep_open.set(options.keep_open);
+        self.with_emulator(|e| e.set_options(options.emulator.clone()));
+        imp.rows.borrow_mut().clear();
+
+        let font = font_from(&options.font);
+        let same_font = imp.font.borrow().family() == font.family() && imp.base_font_size.get() == font.size();
+        if !same_font {
+            imp.base_font_size.set(font.size());
+            imp.font.replace(font);
+            imp.metrics.set(None);
+            // Force a refit: the cell count changes although the widget size does not.
+            imp.grid.set((0, 0));
+            self.fit_grid(self.width(), self.height());
+        }
+        self.queue_draw();
     }
 
     /// Call `f` with the exit code once the program has ended.

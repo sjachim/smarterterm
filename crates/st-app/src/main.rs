@@ -34,10 +34,13 @@ fn main() -> glib::ExitCode {
         // Every launch is its own process for now; one shared process comes with the daemon.
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    // Read once at start; changes to the file apply to the next launch for now.
+    // Read at start, and again whenever the file changes (`window::watch_settings`).
     let settings = std::rc::Rc::new(st_settings::Settings::load());
     // The control socket must exist before the first pane starts, so its program is told of it.
-    app.connect_startup(|_| control::start());
+    app.connect_startup(|_| {
+        control::start();
+        window::watch_settings();
+    });
     app.connect_shutdown(|_| {
         agent::stop();
         control::stop();

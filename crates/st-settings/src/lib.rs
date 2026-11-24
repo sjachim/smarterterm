@@ -223,6 +223,9 @@ pub struct Settings {
     pub agent: AgentSettings,
     /// Problems found while loading, in plain words, for the user to see.
     pub warnings: Vec<String>,
+    /// The file could not be read as JSON at all, so none of it is in these settings. While it
+    /// is being edited that is no reason to drop the settings already in force.
+    pub unparsed: bool,
     /// The file the settings were read from, if there was one.
     pub file: Option<PathBuf>,
 }
@@ -538,11 +541,13 @@ impl Settings {
     /// Build settings from the text of a settings file (empty text means "no file").
     pub fn parse(text: &str, machine: &Machine) -> Self {
         let mut warnings = Vec::new();
+        let mut unparsed = false;
         let raw: RawSettings = if text.trim().is_empty() {
             RawSettings::default()
         } else {
             serde_json::from_str(&jsonc::to_json(text)).unwrap_or_else(|err| {
                 warnings.push(format!("the settings file is not used: error at line {}: {err}", err.line()));
+                unparsed = true;
                 RawSettings::default()
             })
         };
@@ -633,7 +638,7 @@ impl Settings {
             session_management: raw.agent_session_management.unwrap_or(false),
         };
 
-        Settings { profiles, default_profile, schemes, key_bindings, agent, warnings, file: None }
+        Settings { profiles, default_profile, schemes, key_bindings, agent, warnings, unparsed, file: None }
     }
 
     pub fn default_profile(&self) -> &Profile {
