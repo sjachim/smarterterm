@@ -24,6 +24,7 @@ Add an entry in the same commit that brings the material in.
   (`docs/research/tmux-control-mode.md`). The files in `crates/st-tmux/tests/fixtures/` are output of the
   program, recorded here. Apart from the checksum listed above, no tmux code was taken. The other
   implementations of a control-mode client (iTerm2, GPL; WezTerm, MIT) were not read for `st-tmux`.
+- tmux (ISC), abduco (ISC), dtach and GNU screen (GPL: behaviour only), shpool (Apache-2.0), zmx (MIT): what a detachable session does (a host that owns the PTY, a snapshot on attach, the newest client taking over). Known from using them and from their documentation; none of their source was read for `crates/st-session`, and no code was taken.
 
 ## Bundled into binaries by a dependency
 

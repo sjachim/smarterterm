@@ -2474,6 +2474,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "regex",
+ "termwiz",
  "wezterm-surface",
  "wezterm-term",
 ]
@@ -2520,6 +2521,16 @@ dependencies = [
  "ratex-render",
  "ratex-types",
  "unicode-width",
+]
+
+[[package]]
+name = "st-session"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "nix 0.29.0",
+ "st-core",
+ "st-pty",
 ]
 
 [[package]]
