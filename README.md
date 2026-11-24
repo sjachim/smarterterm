@@ -54,7 +54,8 @@ Keys are Windows Terminal's defaults, and can be changed in the settings file:
 | Ctrl+Alt+. | Ask the agent about the failed command, or show its answer (also a click on the warning) |
 
 "Rename tab" (command palette or right-click menu) gives a tab a name that stays.
-New tabs and panes start in the directory of the pane you were in. A pane closes when its program
+New tabs and panes start in the directory of the pane you were in. If a profile's program cannot
+be started, the window says why and opens your shell instead. A pane closes when its program
 exits; if the program failed, the pane stays with the exit code until you press Enter
 (`"closeOnExit": "always"` in a profile closes it regardless, `"never"` always keeps it).
 
@@ -144,8 +145,8 @@ the system and left out if it has none; name a font that has them with
 
 ## The Python prompt
 
-A profile that runs `python3` gets the same treatment as a shell, through `PYTHONSTARTUP` (your
-own start-up file still runs first): prompts are marked, so a statement that raises lights the
+A profile that runs `python3` or `ipython3` gets the same treatment as a shell, through
+`PYTHONSTARTUP` (your own start-up file still runs first): prompts are marked, so a statement that raises lights the
 error indicator and can be handed to the agent, and values that have a picture are shown as one:
 
 - `plt.show()` draws the figures inline (a small matplotlib backend, unless `MPLBACKEND` is set);
@@ -154,7 +155,7 @@ error indicator and can be handed to the agent, and values that have a picture a
 
 ![A formula, a plot and an exception at the Python prompt](docs/screenshots/m9-python-prompt.png)
 
-Not for IPython yet, which has its own display machinery. `"shellIntegration": false` in the
+In IPython the same is done through its events and renderers. `"shellIntegration": false` in the
 profile turns it off.
 
 ## Settings

@@ -2,7 +2,8 @@
 #
 # It tells the terminal where prompts and output start and whether a statement raised (OSC 133,
 # as the shell scripts do), and shows values that have a picture of themselves as that picture:
-# images and plots inline, formulas typeset. The user's own start-up file runs first.
+# images and plots inline, formulas typeset. The user's own start-up file runs first. IPython
+# reads this file too and is hooked up through its own events and renderers.
 
 import os as _st_os
 
@@ -36,7 +37,72 @@ def _st_setup():
         out.write(text)
         out.flush()
 
-    # ---- prompt marks ----
+    # ---- pictures ----
+
+    def show_png(data):
+        send("\033]1337;File=inline=1;size=%d:%s\007\n" % (len(data), base64.b64encode(data).decode("ascii")))
+
+    def show_formula(tex):
+        tex = tex.strip()
+        for fence in ("$$", "$"):
+            if len(tex) > 2 * len(fence) and tex.startswith(fence) and tex.endswith(fence):
+                tex = tex[len(fence):-len(fence)]
+                break
+        tex = tex.replace("\\displaystyle", "", 1).strip()
+        program = os.environ.get("SMARTERTERM_STEX") or "stex"
+        sys.stdout.flush()
+        try:
+            return subprocess.run([program, "--display", "--", tex], stderr=subprocess.DEVNULL, timeout=10).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    def figure_png(figure):
+        import io
+
+        buffer = io.BytesIO()
+        figure.savefig(buffer, format="png")
+        return buffer.getvalue()
+
+    # `plt.show()` draws into the terminal, unless the user chose a backend themselves.
+    here = os.environ.get("SMARTERTERM_PYTHON_DIR")
+    if here and "MPLBACKEND" not in os.environ:
+        sys.path.append(here)
+        os.environ["MPLBACKEND"] = "module://smarterterm_mpl"
+
+    # ---- IPython: its own events mark the cells, its renderers show the pictures ----
+
+    ipython = globals().get("get_ipython")
+    shell = ipython() if callable(ipython) else None
+    if shell is not None:
+        def before_cell(*_):
+            send("\033]133;C\007")
+
+        def after_cell(result=None):
+            failed = result is not None and not getattr(result, "success", True)
+            send("\033]133;D;%d\007\033]133;A\007" % (1 if failed else 0))
+
+        shell.events.register("pre_run_cell", before_cell)
+        shell.events.register("post_run_cell", after_cell)
+        send("\033]133;A\007")
+
+        def render_png(data, metadata=None):
+            show_png(base64.b64decode(data) if isinstance(data, str) else data)
+
+        def render_latex(data, metadata=None):
+            if not show_formula(data):
+                print(data)
+
+        renderers = getattr(shell, "mime_renderers", None)
+        if renderers is not None:
+            renderers["image/png"] = render_png
+            renderers["text/latex"] = render_latex
+            # Assigned, not appended to: IPython switches formatters on when the list is set.
+            active = list(shell.display_formatter.active_types)
+            shell.display_formatter.active_types = active + [kind for kind in ("image/png", "text/latex") if kind not in active]
+            shell.display_formatter.formatters["image/png"].for_type_by_name("matplotlib.figure", "Figure", figure_png)
+        return
+
+    # ---- the plain prompt: marks ----
 
     state = {"ran": False, "failed": False}
 
@@ -81,24 +147,7 @@ def _st_setup():
 
     sys.excepthook = excepthook
 
-    # ---- pictures ----
-
-    def show_png(data):
-        send("\033]1337;File=inline=1;size=%d:%s\007\n" % (len(data), base64.b64encode(data).decode("ascii")))
-
-    def show_formula(tex):
-        tex = tex.strip()
-        for fence in ("$$", "$"):
-            if len(tex) > 2 * len(fence) and tex.startswith(fence) and tex.endswith(fence):
-                tex = tex[len(fence):-len(fence)]
-                break
-        tex = tex.replace("\\displaystyle", "", 1).strip()
-        program = os.environ.get("SMARTERTERM_STEX") or "stex"
-        sys.stdout.flush()
-        try:
-            return subprocess.run([program, "--display", "--", tex], stderr=subprocess.DEVNULL, timeout=10).returncode == 0
-        except (OSError, subprocess.SubprocessError):
-            return False
+    # ---- the plain prompt: pictures ----
 
     def picture(value):
         """Show `value` as a picture if it has one; say whether that was done."""
@@ -114,11 +163,7 @@ def _st_setup():
                 return True
             module = type(value).__module__ or ""
             if module.startswith("matplotlib.") and callable(getattr(value, "savefig", None)):
-                import io
-
-                buffer = io.BytesIO()
-                value.savefig(buffer, format="png")
-                show_png(buffer.getvalue())
+                show_png(figure_png(value))
                 return True
             latex = getattr(value, "_repr_latex_", None)
             tex = latex() if callable(latex) else None
@@ -137,14 +182,6 @@ def _st_setup():
             previous_displayhook(value)
 
     sys.displayhook = displayhook
-
-    # ---- plots ----
-
-    # `plt.show()` draws into the terminal, unless the user chose a backend themselves.
-    here = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.environ.get("SMARTERTERM_PYTHON_DIR")
-    if here and "MPLBACKEND" not in os.environ:
-        sys.path.append(here)
-        os.environ["MPLBACKEND"] = "module://smarterterm_mpl"
 
 
 try:

@@ -403,7 +403,12 @@ pub(crate) fn new_terminal(tabs: &adw::TabView, command: &Command, options: &Ter
     let pane = match TerminalView::spawn(command, options) {
         Ok(pane) => pane,
         Err(err) => {
+            // Said in the window as well: stderr is rarely seen.
             eprintln!("smarterterm: {err:#}");
+            let toasts = tabs.ancestor(adw::ToastOverlay::static_type()).and_downcast::<adw::ToastOverlay>();
+            if let Some(toasts) = toasts {
+                toasts.add_toast(adw::Toast::builder().title(format!("{err:#}")).timeout(15).build());
+            }
             return None;
         }
     };
@@ -1435,7 +1440,12 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
 
     let profile = settings.default_profile();
     let command = command.map(with_control_socket).unwrap_or_else(|| command_for(profile, None));
-    add_tab(&tabs, &command, &options_for(settings, profile));
+    if open_tab(&tabs, &command, &options_for(settings, profile), None, false).is_none() {
+        // The profile's program could not be started (the toast says why). A window with no
+        // tab would be of no use: open a plain shell instead.
+        let shell = std::env::var("SHELL").ok().filter(|shell| *shell != command.program).unwrap_or_else(|| "/bin/sh".into());
+        add_tab(&tabs, &with_control_socket(Command::new(shell)), &options_for(settings, profile));
+    }
 
     show_warnings(&toasts, settings);
     window.present();

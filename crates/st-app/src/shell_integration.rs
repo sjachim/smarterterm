@@ -60,8 +60,10 @@ pub fn apply(command: Command) -> Command {
     }
 }
 
-/// Whether a program name is the Python interpreter: `python`, `python3`, `python3.12`.
+/// Whether a program name is the Python interpreter (`python`, `python3`, `python3.12`) or
+/// IPython (`ipython`, `ipython3`), which reads `PYTHONSTARTUP` as well.
 fn is_python(name: &str) -> bool {
+    let name = name.strip_prefix('i').unwrap_or(name);
     name.strip_prefix("python").is_some_and(|version| version.chars().all(|c| c.is_ascii_digit() || c == '.'))
 }
 
@@ -137,7 +139,7 @@ mod tests {
 
     #[test]
     fn other_programs_are_untouched() {
-        for program in ["fish", "nu", "pythonista", "ipython3", "/usr/bin/ssh", "bashful"] {
+        for program in ["fish", "nu", "pythonista", "bpython", "/usr/bin/ssh", "bashful"] {
             let command = applied(program, &[], Some("/z"));
             assert!(command.args.is_empty() && command.env.is_empty(), "{program}");
         }
@@ -154,6 +156,7 @@ mod tests {
         ];
         assert_eq!(python("python3", &[], None), ours);
         assert_eq!(python("/usr/bin/python3.12", &["-q"], None), ours);
+        assert_eq!(python("ipython3", &[], None), ours, "IPython reads the same file");
         let with_own = python("python", &[], Some("/home/u/.pythonrc"));
         assert_eq!(with_own[0], ("SMARTERTERM_PYTHONSTARTUP".to_string(), "/home/u/.pythonrc".to_string()));
         assert_eq!(with_own[1..], ours);
