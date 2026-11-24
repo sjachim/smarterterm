@@ -45,6 +45,8 @@ thread_local! {
     /// Titles given to tabs when they were opened (`stctl new-tab -n`), by tab id. Such a title
     /// stays until a program in the tab sets one.
     static GIVEN_TITLES: RefCell<std::collections::HashMap<u32, String>> = RefCell::new(std::collections::HashMap::new());
+    /// Names the user gave tabs, by tab id. Such a name stays whatever the programs do.
+    static TAB_NAMES: RefCell<std::collections::HashMap<u32, String>> = RefCell::new(std::collections::HashMap::new());
     /// What the agent helper last reported about a failed command, by tab id.
     static FIX_STATES: RefCell<std::collections::HashMap<u32, FixState>> = RefCell::new(std::collections::HashMap::new());
 }
@@ -331,6 +333,10 @@ pub(crate) fn options_for(settings: &Settings, profile: &Profile) -> TerminalOpt
 
 /// What to show for a pane in its tab: the title its program set, else where it is.
 fn title_for(pane: &TerminalView) -> String {
+    let named = panes::root_of(pane).and_then(|root| TAB_NAMES.with_borrow(|names| names.get(&tab_id(&root)).cloned()));
+    if let Some(name) = named {
+        return name;
+    }
     let title = pane.title();
     if !title.is_empty() {
         return title;
@@ -486,8 +492,8 @@ fn show_context_menu(pane: &TerminalView, x: f64, y: f64) {
         menu
     };
     let menu = gio::Menu::new();
-    menu.append_section(None, &section(&[Action::Copy, Action::Paste]));
-    menu.append_section(None, &section(&[Action::SplitPane(Side::Right), Action::SplitPane(Side::Down), Action::ClosePane]));
+    menu.append_section(None, &section(&[Action::Copy, Action::Paste, Action::SelectAll]));
+    menu.append_section(None, &section(&[Action::SplitPane(Side::Right), Action::SplitPane(Side::Down), Action::RenameTab, Action::ClosePane]));
     menu.append_section(None, &section(&[Action::OpenAgentPane, Action::TriggerAutofix, Action::CommandPalette]));
 
     let popover = gtk::PopoverMenu::from_model(Some(&menu));
@@ -785,6 +791,48 @@ fn open_settings_file(ctx: &Ctx) {
     });
 }
 
+/// Ask for a name for the selected tab. A name stays whatever the tab's programs set as their
+/// title; an empty name returns the tab to automatic titles.
+fn rename_tab(ctx: &Ctx) {
+    let Some(page) = ctx.tabs.selected_page() else { return };
+    let Some(root) = pane_root(&page) else { return };
+    let tab = tab_id(&root);
+    let current = TAB_NAMES.with_borrow(|names| names.get(&tab).cloned()).unwrap_or_default();
+    let entry = gtk::Entry::builder().text(current.as_str()).placeholder_text(page.title().as_str()).activates_default(true).build();
+    let dialog = adw::AlertDialog::builder()
+        .heading("Rename tab")
+        .body("Leave it empty to use the title of the program in the tab.")
+        .extra_child(&entry)
+        .default_response("rename")
+        .close_response("cancel")
+        .build();
+    dialog.add_responses(&[("cancel", "Cancel"), ("rename", "Rename")]);
+    dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
+    dialog.connect_response(None, glib::clone!(
+        #[weak(rename_to = tabs)]
+        ctx.tabs,
+        #[weak]
+        entry,
+        move |_, response| {
+            if response == "rename" {
+                let name = entry.text().trim().to_string();
+                TAB_NAMES.with_borrow_mut(|names| if name.is_empty() { names.remove(&tab) } else { names.insert(tab, name.clone()) });
+                if let Some(pane) = active_pane(&tabs) {
+                    show_title(&tabs, &pane);
+                }
+                let title = tabs.selected_page().map(|page| page.title().to_string()).unwrap_or_default();
+                let window = window_id(&tabs).to_string();
+                crate::control::emit("tab_renamed", json!({ "tab_id": tab.to_string(), "window_id": window, "title": title }));
+            }
+            if let Some(pane) = active_pane(&tabs) {
+                panes::focus_later(&pane);
+            }
+        }
+    ));
+    dialog.present(ctx.window.upgrade().as_ref());
+    entry.grab_focus();
+}
+
 /// Rows the agent pane gets when it is first opened.
 const AGENT_PANE_ROWS: i32 = 12;
 /// Columns it gets when docked at the left or right.
@@ -1014,6 +1062,7 @@ fn run(ctx: &Ctx, action: Action) -> bool {
         Action::TriggerAutofix => trigger_autofix(ctx),
         Action::OpenNewTabDropdown => ctx.profiles_button.popup(),
         Action::OpenSettingsFile => open_settings_file(ctx),
+        Action::RenameTab => rename_tab(ctx),
         Action::ToggleSidebar => {
             let show = !ctx.sidebar.is_visible();
             ctx.sidebar.set_visible(show);
@@ -1032,6 +1081,8 @@ fn run(ctx: &Ctx, action: Action) -> bool {
                 Action::ScrollDownPage => pane.scroll_pages(-1),
                 Action::ScrollToTop => pane.scroll_to_top(),
                 Action::ScrollToBottom => pane.scroll_to_bottom(),
+                Action::SelectAll => pane.select_all(),
+                Action::ClearBuffer => pane.clear_buffer(),
                 Action::PrevPrompt => return pane.jump_to_prompt(false),
                 Action::NextPrompt => return pane.jump_to_prompt(true),
                 Action::AdjustFontSize(points) => pane.adjust_font_size(points),
@@ -1204,6 +1255,7 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         let closed = pane_root(page).map_or(0, |root| tab_id(&root));
         crate::control::emit("tab_closed", json!({ "tab_id": closed.to_string(), "window_id": window_id(tabs).to_string() }));
         GIVEN_TITLES.with_borrow_mut(|titles| titles.remove(&closed));
+        TAB_NAMES.with_borrow_mut(|names| names.remove(&closed));
         FIX_STATES.with_borrow_mut(|states| states.remove(&closed));
         for pane in panes::terminals(&page.child()) {
             pane.kill();

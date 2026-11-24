@@ -576,6 +576,28 @@ impl TerminalView {
         self.scroll_by(pages.saturating_mul(page));
     }
 
+    /// Select everything: the history and the screen.
+    pub fn select_all(&self) {
+        let imp = self.imp();
+        let (rows, cols) = imp.grid.get();
+        let Some((first, live_top)) = self.with_emulator(|e| (e.top_row(e.scrollback_len()), e.top_row(0))) else { return };
+        let last = live_top + rows as i64 - 1;
+        self.set_selection(Some((Point { row: first, col: 0 }, Point { row: last, col: cols.saturating_sub(1) })));
+        self.selection_to_primary();
+    }
+
+    /// Empty the screen and the history, and ask the program to draw itself again (a shell
+    /// redraws its prompt on Ctrl+L).
+    pub fn clear_buffer(&self) {
+        let imp = self.imp();
+        if let Some(session) = imp.session.borrow_mut().as_mut() {
+            session.emulator.feed(b"\x1b[H\x1b[2J\x1b[3J");
+        }
+        imp.selection.set(None);
+        imp.search.take();
+        self.text_typed("\x0c");
+    }
+
     pub fn scroll_to_top(&self) {
         self.scroll_by(isize::MAX);
     }

@@ -42,6 +42,7 @@ Keys are Windows Terminal's defaults, and can be changed in the settings file:
 | Alt+Shift+Arrow | Move the pane's edge |
 | F11, Alt+Enter | Full screen |
 | Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste (also Ctrl+Insert / Shift+Insert) |
+| Ctrl+Shift+A / Ctrl+Shift+K | Select everything / clear the screen and the history |
 | Ctrl+Plus / Ctrl+Minus / Ctrl+0 | Font size up / down / reset |
 | Shift+PageUp/PageDown, Ctrl+Shift+Home/End | Scroll the history |
 | Ctrl+Shift+F | Find in the screen and history: Enter goes to the previous match, Shift+Enter to the next; `Aa` matches case, `.*` reads a regular expression |
@@ -52,6 +53,7 @@ Keys are Windows Terminal's defaults, and can be changed in the settings file:
 | Ctrl+Shift+I | Move the keyboard between the agent pane and the terminal |
 | Ctrl+Alt+. | Ask the agent about the failed command, or show its answer (also a click on the warning) |
 
+"Rename tab" (command palette or right-click menu) gives a tab a name that stays.
 New tabs and panes start in the directory of the pane you were in. A pane closes when its program
 exits; if the program failed, the pane stays with the exit code until you press Enter
 (`"closeOnExit": "always"` in a profile closes it regardless, `"never"` always keeps it).
