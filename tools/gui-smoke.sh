@@ -262,6 +262,10 @@ if command -v tmux >/dev/null; then
     check "a window made elsewhere appears as a tab" is "$(count tabs)" $((tabs_before + 2))
     x key ctrl+shift+w sleep 1.5
     check "closing a pane ends it in tmux" is "$(tm list-panes -a | wc -l)" 2
+    x key ctrl+shift+t sleep 1.5
+    check "a new tab from a tmux tab is a new tmux window" is "$(tm list-windows | wc -l)/$(count tabs)" "3/$((tabs_before + 3))"
+    x type "echo in-the-new-window" key Return sleep 0.8
+    check "and the keyboard is in it" sh -c "tmux -S '$work/tmux.sock' capture-pane -p -t \$(tmux -S '$work/tmux.sock' list-panes -a -F '#{pane_id}' | tail -1) | grep -q in-the-new-window"
     tm kill-server; sleep 1.5
     check "the tabs go when the session ends" is "$(count tabs)" "$tabs_before"
     x click 300 200 sleep 0.3

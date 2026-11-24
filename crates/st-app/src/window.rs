@@ -1361,6 +1361,12 @@ fn carry_out(ctx: &Ctx, action: Action) -> bool {
     let (tabs, settings) = (&ctx.tabs, &current);
     let pane = active_pane(tabs);
     match action {
+        // From a tab that shows a tmux session, the new tab is a new window of that session:
+        // a tab opened there is meant to live where its neighbours do. A profile named
+        // outright (the new-tab menu, Ctrl+Shift+1…) still opens a tab of the terminal's own.
+        Action::NewTab(None) | Action::DuplicateTab if pane.as_ref().is_some_and(crate::tmux::owns) => {
+            crate::tmux::new_window(pane.as_ref().expect("checked"));
+        }
         Action::NewTab(None) | Action::DuplicateTab => {
             add_profile_tab(tabs, settings, settings.default_profile());
         }

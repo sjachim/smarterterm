@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session && tools/build-wta.sh --release   #
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 52 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 54 checks
 ```
 
 To have it in the applications menu, `tools/install-local.sh` copies the release programs into
@@ -227,7 +227,8 @@ line of code is left for the terminal to wrap, so that it can still be copied in
 the window. If tmux has sessions you choose one (or a new one); if it has none, a session named
 `smarterterm` is created. In the window each tmux window is a tab, each
 tmux pane a pane, laid out and sized as tmux has them. Splitting (Alt+Shift+Plus / Minus) and
-closing a pane (Ctrl+Shift+W) are done by tmux; windows made or renamed elsewhere appear and are
+closing a pane (Ctrl+Shift+W) are done by tmux, and so is a new tab opened from one of these tabs
+(Ctrl+Shift+T): it is a new window of the session. Windows made or renamed elsewhere appear and are
 renamed here. Closing such a tab, or the window, only leaves the session: its programs keep
 running in tmux, and attaching again shows them with their history. This is tmux's control mode,
 the same mechanism iTerm2 uses.

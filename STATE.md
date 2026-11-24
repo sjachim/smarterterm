@@ -24,7 +24,7 @@ prompt integration, LaTeX formulas (`stex`), Markdown (`stmd`), program status (
 and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-378 tests and the 52 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+377 tests and the 54 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -45,7 +45,7 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 3. Settings window, what is left: changing keys in the window (they are listed, not edited), a colour
    scheme editor, a profile's font and cursor, adding and removing profiles.
 4. tmux, beyond the first version: a session picker, `tmux -CC` typed in a pane (and so over SSH), flow
-   control (`pause-after`), resizing tmux panes with the mouse, new tmux windows from the UI.
+   control (`pause-after`), resizing tmux panes with the mouse.
 5. Hosted sessions, beyond the first version (`st-app/src/hosted.rs`): a list of background sessions
    (sidebar), per-tab "keep running" as upstream has it, what to show for a session another window took,
    images in snapshots, signal handling and a peer check in `sthost` (spike D's open questions).
@@ -307,6 +307,8 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-24 (evening) Ctrl+Shift+T in a tab that shows a tmux session makes a new tmux window (shown and
+  focused when tmux reports it); a profile chosen outright still opens a tab of the terminal's own.
 - 2026-11-24 (evening) Settings window: a "Profiles" page (command line, starting directory, colour scheme,
   closeOnExit, shell integration per profile; `st_settings::edit::set_in_profile` changes or adds the
   profile's entry in `profiles.list` in place) and a "Keys" page listing every action's key.

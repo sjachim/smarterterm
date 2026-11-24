@@ -47,6 +47,8 @@ struct Client {
     active: HashMap<WindowId, PaneId>,
     /// The size last told to tmux, in cells.
     size: (u32, u32),
+    /// A window was asked for from this terminal: when it comes, its tab is the one to show.
+    awaiting_window: bool,
 }
 
 /// What the main loop asks of the worker, which alone may wait for tmux's answers.
@@ -108,6 +110,20 @@ pub fn split(pane: &TerminalView, down: bool) {
     if let Some((handle, id)) = pane_id(pane) {
         let how = if down { commands::Split::Below } else { commands::Split::Right };
         handle.send(&commands::split_window(id, how)).ok();
+    }
+}
+
+/// Ask tmux for a new window in the session `pane` belongs to; its tab appears when tmux
+/// reports the window.
+pub fn new_window(pane: &TerminalView) {
+    if let Some((handle, _)) = pane_id(pane)
+        && handle.send(&commands::new_window()).is_ok()
+    {
+        CLIENT.with_borrow_mut(|client| {
+            if let Some(client) = client.as_mut() {
+                client.awaiting_window = true;
+            }
+        });
     }
 }
 
@@ -229,6 +245,7 @@ fn attach_to(tabs: &adw::TabView, settings: &Settings, name: &str) {
         panes: HashMap::new(),
         active: HashMap::new(),
         size,
+        awaiting_window: false,
     }));
     glib::spawn_future_local(async move {
         while let Ok(update) = incoming.recv().await {
@@ -327,8 +344,16 @@ fn apply(update: Update) {
             select_active(&snapshot.windows);
         }
         Update::Windows(windows) => {
+            let known: Vec<WindowId> = CLIENT.with_borrow(|client| client.as_ref().map(|client| client.windows.keys().copied().collect()).unwrap_or_default());
             for window in &windows {
                 show_window(window);
+            }
+            // A window made elsewhere opens behind the tab in view; one asked for here is
+            // what the user wants to see and type into.
+            if let Some(new) = windows.iter().find(|window| !known.contains(&window.id))
+                && CLIENT.with_borrow_mut(|client| client.as_mut().is_some_and(|client| std::mem::take(&mut client.awaiting_window)))
+            {
+                select_active(std::slice::from_ref(new));
             }
         }
         Update::Said(notification) => said(notification),

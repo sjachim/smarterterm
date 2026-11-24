@@ -17,6 +17,11 @@ Szymon answered "Yes, carry on" to settings window rows and tmux extras.
   above the untouched rest of the file. Not in the smoke test (it has no settings-window
   checks); 5 unit tests for the file edits.
 
+- **tmux: a new tab from a tmux tab is a new tmux window.** Ctrl+Shift+T (and "duplicate tab")
+  in a tab that shows a tmux session asks tmux for a window; its tab is shown and gets the
+  keyboard. A profile picked from the new-tab menu still opens an ordinary tab. Two smoke
+  checks (54 in all), on a private tmux server.
+
 ## Afternoon run, 2026-11-24 from 14:30
 
 Szymon said "continue working"; his own window (started 11:43) has been idle since 11:47 and is

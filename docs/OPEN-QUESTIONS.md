@@ -6,6 +6,7 @@ it is settled and recorded in `STATE.md`.
 
 | Date | Question | Default taken | What changes if you choose otherwise |
 |---|---|---|---|
+| 2026-11-24 | Ctrl+Shift+T while in a tab that shows a tmux session: a new tmux window, or an ordinary tab? | A new tmux window, as iTerm2 does; a profile chosen from the new-tab menu (or Ctrl+Shift+1…) opens an ordinary tab. | One match arm in `carry_out` in `st-app/src/window.rs`. |
 | 2026-11-24 | A task handed to the agent from the palette (`?task`): should what the pane shows (its last command and output) go along as context, as upstream does? | No: the agent starts in the pane's folder with your words only. Terminal output can hold things you did not mean to send. | A few lines in `delegate` in `st-app/src/window.rs` (the last command's text is at hand). |
 | 2026-11-24 | Should a failed command be marked in the terminal itself (a thin red bar beside its prompt and output, say), and should there be "scroll to the last failed command"? Each command's exit code is known now. | Not drawn: Windows Terminal draws nothing in the text area, and this changes how the terminal looks. The status bar and the sidebar show the last failure as before. | A list of failed rows kept by the view and a few lines in the renderer; an action beside "previous prompt". |
 | 2026-11-24 | Keys for "select the previous / next command's output": Windows Terminal binds none. | Ctrl+Shift+O / Ctrl+Shift+L, our own choice. | Two lines in `st-settings/src/actions.rs`, or your own `keybindings` (`selectOutput`, `direction` `prev` or `next`). |
