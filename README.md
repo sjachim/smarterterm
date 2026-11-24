@@ -80,6 +80,31 @@ code, until the next command in that pane starts.
 
 ![A failed command shown in the status bar](docs/screenshots/m3-error-indicator.png)
 
+## Formulas in the terminal
+
+`stex` typesets a LaTeX formula and prints it as an inline image, in the iTerm2 image protocol
+that smarterterm displays. It is a small program of its own; the terminal needs no change for it.
+
+```bash
+cargo build --release -p stex                         # target/release/stex
+stex 'E = mc^2'                                       # inline: sits in the line of text
+stex --display '\frac{-b \pm \sqrt{b^2 - 4ac}}{2a}'   # display style, on a line of its own
+echo '\int_0^\infty e^{-x^2}\,dx' | stex --display    # the formula can come from a pipe
+stex --size 28 --color ffcc00 '\nabla \times \mathbf{B}'
+stex --png formula.png '\sum_{k=1}^n k^2'             # a PNG file instead, transparent background
+```
+
+Put the formula in single quotes so that the shell leaves its backslashes alone. `stex` asks the
+terminal for the height of a text row and sizes the formula to fit (it assumes 18 pixels when the
+terminal does not answer); `--size` gives the font size in pixels instead. The default colour is
+light, for a dark background. A mistake in the TeX is reported on standard error with the place
+where it was noticed, the exit code is 1, and nothing is printed.
+
+The engine is RaTeX with the KaTeX fonts built in: it knows KaTeX's commands, not every LaTeX
+package. Letters those fonts lack, such as ł, ę and ą inside `\text{…}`, are taken from a font of
+the system and left out if it has none; name a font that has them with
+`RATEX_UNICODE_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf`.
+
 ## Settings
 
 `~/.config/smarterterm/settings.json` uses Windows Terminal's format (JSON with comments). Without

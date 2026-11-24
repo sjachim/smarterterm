@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/st-core", "crates/st-pty", "crates/st-settings", "crates/st-proto", "crates/st-gtk", "crates/st-app", "crates/stctl"]
+members = ["crates/st-core", "crates/st-pty", "crates/st-settings", "crates/st-proto", "crates/st-gtk", "crates/st-app", "crates/stctl", "crates/st-rich", "crates/stex"]
 # Upstream's agent orchestrator, vendored. It is its own Cargo package with its own lock file and is
 # built from its directory; see vendor/intelligent-terminal/VENDORED.md.
 exclude = ["vendor"]
@@ -26,3 +26,14 @@ shell-words = "1"
 wezterm-term = { version = "0.1.0", git = "https://github.com/wezterm/wezterm", rev = "89e01990a5ad0b30e67d84d68b2fc4ad4eb71276" }
 # Same repository and commit; wezterm-term does not re-export the cursor types it returns.
 wezterm-surface = { version = "0.1.0", git = "https://github.com/wezterm/wezterm", rev = "89e01990a5ad0b30e67d84d68b2fc4ad4eb71276" }
+# Formula rendering (st-rich, stex). RaTeX (MIT) is a young 0.1.x library, so it is pinned exactly;
+# see docs/research/spike-c-latex-engines.md. `embed-fonts` compiles the KaTeX fonts (SIL OFL 1.1,
+# listed in NOTICE.md) into the binary.
+ratex-layout = "=0.1.16"
+ratex-parser = "=0.1.16"
+ratex-render = { version = "=0.1.16", features = ["embed-fonts"] }
+ratex-types = "=0.1.16"
+# The version RaTeX itself uses, so that st-rich builds one copy of it.
+png = "0.17"
+base64 = "0.22"
+nix = { version = "0.29", default-features = false, features = ["poll", "process", "term"] }
