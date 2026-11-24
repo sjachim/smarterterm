@@ -14,7 +14,9 @@ a Windows-Terminal-style title bar, split panes, a command palette, and profiles
 key bindings read from a Windows-Terminal-format `settings.json`, and a control socket with the
 `stctl` command-line tool, including an event stream, shell integration for bash and zsh, and a status bar that shows failed commands.
 The agent pane works (start of M5): upstream's chat helper docked under each tab, talking to a real agent
-(Gemini and Claude checked) and offering to look at failed commands. 68 tests pass, lints and `cargo deny` clean. Szymon ran the
+(Gemini, Claude and Codex checked) and offering to look at failed commands. Search, prompt jumping, a
+right-click menu, drag and drop, `closeOnExit`, live settings reload, OSC 52/9/777/8 and LaTeX formulas
+(`stex`) were added in the night of 2026-11-24. 157 tests pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him; the status bar and everything about the agent pane have only been verified on Xvfb. Upstream's agent orchestrator
@@ -24,20 +26,18 @@ all committed; no `main` branch and no remote yet. Unattended runs are logged in
 with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 
 ## In progress
-- Two background branches from the night of 2026-11-24, to be verified and merged: LaTeX crates
-  (`st-rich`, `stex`, RaTeX) and scrollback search plus prompt navigation in `st-core`.
+- Two background branches still out (started 2026-11-24 about 02:04), to be verified and merged when
+  they report: `st-tmux` (a tmux control-mode client crate) and Markdown rendering (`stmd`, in `st-rich`).
 
 ## Next
-1. More use of the marks: jump between prompts, `capture-pane --last-prompt` (the engine's zones),
-   a tab title that follows OSC 7.
+1. More use of the marks: select a command's output, exit codes in command blocks (record the marks'
+   rows in `Emulator::feed`), a tab title that follows OSC 7.
 2. Agent pane, what is left: Codex not yet tried; the pane on other sides (`agentPanePosition`); the
    helper's session view and the sidebar; `stctl agent-hook` and `get-settings`; reacting to
    `agent_state_changed`/`agent_status` events (a busy indicator); Szymon trying it on the real desktop.
-3. Rest of M2: search in scrollback (Ctrl+Shift+F); reload settings when the file changes; a settings
-   UI; more actions (select all, clear buffer, rename tab); right-click menu; keep a pane open with a
-   message when its program fails (Windows Terminal's `closeOnExit: automatic`).
-4. Then M3 leftovers (OSC 52, notifications, drag and drop, shell-integration scripts) and moving PTYs
-   into a daemon (detach/attach).
+3. Rest of M2: a settings UI; more actions (select all, clear buffer, rename tab).
+4. Then M3 leftovers (shell-integration scripts for fish and nushell, kitty keyboard check) and moving
+   PTYs into a daemon (detach/attach); then tmux in the UI on top of `st-tmux`.
 5. M1 leftovers, none blocking: procedural box-drawing glyphs, animated images, wide-glyph centring,
    auto-scroll while dragging.
 
@@ -117,6 +117,16 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - 2026-11-23 Rust installed with rustup (stable 1.100) at Szymon's approval; apt's newest is 1.89.
 
 ## Gotchas
+- GUI tests must not reach the real desktop through D-Bus either: the harness sets
+  `DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus` (the app then warns once and runs without it).
+  Never test notifications or link opening against the real session bus.
+- `cargo test` does not rebuild `target/debug/smarterterm`; run `cargo build --workspace` before a GUI check.
+- The synthetic-mouse helper's `click X Y N` is N left clicks, not button N; a right click is
+  `move X Y down 3 up 3`.
+- A popover parented to `TerminalView` must be presented from its `size_allocate`, and a context menu is
+  opened on button release, not press (GTK otherwise warns about broken active-state accounting).
+- The settings in force are `window::current_settings()`; never capture an `Rc<Settings>` in a closure
+  that outlives the call, or it misses reloads.
 - Always build the helper with `tools/build-wta.sh`: a plain `cargo build` there shows upstream's product name.
 - Vendored sources differ in line endings (`build.rs` is CRLF, most are LF): edit them without changing that,
   or the diff becomes the whole file.
@@ -220,6 +230,10 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-24 OSC 52 clipboard writes, OSC 9/777 notifications, bell, OSC 8 links with Ctrl+click.
+- 2026-11-24 Settings reload on save; `closeOnExit`; right-click menu; drag and drop; search box and prompt
+  jumping; `capture-pane --last-prompt` by marks.
+- 2026-11-24 Merged: LaTeX (`st-rich`, `stex`, RaTeX with bundled KaTeX fonts) and core search / command blocks.
 - 2026-11-24 Failed commands and the agent: the status bar follows the helper's fix state; Ctrl+Alt+. or a click
   asks the agent or shows its answer. Verified on Xvfb with the mock agent through the whole sequence.
 - 2026-11-24 Agent pane: upstream's helper docked per tab; chat turns verified on Xvfb with the mock agent, Gemini

@@ -28,8 +28,37 @@ Status: in progress. This section is rewritten as the run goes on.
   (a build-time option, `tools/build-wta.sh`). A few of upstream's error texts still carry the old name.
 - **Helper state** goes to `~/.local/state/smarterterm/IntelligentTerminal/` (logs, the session list,
   and the prompts it sends, which can be edited there) instead of a shared directory in `/tmp`.
-- Checks after this: 68 tests pass, `cargo clippy` clean. The vendored crate's own test suite was not
-  re-run after its two small changes.
+- **Codex** answered the same one prompt through its npm adapter, so all three real agents work.
+- **Terminal features**, each driven on Xvfb with synthetic keys and mouse and checked by screenshot
+  or by reading the pane back with `stctl`:
+  - Search (Ctrl+Shift+F): matches highlighted in screen and history, Enter / Shift+Enter step
+    through them, case and regular-expression options (the regex option was only exercised by the
+    core's unit tests, not through the box). `docs/screenshots/m2-search.png`.
+  - Jump to the previous / next prompt (Ctrl+Shift+Z / X).
+  - `stctl capture-pane --last-prompt` returns the last finished command by the shell's marks.
+  - Right-click menu; drag and drop of files (pasted as quoted paths) and text. The drop was tested
+    with a small GTK drag source on the same private display.
+  - `closeOnExit`: a pane whose program failed stays with its exit code until Enter.
+  - Settings reload when the file is saved: colours, font, keys, profile menu, palette. A file
+    that does not parse changes nothing and says why.
+  - OSC 52 clipboard writes, OSC 9/777 notifications, the bell, underlined OSC 8 links.
+- **Two background branches merged** after checking them myself: LaTeX (`st-rich`, the `stex`
+  command; I ran `stex` in a real smarterterm window on Xvfb, `docs/screenshots/m6-stex-formulas.png`)
+  and search/command blocks in the emulator core.
+- Release binaries were built at about 02:10 (`target/release/smarterterm`, `stctl`, `stex`, and
+  the helper), and are rebuilt at the end of the run.
+- Checks at the last commit: 157 tests pass, `cargo clippy` and `cargo deny check` clean. The
+  vendored crate's own test suite was not re-run after its two small changes.
+
+### Not verified, and why
+
+- **Desktop notifications and Ctrl+click on a link**: both leave the terminal for the real desktop
+  (the notification service, the browser), which tests must not touch. The code paths up to that
+  point are covered: the toast shown instead when the tab is in view, and `link_at` in unit tests.
+- **Everything on Wayland and on your real desktop.** All GUI checks ran on Xvfb with the Cairo
+  renderer. Drag and drop and the right-click menu in particular behave differently per compositor.
+- **fish and nushell**: not installed, so prompt marks, prompt jumping and error detection are
+  unverified there.
 
 ### What the agent pane does to your home directory
 
