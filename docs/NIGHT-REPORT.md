@@ -73,6 +73,10 @@ Status: in progress. This section is rewritten as the run goes on.
   the sidebar, tabs marked when their program stops to wait.
 - Ctrl+Shift+/ switches the agent pane to the helper's session list; the agent programs installed
   (Claude Code, Codex, Gemini CLI, Grok) are offered as profiles in the new-tab menu.
+- **A settings window** (Ctrl+,): default profile, colour scheme, font, cursor, the agent and its
+  pane, start-up. It changes one value in `settings.json` at a time and leaves the rest of the
+  file, comments included, as written (unit-tested; then used on Xvfb: a switch, the font size and
+  a colour scheme). `docs/screenshots/m10-settings-window.png`.
 - **Kitty keyboard protocol**: programs that switch it on (fish 4, nushell, neovim, agent TUIs) now
   get its encodings, so Ctrl+I differs from Tab and Shift+Enter from Enter. The terminal used to
   advertise the protocol and then send the classic codes. Checked with a probe program in the real
@@ -99,7 +103,7 @@ Status: in progress. This section is rewritten as the run goes on.
   and search/command blocks in the emulator core.
 - Release binaries were built at about 02:10 (`target/release/smarterterm`, `stctl`, `stex`, and
   the helper), and are rebuilt at the end of the run.
-- Checks at the last commit: 356 tests pass, the smoke test's 41 checks pass, `cargo clippy` and `cargo deny check` clean. The
+- Checks at the last commit: 361 tests pass, the smoke test's 41 checks pass, `cargo clippy` and `cargo deny check` clean. The
   vendored crate's own test suite was not re-run after its two small changes.
 
 ### A mistake of mine you should know about

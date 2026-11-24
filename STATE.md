@@ -20,7 +20,8 @@ menu, drag and drop, `closeOnExit`, live settings reload, OSC 52/9/777/8, a side
 prompt integration, LaTeX formulas (`stex`), Markdown (`stmd`), program status (OSC 7501), layout restore
 and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
-`"keepSessionsRunning"`). 356 tests and the 41 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+`"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
+361 tests and the 41 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him; the status bar and everything about the agent pane have only been verified on Xvfb. Upstream's agent orchestrator
@@ -39,7 +40,7 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
    (night report: it connects to an offered MCP server only in trusted folders, and that is not all of it); the
    helper's session view; `stctl agent-hook` and `get-settings`; usage figures from `agent_state_changed`;
    Szymon trying it on the real desktop.
-3. Rest of M2: a settings UI; more actions (select all, clear buffer, rename tab).
+3. Settings window: more rows (per-profile settings, key bindings, colour scheme editor).
 4. tmux, beyond the first version: a session picker, `tmux -CC` typed in a pane (and so over SSH), flow
    control (`pause-after`), resizing tmux panes with the mouse, new tmux windows from the UI.
 5. Hosted sessions, beyond the first version (`st-app/src/hosted.rs`): a list of background sessions
@@ -58,6 +59,8 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Is 15-25 MB/s parsing acceptable long-term, or should a faster engine be evaluated behind `st_core::Emulator`?
 
 ## Decisions
+- 2026-11-24 The settings window never rewrites `settings.json` from parsed data: it edits the one value in the
+  text (`st_settings::edit`), refuses to write a result that does not parse, and replaces the file atomically.
 - 2026-11-24 `TerminalView` talks to a `Backend` (resize, process id, wait, kill) instead of owning a PTY, and
   can be attached to a pushed byte stream with a grid size fixed from outside: what tmux panes use and what
   hosted sessions will use.
@@ -266,7 +269,9 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - `data/` (icon, desktop entry), `tools/install-local.sh` (per-user install, not run for Szymon).
 - `crates/st-rich/` (`render_math`, `render_markdown`), `crates/stex`, `crates/stmd`.
 - `crates/st-app/src/`: `sidebar.rs`, `search.rs`, `layout.rs` (saved window), `shell-integration/python/`.
-- `cargo test --workspace` (356 pass) · `cargo clippy --workspace --all-targets` (clean) · `cargo deny check` (all ok)
+- `crates/st-settings/src/edit.rs` — `edit::set(text, path, value)`: one value changed in the settings text,
+  the rest untouched; `crates/st-app/src/prefs.rs` — the settings window built on it.
+- `cargo test --workspace` (361 pass) · `cargo clippy --workspace --all-targets` (clean) · `cargo deny check` (all ok)
   · `cargo run --release -p st-core --example throughput` — all verified 2026-11-23.
 - `vendor/intelligent-terminal/` — upstream's WTA: `VENDORED.md` (source, local changes, how to build and test),
   `linux-failing-tests.txt` (the 90 tests still failing on Linux), `tools/wta/` (the crate).
@@ -278,6 +283,7 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-24 Settings window; kitty keyboard encodings; `--help`/`--version`; tmux session chooser.
 - 2026-11-24 Hosted sessions in the window (`keepSessionsRunning`, experimental).
 - 2026-11-24 tmux sessions as tabs and panes; spike D (`st-session`) merged; icon, launcher entry and install
   script; upstream's helper tests re-run (unchanged: 3,025 pass, 90 fail).
