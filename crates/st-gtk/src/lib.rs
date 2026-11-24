@@ -15,7 +15,7 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, gsk, pango};
 
-use st_core::{Emulator, GridSize, Key, Modifiers, MouseAction, MouseButton, Point};
+use st_core::{Emulator, GridSize, Key, Modifiers, MouseAction, MouseButton, Point, Request};
 pub use st_core::{CursorShape, Options as EmulatorOptions, Palette, Rgb, SearchQuery};
 use st_core::{Match, SEARCH_MATCH_LIMIT};
 use st_pty::{Command, Pty, PtyGeometry, Spawned};
@@ -105,6 +105,7 @@ type TitleCallback = Box<dyn Fn(&str)>;
 type FocusCallback = Box<dyn Fn()>;
 type MarkCallback = Box<dyn Fn(&str)>;
 type MenuCallback = Box<dyn Fn(f64, f64)>;
+type AttentionCallback = Box<dyn Fn(Option<(&str, &str)>)>;
 
 /// A search and what it found.
 pub(crate) struct Search {
@@ -171,6 +172,7 @@ mod imp {
         pub(super) on_mark: RefCell<Option<MarkCallback>>,
         pub(super) on_menu: RefCell<Option<MenuCallback>>,
         pub(super) on_dismiss: RefCell<Option<FocusCallback>>,
+        pub(super) on_attention: RefCell<Option<AttentionCallback>>,
         pub(super) keep_open: Cell<KeepOpen>,
         /// Someone asked for the program to be stopped: its pane is not kept for its exit code.
         pub(super) killed: Cell<bool>,
@@ -212,6 +214,7 @@ mod imp {
                 on_mark: RefCell::new(None),
                 on_menu: RefCell::new(None),
                 on_dismiss: RefCell::new(None),
+                on_attention: RefCell::new(None),
                 keep_open: Cell::new(KeepOpen::default()),
                 killed: Cell::new(false),
                 ended: Cell::new(false),
@@ -597,6 +600,12 @@ impl TerminalView {
         self.queue_draw();
     }
 
+    /// Call `f` when the program wants the user's attention: with a notification's title and
+    /// text (OSC 9, OSC 777; the title is empty if it gave none), or with `None` for the bell.
+    pub fn connect_attention(&self, f: impl Fn(Option<(&str, &str)>) + 'static) {
+        self.imp().on_attention.replace(Some(Box::new(f)));
+    }
+
     /// Call `f` when a terminal whose program has ended is dismissed with Enter or Ctrl+D.
     pub fn connect_dismissed(&self, f: impl Fn() + 'static) {
         self.imp().on_dismiss.replace(Some(Box::new(f)));
@@ -713,7 +722,7 @@ impl TerminalView {
 
     fn feed(&self, first: &[u8], rx: &async_channel::Receiver<Vec<u8>>) {
         let imp = self.imp();
-        let (new_title, marks) = {
+        let (new_title, marks, requests) = {
             let mut session = imp.session.borrow_mut();
             let Some(session) = session.as_mut() else { return };
             session.emulator.feed(first);
@@ -728,8 +737,27 @@ impl TerminalView {
             }
             let title = session.emulator.title();
             let new_title = (title != imp.title.borrow().as_str()).then(|| title.to_string());
-            (new_title, session.emulator.take_shell_marks())
+            (new_title, session.emulator.take_shell_marks(), session.emulator.take_requests())
         };
+        for request in requests {
+            match request {
+                // Programs may write the clipboard (OSC 52), which is how copying works from
+                // vim or tmux over SSH; they are never given its contents.
+                Request::SetClipboard { text, primary: false } => self.clipboard().set_text(&text),
+                Request::SetClipboard { text, primary: true } => self.primary_clipboard().set_text(&text),
+                Request::Notify { title, body } => {
+                    if let Some(f) = imp.on_attention.borrow().as_ref() {
+                        f(Some((title.as_deref().unwrap_or_default(), &body)));
+                    }
+                }
+                Request::Bell => {
+                    self.error_bell();
+                    if let Some(f) = imp.on_attention.borrow().as_ref() {
+                        f(None);
+                    }
+                }
+            }
+        }
         for mark in &marks {
             // Remember how the last command ended before telling anyone, so that a callback
             // asking for it gets the new answer.
@@ -990,6 +1018,13 @@ impl TerminalView {
             return;
         }
         let at = self.point_at(x, y);
+        // Ctrl+click follows a link: a hyperlink the program made, or an address in the text.
+        if n_press == 1 && mods.ctrl {
+            if let Some(uri) = self.with_emulator(|e| e.link_at(at)).flatten() {
+                self.open_link(&uri);
+            }
+            return;
+        }
         let selection = match n_press {
             1 => None,
             2 => self.with_emulator(|e| e.word_at(at)).flatten(),
@@ -1236,6 +1271,21 @@ impl TerminalView {
         self.with_emulator(|e| e.key_down(key, mods));
         self.input_started();
         glib::Propagation::Stop
+    }
+
+    /// Open a link with the desktop's program for it. Only web, mail and file links: a
+    /// program in the terminal chooses the target, and other schemes can start anything.
+    fn open_link(&self, uri: &str) {
+        let allowed = ["https://", "http://", "mailto:", "file://"].iter().any(|scheme| uri.starts_with(scheme));
+        if !allowed {
+            return;
+        }
+        let window = self.root().and_downcast::<gtk::Window>();
+        gtk::UriLauncher::new(uri).launch(window.as_ref(), gtk::gio::Cancellable::NONE, |result| {
+            if let Err(err) = result {
+                eprintln!("smarterterm: opening a link: {err}");
+            }
+        });
     }
 
     fn paste_from(&self, clipboard: &gdk::Clipboard) {

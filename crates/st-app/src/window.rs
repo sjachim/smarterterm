@@ -392,6 +392,15 @@ pub(crate) fn new_terminal(tabs: &adw::TabView, command: &Command, options: &Ter
             }
         }
     ));
+    // A notification or the bell: said in the window if this tab is being looked at, on the
+    // desktop otherwise, and the tab is marked until it is next selected.
+    pane.connect_attention(glib::clone!(
+        #[weak]
+        tabs,
+        #[weak]
+        pane,
+        move |notification| attention(&tabs, &pane, notification)
+    ));
     pane.connect_dismissed(glib::clone!(
         #[weak]
         tabs,
@@ -417,6 +426,32 @@ pub(crate) fn new_terminal(tabs: &adw::TabView, command: &Command, options: &Ter
         }
     ));
     Some(pane)
+}
+
+fn attention(tabs: &adw::TabView, pane: &TerminalView, notification: Option<(&str, &str)>) {
+    let page = panes::root_of(pane).and_then(|root| page_of(tabs, &root));
+    let window = tabs.root().and_downcast::<gtk::Window>();
+    let looked_at = window.as_ref().is_some_and(|window| window.is_active()) && tabs.selected_page() == page;
+    if !looked_at && let Some(page) = &page {
+        page.set_needs_attention(true);
+    }
+    let Some((title, body)) = notification else { return };
+    let title = if title.is_empty() { page.as_ref().map(|page| page.title().to_string()).unwrap_or_default() } else { title.to_string() };
+    let application = window.as_ref().and_then(|window| window.application());
+    match application.filter(|app| !looked_at && app.dbus_connection().is_some()) {
+        Some(app) => {
+            let message = gio::Notification::new(&title);
+            message.set_body(Some(body));
+            app.send_notification(None, &message);
+        }
+        // Being looked at, or no desktop to tell: say it in the window.
+        None => {
+            let text = if title.is_empty() { body.to_string() } else { format!("{title}: {body}") };
+            if let Some(toasts) = tabs.ancestor(adw::ToastOverlay::static_type()).and_downcast::<adw::ToastOverlay>() {
+                toasts.add_toast(adw::Toast::builder().title(text.as_str()).timeout(8).build());
+            }
+        }
+    }
 }
 
 /// The menu of the secondary mouse button, at that position in a pane. Its entries are actions

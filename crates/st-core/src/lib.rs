@@ -5,15 +5,15 @@
 //! touching the renderer or the daemon.
 
 use std::io::Write;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use wezterm_term::color::{ColorAttribute, ColorPalette, SrgbaTuple};
 use wezterm_term::image::{ImageData, ImageDataType};
 use wezterm_surface::{CursorShape as EngineCursorShape, CursorVisibility};
 use wezterm_term::{
-    Intensity, KeyCode, KeyModifiers, Line, MouseButton as EngineMouseButton,
-    MouseEvent as EngineMouseEvent, MouseEventKind, SemanticType, Terminal, TerminalConfiguration,
-    TerminalSize, Underline,
+    Alert, AlertHandler, Clipboard, ClipboardSelection, Intensity, KeyCode, KeyModifiers, Line,
+    MouseButton as EngineMouseButton, MouseEvent as EngineMouseEvent, MouseEventKind, SemanticType, Terminal,
+    TerminalConfiguration, TerminalSize, Underline,
 };
 
 mod commands;
@@ -456,8 +456,53 @@ impl MarkScanner {
 }
 
 /// One terminal screen with scrollback: feed it the program's output, read back cells.
+/// Something a program asked of the terminal beyond drawing its screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+    /// Put text on the clipboard (OSC 52), or on the primary selection.
+    SetClipboard { text: String, primary: bool },
+    /// Show a notification (OSC 9, OSC 777).
+    Notify { title: Option<String>, body: String },
+    /// Ring the bell.
+    Bell,
+}
+
+/// The most text a program may put on the clipboard in one request.
+const CLIPBOARD_LIMIT: usize = 1 << 20;
+
+/// Where the engine leaves requests while it parses, until [`Emulator::take_requests`].
+#[derive(Clone, Default)]
+struct Outbox(Arc<Mutex<Vec<Request>>>);
+
+impl Outbox {
+    fn push(&self, request: Request) {
+        self.0.lock().unwrap().push(request);
+    }
+}
+
+impl Clipboard for Outbox {
+    fn set_contents(&self, selection: ClipboardSelection, data: Option<String>) -> anyhow::Result<()> {
+        // `None` asks to clear the clipboard; a program has no business emptying the user's.
+        if let Some(text) = data.filter(|text| text.len() <= CLIPBOARD_LIMIT) {
+            self.push(Request::SetClipboard { text, primary: selection == ClipboardSelection::PrimarySelection });
+        }
+        Ok(())
+    }
+}
+
+impl AlertHandler for Outbox {
+    fn alert(&mut self, alert: Alert) {
+        match alert {
+            Alert::Bell => self.push(Request::Bell),
+            Alert::ToastNotification { title, body, .. } => self.push(Request::Notify { title, body }),
+            _ => {}
+        }
+    }
+}
+
 pub struct Emulator {
     term: Terminal,
+    outbox: Outbox,
     marks: MarkScanner,
     /// Shell-integration marks seen since [`Emulator::take_shell_marks`] was last called.
     pending_marks: Vec<String>,
@@ -480,16 +525,21 @@ impl Emulator {
 
     /// Like [`new`](Emulator::new), with a colour scheme, history size and default cursor.
     pub fn with_options(size: GridSize, to_program: Box<dyn Write + Send>, options: Options) -> Self {
-        let term = Terminal::new(
+        let mut term = Terminal::new(
             size.to_terminal_size(),
             Arc::new(Config { scrollback: options.scrollback, palette: options.palette }),
             TERM_PROGRAM,
             env!("CARGO_PKG_VERSION"),
             to_program,
         );
+        let outbox = Outbox::default();
+        let clipboard: Arc<dyn Clipboard> = Arc::new(outbox.clone());
+        term.set_clipboard(&clipboard);
+        term.set_notification_handler(Box::new(outbox.clone()));
         let initial_title = term.get_title().to_string();
         Self {
             term,
+            outbox,
             marks: MarkScanner::default(),
             pending_marks: Vec::new(),
             initial_title,
@@ -515,6 +565,29 @@ impl Emulator {
     /// `"D;1"` (command ended with exit code 1).
     pub fn take_shell_marks(&mut self) -> Vec<String> {
         std::mem::take(&mut self.pending_marks)
+    }
+
+    /// What programs asked for since the last call, in order: clipboard text, notifications,
+    /// the bell. Programs can write the clipboard but never read it.
+    pub fn take_requests(&mut self) -> Vec<Request> {
+        std::mem::take(&mut self.outbox.0.lock().unwrap())
+    }
+
+    /// The link at a cell: the target of a hyperlink the program made (OSC 8), or else the
+    /// word under the cell if it is a web or file address. What Ctrl+click opens.
+    pub fn link_at(&self, at: Point) -> Option<String> {
+        let line = self.line_at(at.row)?;
+        let explicit = line
+            .visible_cells()
+            .find(|cell| (cell.cell_index()..cell.cell_index() + cell.width().max(1)).contains(&at.col))
+            .and_then(|cell| cell.attrs().hyperlink().map(|link| link.uri().to_string()));
+        explicit.or_else(|| {
+            let (start, end) = self.word_at(at)?;
+            let word = self.text_between(start, end);
+            // Punctuation that ends a sentence is not part of an address.
+            let word = word.trim_end_matches(['.', ',', ':', '?']);
+            ["https://", "http://", "file://"].iter().any(|scheme| word.starts_with(scheme)).then(|| word.to_string())
+        })
     }
 
     pub fn resize(&mut self, size: GridSize) {
@@ -635,7 +708,8 @@ impl Emulator {
                         bold: attrs.intensity() == Intensity::Bold,
                         dim: attrs.intensity() == Intensity::Half,
                         italic: attrs.italic(),
-                        underline: attrs.underline() != Underline::None,
+                        // A hyperlink (OSC 8) is underlined so that it can be told from plain text.
+                        underline: attrs.underline() != Underline::None || attrs.hyperlink().is_some(),
                         strikethrough: attrs.strikethrough(),
                     };
                     let text = if attrs.invisible() { " " } else { cell.str() };
@@ -1308,5 +1382,35 @@ mod tests {
         assert_eq!(frame.rows[0].cells[0].fg, Rgb(1, 2, 3));
         assert_eq!(frame.rows[0].cells[6].fg, Rgb(200, 10, 10));
         assert_eq!(frame.cursor_shape, CursorShape::Bar);
+    }
+
+    #[test]
+    fn programs_can_set_the_clipboard_notify_and_ring_the_bell() {
+        let mut emulator = Emulator::new(GridSize::new(4, 40), Box::new(std::io::sink()));
+        // OSC 52: "hello" for the clipboard, "sel" for the primary selection; then OSC 9 and
+        // OSC 777 notifications and a bell.
+        emulator.feed(b"\x1b]52;c;aGVsbG8=\x07\x1b]52;p;c2Vs\x07\x1b]9;build done\x07\x1b]777;notify;Tests;all green\x07\x07");
+        assert_eq!(
+            emulator.take_requests(),
+            [
+                Request::SetClipboard { text: "hello".into(), primary: false },
+                Request::SetClipboard { text: "sel".into(), primary: true },
+                Request::Notify { title: None, body: "build done".into() },
+                Request::Notify { title: Some("Tests".into()), body: "all green".into() },
+                Request::Bell,
+            ]
+        );
+        assert_eq!(emulator.take_requests(), [], "each request is handed over once");
+    }
+
+    #[test]
+    fn links_are_hyperlinks_or_addresses_in_the_text() {
+        let mut emulator = Emulator::new(GridSize::new(4, 60), Box::new(std::io::sink()));
+        emulator.feed(b"see \x1b]8;;https://example.org/docs\x1b\\the docs\x1b]8;;\x1b\\ or https://example.com/a?b=1.\r\nplain words");
+        let at = |row: i64, col: usize| emulator.link_at(Point { row, col });
+        assert_eq!(at(0, 6).as_deref(), Some("https://example.org/docs"), "a hyperlink, by its target");
+        assert_eq!(at(0, 20).as_deref(), Some("https://example.com/a?b=1"), "an address, without the full stop");
+        assert_eq!(at(0, 1), None);
+        assert_eq!(at(1, 2), None);
     }
 }

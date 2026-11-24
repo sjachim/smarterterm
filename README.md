@@ -168,11 +168,17 @@ start and again whenever it is saved: open terminals take the new colours, fonts
 the keys, profile menu and palette follow. A mistake in it is reported in the window; a file that
 does not parse at start means the built-in defaults, and later leaves things as they were.
 
+Programs can put text on the clipboard (OSC 52, as vim and tmux do over SSH) but cannot read it,
+and can send notifications (OSC 9, OSC 777): shown in the window if you are looking at that tab,
+on the desktop otherwise, with the tab marked until you return to it. The bell marks the tab too.
+
 Mouse in a terminal:
 
 - Drag selects; double click selects a word, path or URL; triple click a line. Selecting also fills
   the primary selection, and middle click pastes it.
 - The wheel scrolls the history.
+- Ctrl+click opens a link: a hyperlink a program printed (they are underlined) or a web or file
+  address in the text.
 - The right button opens a menu: copy, paste, split, close, the agent pane, the command palette.
 - Files dragged onto a terminal are pasted as their paths, quoted where a shell needs it; dragged
   text is pasted as it is.
