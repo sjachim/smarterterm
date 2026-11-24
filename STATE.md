@@ -18,8 +18,9 @@ The agent pane works (start of M5): upstream's chat helper docked under each tab
 loop was run, down to the suggested command executing in the shell. Search, prompt jumping, a right-click
 menu, drag and drop, `closeOnExit`, live settings reload, OSC 52/9/777/8, a sidebar, Python and IPython
 prompt integration, LaTeX formulas (`stex`), Markdown (`stmd`), program status (OSC 7501), layout restore
-and a tmux control-mode client crate (`st-tmux`, no UI yet) were added in the night of 2026-11-24.
-316 tests and the 28 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode) were added in the night of
+2026-11-24, with a session-host spike for detach/attach (`st-session`, not used by the window yet).
+354 tests and the 36 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him; the status bar and everything about the agent pane have only been verified on Xvfb. Upstream's agent orchestrator
@@ -29,8 +30,7 @@ all committed; no `main` branch and no remote yet. Unattended runs are logged in
 with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 
 ## In progress
-- One background branch still out, to be verified and merged when it reports: `st-session` (spike D: a
-  session host for detach/attach).
+- Nothing half-done; no background branch is out.
 
 ## Next
 1. More use of the marks: select a command's output, exit codes in command blocks (record the marks'
@@ -39,10 +39,12 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
    helper's session view; `stctl agent-hook` and `get-settings`; usage figures from `agent_state_changed`;
    Szymon trying it on the real desktop.
 3. Rest of M2: a settings UI; more actions (select all, clear buffer, rename tab).
-4. tmux in the UI on top of `st-tmux` (`docs/research/tmux-control-mode.md` says what a UI needs): a
-   `TerminalView` fed by `%output` instead of a PTY, panes sized by tmux's layout, tabs per tmux window.
-5. Moving PTYs into a session host (detach/attach), from spike D; M3 leftovers (fish and nushell scripts,
-   kitty keyboard check); `?prompt` in the palette (upstream's delegation, which starts an agent in a tab).
+4. tmux, beyond the first version: a session picker, `tmux -CC` typed in a pane (and so over SSH), flow
+   control (`pause-after`), resizing tmux panes with the mouse, new tmux windows from the UI.
+5. Detach/attach in the window on `st-session` (spike D): panes run under `sthost`, closing the window
+   detaches, layout restore re-attaches. `TerminalView::attach` and the `Backend` trait are there for it.
+   Then M3 leftovers (fish and nushell scripts; `key_down` does not emit kitty keyboard encodings yet) and
+   `?prompt` in the palette (upstream's delegation, which starts an agent in a tab).
 6. M1 leftovers, none blocking: procedural box-drawing glyphs, animated images, wide-glyph centring,
    auto-scroll while dragging.
 
@@ -54,6 +56,11 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Is 15-25 MB/s parsing acceptable long-term, or should a faster engine be evaluated behind `st_core::Emulator`?
 
 ## Decisions
+- 2026-11-24 `TerminalView` talks to a `Backend` (resize, process id, wait, kill) instead of owning a PTY, and
+  can be attached to a pushed byte stream with a grid size fixed from outside: what tmux panes use and what
+  hosted sessions will use.
+- 2026-11-24 tmux integration is control mode over pipes (`tmux -C`), a tab per window, panes sized by tmux;
+  closing a tab or the window detaches, it never kills. Defaults taken for Szymon are in `docs/OPEN-QUESTIONS.md`.
 - 2026-11-24 Agent pane: one `wta --master` per terminal process (dies with it, `PR_SET_PDEATHSIG`), one helper
   per tab in a `TerminalView` under the tab's panes; only the chosen agent is started (`--allowed-agent-ids`).
 - 2026-11-24 The helper does not touch the agents' own configuration unless `agentSessionManagement` is set
@@ -122,6 +129,13 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - 2026-11-23 Rust installed with rustup (stable 1.100) at Szymon's approval; apt's newest is 1.89.
 
 ## Gotchas
+- Tests that start the app must set `SMARTERTERM_TMUX_SOCKET` (private path): on 2026-11-24 a test run without
+  it created a session on the user's default tmux server (cleaned up; night report). `tmux ls` on the default
+  server afterwards is the check.
+- tmux starts login shells: a scratch home for tests needs a `.bash_profile` that reads `.bashrc`.
+- tmux decides pane sizes: a tmux pane's `TerminalView` has a fixed grid (`set_fixed_grid`) and the window only
+  tells tmux the client size (`refresh-client -C`); `Backend::kill` is a no-op for such panes on purpose.
+- `%window-pane-changed` can arrive before the `%layout-change` that brings the pane: remember it per window.
 - Gemini CLI reads its login from the keyring over D-Bus: in a test that cuts the session bus, give the
   agent alone the bus back (`env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus gemini --acp`), or
   it fails with "API key not valid".
@@ -236,10 +250,14 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - `tools/build-wta.sh [--release]` — builds the vendored helper with our product name.
 - `tools/gui-smoke.sh [display]` — the whole app on Xvfb, 28 checks; `tools/xtest.py` — its synthetic keyboard
   and mouse (use it for new GUI checks instead of ad-hoc scripts).
-- `crates/st-tmux/` — tmux control mode: `Parser`, `Layout`, `Session`, `Snapshot`/`PaneState::replay`.
+- `crates/st-tmux/` — tmux control mode: `Parser`, `Layout`, `Session`, `Snapshot`/`PaneState::replay`;
+  `crates/st-app/src/tmux.rs` — the session as tabs and panes (worker thread, layouts to `GtkPaned`s).
+- `crates/st-session/` — spike D: `sthost`, `attach`, snapshots (`st_core::Emulator::snapshot`);
+  `docs/research/spike-d-session-host.md`.
+- `data/` (icon, desktop entry), `tools/install-local.sh` (per-user install, not run for Szymon).
 - `crates/st-rich/` (`render_math`, `render_markdown`), `crates/stex`, `crates/stmd`.
 - `crates/st-app/src/`: `sidebar.rs`, `search.rs`, `layout.rs` (saved window), `shell-integration/python/`.
-- `cargo test --workspace` (316 pass) · `cargo clippy --workspace --all-targets` (clean) · `cargo deny check` (all ok)
+- `cargo test --workspace` (354 pass) · `cargo clippy --workspace --all-targets` (clean) · `cargo deny check` (all ok)
   · `cargo run --release -p st-core --example throughput` — all verified 2026-11-23.
 - `vendor/intelligent-terminal/` — upstream's WTA: `VENDORED.md` (source, local changes, how to build and test),
   `linux-failing-tests.txt` (the 90 tests still failing on Linux), `tools/wta/` (the crate).
@@ -251,6 +269,8 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-24 tmux sessions as tabs and panes; spike D (`st-session`) merged; icon, launcher entry and install
+  script; upstream's helper tests re-run (unchanged: 3,025 pass, 90 fail).
 - 2026-11-24 `tools/gui-smoke.sh`; `st-tmux` merged and cross-checked against `st-core`; layout restore; OSC 7501
   program status; agent session view key; agent programs as profiles.
 - 2026-11-24 Markdown merged (`render_markdown`, `stmd`); Grok as a known agent; the failed-command loop run

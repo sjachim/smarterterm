@@ -6,6 +6,9 @@ it is settled and recorded in `STATE.md`.
 
 | Date | Question | Default taken | What changes if you choose otherwise |
 |---|---|---|---|
+| 2026-11-24 | Detach/attach (spike D): one `sthost` process per pane, or the single `smartertermd` daemon of the research doc? And should every pane be hosted, or only tabs marked "keep running"? | The spike took one host per session, the simplest; nothing uses it yet, so nothing is decided for the app. | Shapes the next milestone. The spike's doc lists 11 questions in all. |
+| 2026-11-24 | Which tmux session does "Attach to tmux" use? | One named `smarterterm`, created if missing, on the default tmux server. | A session picker (the profile menu could list `tmux ls`), and `tmux -CC` typed in any pane, also over SSH, as iTerm2 does. |
+| 2026-11-24 | Closing a tab that shows a tmux window: kill the window or leave the session? | Leave the session (all its tabs close, the programs run on). Ctrl+Shift+W on a pane does end that pane. | One function in `st-app/src/tmux.rs`. |
 | 2026-11-24 | Name and icon are still placeholders. I drew an icon (`data/dev.smarterterm.Smarterterm.svg`, a prompt with a spark) so that the launcher entry has one. | Kept the name `smarterterm` and the application id `dev.smarterterm.Smarterterm`. | Replace the SVG; renaming touches the id, the state and config directory names and the socket directory. |
 | 2026-11-24 | Syntax highlighting in `stmd` code blocks? `syntect` passes the licence check but compiles Sublime Text's syntax definitions and themes into the binary without their licence texts (3.5 MB, 48 packages). | Left out: code blocks are shown plain. | Add the dependency and a NOTICE entry for the bundled definitions, as was done for the KaTeX fonts. |
 | 2026-11-24 | Keys for "previous / next prompt": Windows Terminal binds none. | Ctrl+Shift+Z / Ctrl+Shift+X, as kitty does. | Two lines in `st-settings/src/actions.rs`, or your own `keybindings`. |

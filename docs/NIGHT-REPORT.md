@@ -47,12 +47,23 @@ Status: in progress. This section is rewritten as the run goes on.
 - **Markdown** (`stmd`, a third background branch, merged after I ran it in a smarterterm window):
   `docs/screenshots/m9-stmd-markdown.png`.
 - **A smoke test you can run yourself**: `tools/gui-smoke.sh` starts the app on a private display
-  and makes 28 checks, from typing to the agent pane (mock agent) and layout restore. All pass.
-  It is how the features in this list were re-checked together at the end.
-- **tmux**: `st-tmux`, a client for tmux control mode (protocol, layouts, sessions, initial pane
-  contents), a fourth background branch. 82 tests of its own against a real tmux 3.6a on a private
-  socket; I added one that replays a captured pane into our own emulator and compares screen,
-  cursor, history and colour. It is a library only: no tmux tabs in the window yet.
+  and makes 36 checks, from typing to the agent pane (mock agent), tmux tabs and layout restore.
+  All pass. It is how the features in this list were re-checked together at the end.
+- **tmux as tabs and panes**: "Attach to tmux" in the command palette shows the tmux session
+  `smarterterm` (created if missing) natively: a tab per tmux window, a pane per tmux pane, sized by
+  tmux; split and close go through tmux; closing the tab or the window only detaches.
+  `docs/screenshots/m8-tmux-tabs.png`. Underneath is `st-tmux`, a client for tmux control mode from
+  a fourth background branch (82 tests of its own against tmux 3.6a; I added one that replays a
+  captured pane into our own emulator). First version: one session, fixed name, local tmux only.
+- **Spike D, detach and attach** (a fifth background branch, merged): `st-session` with the
+  `sthost` program keeps a program running without a window and gives an attaching client a
+  snapshot of screen and history. Measured: attaching to 10,000 rows of history takes 8 to 150 ms
+  for ordinary output; throughput through the host is within 6 % of today's. It is not wired into
+  the window yet. Design, measurements and 11 open questions: `docs/research/spike-d-session-host.md`.
+- **Upstream's own tests of the vendored helper** re-run after my two changes: 3,025 pass and the
+  same 90 fail as at import.
+- **An icon, a launcher entry and `tools/install-local.sh`** (per-user install under `~/.local`,
+  with `--uninstall`). Tried against a scratch home only; I did not install anything for you.
 - **Layout restore** (`"firstWindowPreference": "persistedWindowLayout"`, off by default): tabs,
   splits, profiles, directories and tab names come back in the next window.
 - **Program status** (OSC 7501, as upstream): Working / Waiting for input / Completed / Failed in
@@ -80,8 +91,20 @@ Status: in progress. This section is rewritten as the run goes on.
   and search/command blocks in the emulator core.
 - Release binaries were built at about 02:10 (`target/release/smarterterm`, `stctl`, `stex`, and
   the helper), and are rebuilt at the end of the run.
-- Checks at the last commit: 316 tests pass, the smoke test's 28 checks pass, `cargo clippy` and `cargo deny check` clean. The
+- Checks at the last commit: 354 tests pass, the smoke test's 36 checks pass, `cargo clippy` and `cargo deny check` clean. The
   vendored crate's own test suite was not re-run after its two small changes.
+
+### A mistake of mine you should know about
+
+At 03:09 two runs of my tmux test attached to **your default tmux server** instead of the private
+one: the variable naming the private socket was set in the first run's shell only. No tmux server
+of yours was running, so the test started one on the default socket, created a session named
+`smarterterm` in it, typed `echo` commands into shells there and split and closed panes. I found
+it on the next check, confirmed from the server's start time and its single session that all of
+it was mine, removed that session (`tmux kill-session -t =smarterterm`; the server then exited),
+and confirmed the shells were gone. Nothing of yours was running there or was touched. Since
+then the test harness and `tools/gui-smoke.sh` always set `SMARTERTERM_TMUX_SOCKET`, the rule is
+in `CLAUDE.md`, and each later run was followed by a check that the default server is absent.
 
 ### May surprise you
 
