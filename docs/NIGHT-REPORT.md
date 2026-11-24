@@ -27,6 +27,15 @@ Szymon answered "Yes, carry on" to settings window rows and tmux extras.
   Verified on a private display (a pane of 50 columns dragged 180 pixels became 29 in tmux,
   with a third pane split off afterwards laid out correctly); smoke check added (55 in all).
 
+- **tmux output in batches, and a false alarm.** A flood in a tmux pane (`seq 1 3000000`) froze
+  my test window for 85 seconds. I first blamed the tmux path, which fed the terminal one line
+  of output at a time, and changed it to take what has arrived in batches. The freeze stayed:
+  the real cause was that my test harness runs the unoptimised debug build, in which an
+  ordinary pane is just as slow. In the release build, which is what you run, the same flood
+  takes 1.7 s in an ordinary pane and 5 s in a tmux pane, with the window responsive. I kept
+  the batching (it is the right shape and the smoke test passes with it) but did not measure
+  the release build without it, so I cannot say how much it gained.
+
 ## Afternoon run, 2026-11-24 from 14:30
 
 Szymon said "continue working"; his own window (started 11:43) has been idle since 11:47 and is

@@ -137,6 +137,9 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - 2026-11-23 Rust installed with rustup (stable 1.100) at Szymon's approval; apt's newest is 1.89.
 
 ## Gotchas
+- Speed is only meaningful in the release build: `seq 1 3000000` takes 86 s in a debug build and 1.7 s in
+  release (the emulator is some 50 times slower unoptimised). The scratch harness and `gui-smoke.sh` use
+  debug by default; `PROFILE=release tools/gui-smoke.sh` for anything about speed.
 - The engine keeps the kitty keyboard flags a program sets but does not encode keys for them: `Emulator::key_down`
   does, with `wezterm_input_types::KeyEvent::encode_kitty`, writing through the same shared writer as the engine.
 - A hosted pane's backend must go inert once its session has ended or been taken over (`ours` flag in
@@ -307,6 +310,8 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-24 (evening) tmux output is taken in batches on the main loop (8 ms, one feed per pane per batch).
+  A flood of 3 million lines in a tmux pane: 5 s in the release build, window responsive (plain pane: 1.7 s).
 - 2026-11-24 (evening) Dragging the divider between tmux panes resizes them in tmux (`follow_divider` in
   `st-app/src/tmux.rs`: only a press-to-release drag counts, sent as `resize-pane -x/-y` on release).
 - 2026-11-24 (evening) Ctrl+Shift+T in a tab that shows a tmux session makes a new tmux window (shown and

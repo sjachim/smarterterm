@@ -26,6 +26,8 @@ use st_tmux::{
 use crate::panes;
 use crate::window;
 
+/// How long output from tmux is collected before the panes are fed and the window gets its turn.
+const BATCH_BUDGET: Duration = Duration::from_millis(8);
 /// Rows of each pane's history fetched when attaching.
 const HISTORY: u32 = 2000;
 /// The session attached to, or created, when none is named.
@@ -248,8 +250,34 @@ fn attach_to(tabs: &adw::TabView, settings: &Settings, name: &str) {
         awaiting_window: false,
     }));
     glib::spawn_future_local(async move {
-        while let Ok(update) = incoming.recv().await {
-            apply(update);
+        while let Ok(first) = incoming.recv().await {
+            // tmux reports output a line or so at a time. Whatever has arrived is taken
+            // together, up to a time budget, and each pane is fed its share in one piece: a
+            // pane that floods then costs one repaint per budget, not one per line.
+            let started = std::time::Instant::now();
+            let mut output: Vec<(PaneId, Vec<u8>)> = Vec::new();
+            let mut next = Some(first);
+            while let Some(update) = next.take() {
+                match update {
+                    Update::Said(Notification::Output { pane, data }) | Update::Said(Notification::ExtendedOutput { pane, data, .. }) => {
+                        match output.last_mut() {
+                            Some((last, bytes)) if *last == pane => bytes.extend_from_slice(&data),
+                            _ => output.push((pane, data)),
+                        }
+                    }
+                    // Anything else is about panes and windows as they are after that output.
+                    other => {
+                        feed_panes(&mut output);
+                        apply(other);
+                    }
+                }
+                if started.elapsed() < BATCH_BUDGET {
+                    next = incoming.try_recv().ok();
+                }
+            }
+            feed_panes(&mut output);
+            // More may be waiting already. The window draws and answers first.
+            glib::timeout_future_with_priority(glib::Priority::DEFAULT_IDLE, Duration::ZERO).await;
         }
     });
     // Windows follow the size of the client: keep telling tmux how many cells there are.
@@ -273,6 +301,16 @@ fn attach_to(tabs: &adw::TabView, settings: &Settings, name: &str) {
             }
         ),
     );
+}
+
+/// Give each pane the output collected for it, in the order it came.
+fn feed_panes(output: &mut Vec<(PaneId, Vec<u8>)>) {
+    for (pane, bytes) in output.drain(..) {
+        let view = CLIENT.with_borrow(|client| client.as_ref().and_then(|client| client.panes.get(&pane).cloned()));
+        if let Some(view) = view {
+            view.feed_output(&bytes);
+        }
+    }
 }
 
 /// The connection's own thread: the first picture of the session, then tmux's notifications
