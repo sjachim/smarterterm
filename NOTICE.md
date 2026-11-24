@@ -17,6 +17,8 @@ Add an entry in the same commit that brings the material in.
 
 - Microsoft Intelligent Terminal and Windows Terminal (MIT): feature set, settings schema, behaviour.
 - Pan-Maciek/LaTeRm (no licence): the idea of typesetting LaTeX inside a terminal. No code taken.
+- Pandoc (GPL-2.0-or-later): from its manual, the rule that a `$` followed by a digit does not close
+  a formula, which `st-rich` applies to Markdown. A rule in words; no code taken.
 
 ## Bundled into binaries by a dependency
 

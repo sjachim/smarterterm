@@ -1,0 +1,15 @@
+[package]
+name = "stmd"
+description = "Show a Markdown document in the terminal: wrapped, styled, with formulas as inline images"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+st-rich = { path = "../st-rich" }
+
+[dev-dependencies]
+# The headless emulator: the tests feed it what stmd prints and look at the screen.
+st-core = { path = "../st-core" }

@@ -135,6 +135,28 @@ package. Letters those fonts lack, such as ł, ę and ą inside `\text{…}`, ar
 the system and left out if it has none; name a font that has them with
 `RATEX_UNICODE_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf`.
 
+### Markdown
+
+`stmd` shows a Markdown document in the terminal: headings, lists, quotes, tables with borders and
+code blocks laid out for the width of the window, links as clickable hyperlinks (OSC 8), and the
+formulas in it (`$…$` in a line, `$$…$$` or a `math` code block on lines of their own) as inline
+images, typeset as `stex` does.
+
+```bash
+cargo build --release -p stmd        # target/release/stmd
+stmd README.md                       # the file, or standard input without one
+stmd --width 72 notes.md             # wrap to 72 columns instead of the window's width
+stmd --no-images notes.md            # formulas as their TeX source
+stmd notes.md > notes.txt            # into a file or a pipe: plain text, wrapped to 80 columns
+stmd --color=always notes.md | less -R
+```
+
+`--no-color`, or `NO_COLOR` in the environment, keeps bold, underline and links and leaves the
+colours out; `--light` picks colours for a light background. A `$` is taken for the start of a
+formula only where it cannot be a price: "from $5 to $10", "$5-$6" and "US$5" stay text, and `\$`
+is always a dollar sign. Code blocks are shown as written, without syntax highlighting, and a long
+line of code is left for the terminal to wrap, so that it can still be copied in one piece.
+
 ## Settings
 
 `~/.config/smarterterm/settings.json` uses Windows Terminal's format (JSON with comments). Without

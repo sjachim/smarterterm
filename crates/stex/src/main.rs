@@ -4,17 +4,15 @@
 //! (OSC 1337), which smarterterm, WezTerm, iTerm2 and others display. The terminal itself needs
 //! no change for this: to it, a formula is a small picture.
 
-use std::fs::{File, OpenOptions};
 use std::io::{IsTerminal, Read, Write};
-use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
 
-use base64::Engine;
-use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
-use nix::sys::termios::{LocalFlags, SetArg, SpecialCharacterIndices, tcgetattr, tcsetattr};
-use st_rich::{FONT_SIZE_RANGE, MAX_TEX_BYTES, MathError, MathOptions, RenderedMath, render_math};
+use st_rich::inline_image::{
+    DEFAULT_CELL_HEIGHT, MAX_CELL_HEIGHT, encode_png, fit_to_rows, font_size_for_row, inline_image_sequence,
+};
+use st_rich::tty::{printable, query_cell_size};
+use st_rich::{MAX_TEX_BYTES, MathError, MathOptions, render_math};
 
 const USAGE: &str = "\
 stex: show a LaTeX formula inline in the terminal
@@ -33,17 +31,6 @@ Usage: stex [--display] [--size PX] [--color RRGGBB] [--png FILE] ['TEX']
 
 The image is printed with the iTerm2 inline image protocol (OSC 1337).
 ";
-
-/// Row height assumed when the terminal does not say, in pixels.
-const DEFAULT_CELL_HEIGHT: u32 = 18;
-
-/// The tallest row a terminal is believed to have, in pixels. An answer beyond this is taken
-/// for a mistake: the image is padded to whole rows, and must not be padded to gigabytes.
-const MAX_CELL_HEIGHT: u32 = 1024;
-
-/// How long to wait for the terminal's answer about its cell size. A terminal on the same
-/// machine answers within a few milliseconds; this is for the ones that never do.
-const QUERY_TIMEOUT: Duration = Duration::from_millis(200);
 
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq)]
@@ -136,13 +123,6 @@ fn parse_color(text: &str) -> Result<[u8; 3], String> {
     Ok([(value >> 16) as u8, (value >> 8) as u8, value as u8])
 }
 
-/// The font size that makes a plain formula about as tall as the text of a row. The spike that
-/// chose the engine measured it: at 0.78 of the row height, formulas such as `E = mc^2` are 12
-/// to 15 pixels tall in an 18-pixel row.
-fn font_size_for_row(cell_height: u32) -> f32 {
-    (cell_height as f32 * 0.78).round().clamp(*FONT_SIZE_RANGE.start(), *FONT_SIZE_RANGE.end())
-}
-
 /// Everything a run prints or writes: the bytes of the PNG file when one was asked for,
 /// otherwise the bytes to print on the terminal.
 ///
@@ -182,56 +162,6 @@ fn produce(request: &Request, tex: &str, cell_height: impl FnOnce() -> Option<u3
     Ok(output)
 }
 
-/// Pad an inline formula to whole rows so that it sits on the baseline of the text around it.
-///
-/// A terminal places an image with its top edge at the top of the cursor's row and leaves the
-/// cursor on the image's last row. A formula 13 pixels tall would hang from the top of an
-/// 18-pixel row, above the line of the text. So the image is made as tall as the rows it
-/// occupies anyway, and the formula is moved down inside it until its baseline is as close as it
-/// can get to the text baseline of the last row. Where a terminal's text baseline is, it does
-/// not say; four fifths of the way down the row is right for the usual monospace fonts.
-///
-/// Rows are never added: a formula that fits in one row stays in one row.
-fn fit_to_rows(image: &RenderedMath, cell_height: u32) -> RenderedMath {
-    let cell_height = cell_height.max(1);
-    let rows = image.height.div_ceil(cell_height).max(1);
-    let Some(free) = (rows * cell_height).checked_sub(image.height).filter(|free| *free > 0) else {
-        return image.clone();
-    };
-    let text_baseline = ((rows - 1) * cell_height) as f32 + cell_height as f32 * 0.8;
-    let top = (text_baseline - image.baseline).round().clamp(0.0, free as f32) as u32;
-
-    let row_bytes = image.width as usize * 4;
-    let mut rgba = vec![0u8; row_bytes * (rows * cell_height) as usize];
-    let start = row_bytes * top as usize;
-    rgba[start..start + image.rgba.len()].copy_from_slice(&image.rgba);
-    RenderedMath { width: image.width, height: rows * cell_height, rgba, baseline: image.baseline + top as f32 }
-}
-
-fn encode_png(image: &RenderedMath) -> Result<Vec<u8>, String> {
-    let failed = |error: png::EncodingError| format!("could not encode the image: {error}");
-    let mut bytes = Vec::new();
-    let mut encoder = png::Encoder::new(&mut bytes, image.width, image.height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder.write_header().map_err(failed)?;
-    writer.write_image_data(&image.rgba).map_err(failed)?;
-    writer.finish().map_err(failed)?;
-    Ok(bytes)
-}
-
-/// The escape sequence that shows a PNG at the cursor: iTerm2's inline image protocol.
-///
-/// The size is given in pixels, and is the size of the PNG, so that the terminal shows the image
-/// as rendered. `preserveAspectRatio=0` says to take both numbers as they are: by default a
-/// terminal works the height out again from the width and the aspect ratio, and wezterm-term
-/// (smarterterm's emulator) does that in single precision and rounds down, which for some sizes
-/// (55 x 27, for one) gives a pixel less and a formula blurred by rescaling.
-fn inline_image_sequence(png: &[u8], width: u32, height: u32) -> String {
-    let payload = base64::engine::general_purpose::STANDARD.encode(png);
-    format!("\x1b]1337;File=inline=1;width={width}px;height={height}px;preserveAspectRatio=0:{payload}\x07")
-}
-
 /// The message for a failed formula. For a mistake in the TeX it shows the line with a marker
 /// under the place where the engine noticed it.
 fn describe_error(error: &MathError, tex: &str) -> String {
@@ -248,82 +178,6 @@ fn describe_error(error: &MathError, tex: &str) -> String {
         }
     }
     message
-}
-
-/// Text that is safe to print on a terminal: the formula may come from anywhere, and parts of
-/// it are quoted in error messages. Control characters other than the line break are replaced.
-fn printable(text: &str) -> String {
-    text.chars().map(|c| if c.is_control() && c != '\n' { '\u{fffd}' } else { c }).collect()
-}
-
-/// Ask the terminal we are running in for the height of a text row in pixels.
-///
-/// Sends `CSI 16 t` (report the cell size) followed by `CSI c` (report device attributes). Every
-/// terminal answers the second, so a terminal that does not know the first is recognised by its
-/// second answer arriving alone, without waiting for the timeout. Both answers are read here so
-/// that they do not end up as typed input in the shell.
-fn query_cell_height() -> Option<u32> {
-    let tty = OpenOptions::new().read(true).write(true).open("/dev/tty").ok()?;
-    // A background job that reads from or reconfigures the terminal is stopped by the kernel.
-    if nix::unistd::tcgetpgrp(&tty).ok()? != nix::unistd::getpgrp() {
-        return None;
-    }
-    // The answer is not a line and must not be echoed: switch line editing and echo off for
-    // the moment of the exchange.
-    let saved = tcgetattr(&tty).ok()?;
-    let mut quiet = saved.clone();
-    quiet.local_flags.remove(LocalFlags::ICANON | LocalFlags::ECHO);
-    quiet.control_chars[SpecialCharacterIndices::VMIN as usize] = 0;
-    quiet.control_chars[SpecialCharacterIndices::VTIME as usize] = 0;
-    tcsetattr(&tty, SetArg::TCSANOW, &quiet).ok()?;
-    let reply = exchange(&tty, b"\x1b[16t\x1b[c", QUERY_TIMEOUT);
-    let _ = tcsetattr(&tty, SetArg::TCSANOW, &saved);
-    cell_height_from_reply(&reply)
-}
-
-/// Write `query` to the terminal and collect what comes back until the device attributes
-/// report has arrived or the time is up.
-fn exchange(mut tty: &File, query: &[u8], timeout: Duration) -> Vec<u8> {
-    let mut reply = Vec::new();
-    if tty.write_all(query).is_err() {
-        return reply;
-    }
-    let deadline = Instant::now() + timeout;
-    let mut chunk = [0u8; 64];
-    while !has_device_attributes(&reply) {
-        let left = deadline.saturating_duration_since(Instant::now());
-        let Ok(left) = PollTimeout::try_from(left) else { break };
-        let mut fds = [PollFd::new(tty.as_fd(), PollFlags::POLLIN)];
-        match poll(&mut fds, left) {
-            Ok(ready) if ready > 0 => match tty.read(&mut chunk) {
-                Ok(count) if count > 0 => reply.extend_from_slice(&chunk[..count]),
-                _ => break,
-            },
-            // A signal (the window was resized, say) cut the wait short: wait for the rest.
-            Err(nix::errno::Errno::EINTR) => continue,
-            // Nothing within the time, or the wait failed: go on without an answer.
-            _ => break,
-        }
-    }
-    reply
-}
-
-/// Whether the terminal's device attributes report (`CSI ? … c`) is in `reply`.
-fn has_device_attributes(reply: &[u8]) -> bool {
-    let start = reply.windows(3).position(|window| window == b"\x1b[?");
-    start.is_some_and(|start| reply[start..].contains(&b'c'))
-}
-
-/// The cell height out of the terminal's answer to `CSI 16 t`, which is `CSI 6 ; height ; width t`.
-/// `None` if the answer is not there or the terminal reports a height of zero (it does not know).
-fn cell_height_from_reply(reply: &[u8]) -> Option<u32> {
-    let start = reply.windows(4).position(|window| window == b"\x1b[6;")? + 4;
-    let report = &reply[start..];
-    let end = report.iter().position(|byte| *byte == b't')?;
-    let mut fields = std::str::from_utf8(&report[..end]).ok()?.split(';');
-    let height: u32 = fields.next()?.parse().ok()?;
-    let _width: u32 = fields.next()?.parse().ok()?;
-    (fields.next().is_none() && height > 0).then_some(height)
 }
 
 /// The formula from standard input. Reads one byte more than the longest formula allowed and no
@@ -359,7 +213,7 @@ fn run(args: &[String]) -> Result<(), String> {
             read_formula(stdin.lock())?
         }
     };
-    let output = produce(&request, tex.trim(), query_cell_height)?;
+    let output = produce(&request, tex.trim(), || query_cell_size().map(|cell| cell.height))?;
     match &request.png {
         Some(path) => {
             std::fs::write(path, output).map_err(|error| format!("could not write {}: {error}", path.display()))
@@ -393,6 +247,9 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+
+    use base64::Engine;
+    use st_rich::RenderedMath;
 
     use super::*;
 
@@ -634,35 +491,15 @@ mod tests {
         assert!(decode_png(&inline).1 < 18);
     }
 
+    /// Where a formula goes inside its rows is for `st_rich::inline_image::fit_to_rows` to decide
+    /// and to test; this is the whole way, from the TeX to the picture that is printed.
     #[test]
     fn an_inline_formula_is_put_on_the_text_baseline_of_its_row() {
-        // 10 pixels tall with the baseline 8 from the top, in an 18-pixel row whose text
-        // baseline is at 14.4: moved down by 6.
-        let small = RenderedMath { width: 2, height: 10, rgba: vec![7; 2 * 10 * 4], baseline: 8.0 };
-        let fitted = fit_to_rows(&small, 18);
-        assert_eq!((fitted.width, fitted.height, fitted.baseline), (2, 18, 14.0));
-        let row = 2 * 4;
-        assert!(fitted.rgba[..6 * row].iter().all(|byte| *byte == 0), "transparent above");
-        assert!(fitted.rgba[6 * row..16 * row].iter().all(|byte| *byte == 7), "the formula");
-        assert!(fitted.rgba[16 * row..].iter().all(|byte| *byte == 0), "transparent below");
-
-        // No room to go down far enough: as far as it goes, and never a second row.
-        let deep = RenderedMath { width: 1, height: 16, rgba: vec![7; 16 * 4], baseline: 8.0 };
-        assert_eq!((fit_to_rows(&deep, 18).height, fit_to_rows(&deep, 18).baseline), (18, 10.0));
-        // Higher than the row above its baseline: it stays at the top.
-        let high = RenderedMath { width: 1, height: 17, rgba: vec![7; 17 * 4], baseline: 16.0 };
-        assert_eq!((fit_to_rows(&high, 18).height, fit_to_rows(&high, 18).baseline), (18, 16.0));
-        // Exactly a row: nothing to do.
-        let exact = RenderedMath { width: 1, height: 18, rgba: vec![7; 18 * 4], baseline: 12.0 };
-        assert_eq!(fit_to_rows(&exact, 18), exact);
-        // Taller than a row: whole rows, with the baseline in the last one, where the cursor
-        // is left and the text goes on.
+        // Taller than a row: whole rows, so that the text goes on in the last one.
         let tall = RenderedMath { width: 1, height: 40, rgba: vec![7; 40 * 4], baseline: 30.0 };
-        let fitted = fit_to_rows(&tall, 18);
-        assert_eq!((fitted.height, fitted.baseline), (54, 44.0));
-        assert_eq!(fitted.rgba.len(), 54 * 4);
+        assert_eq!((fit_to_rows(&tall, 18).height, fit_to_rows(&tall, 18).baseline), (54, 44.0));
 
-        // And with a real formula: the letters of "x" stand within a pixel of the text baseline.
+        // With a real formula: the letters of "x" stand within a pixel of the text baseline.
         let output = printed(&produce(&request(&["x"]), "x", || Some(18)).unwrap());
         let (width, _, pixels) = decode_png(&output.png);
         let (_, bottom) = inked_rows(width, &pixels);
@@ -694,53 +531,6 @@ mod tests {
         assert_eq!(describe_error(&parse(Some(1)), "ż"), "TeX error at position 1: Oops");
         assert_eq!(describe_error(&parse(Some(150)), &"x".repeat(200)), "TeX error at position 150: Oops");
         assert_eq!(describe_error(&MathError::Empty, "x"), "the formula is empty");
-    }
-
-    #[test]
-    fn control_characters_in_a_message_do_not_reach_the_terminal() {
-        assert_eq!(
-            printable("got '\x1b[31m\x07\0' here\n  x\n  ^"),
-            "got '\u{fffd}[31m\u{fffd}\u{fffd}' here\n  x\n  ^"
-        );
-        assert_eq!(printable("zażółć \\frac{a}{b} 你好"), "zażółć \\frac{a}{b} 你好");
-    }
-
-    #[test]
-    fn cell_height_is_read_from_the_terminals_answer() {
-        // The answer to CSI 16 t is CSI 6 ; height ; width t, here followed by the device attributes.
-        assert_eq!(cell_height_from_reply(b"\x1b[6;18;9t\x1b[?65;4;6;18;22c"), Some(18));
-        assert_eq!(cell_height_from_reply(b"\x1b[6;40;20t"), Some(40));
-        // Typed-ahead keys may arrive around it.
-        assert_eq!(cell_height_from_reply(b"ls\r\x1b[6;21;10t\x1b[?62c"), Some(21));
-        // A terminal that does not know the question answers only the second one.
-        assert_eq!(cell_height_from_reply(b"\x1b[?1;2c"), None);
-        assert_eq!(cell_height_from_reply(b""), None);
-        // Half an answer, a height of zero, something else entirely.
-        let unusable: [&[u8]; 9] = [
-            b"\x1b[6;18",
-            b"\x1b[6;18;9",
-            b"\x1b[6;0;0t",
-            b"\x1b[6;;t",
-            b"\x1b[6;18t",
-            b"\x1b[6;1;2;3t",
-            b"\x1b[4;600;800t",
-            b"\x1b[6;-18;9t",
-            b"\x1b[6;99999999999;9t",
-        ];
-        for reply in unusable {
-            assert_eq!(cell_height_from_reply(reply), None, "{:?}", String::from_utf8_lossy(reply));
-        }
-    }
-
-    #[test]
-    fn reading_stops_when_the_device_attributes_have_arrived() {
-        assert!(has_device_attributes(b"\x1b[6;18;9t\x1b[?65;4c"));
-        assert!(has_device_attributes(b"\x1b[?1;2c"));
-        // Not yet complete, or only the first answer.
-        assert!(!has_device_attributes(b"\x1b[6;18;9t\x1b[?65;4"));
-        assert!(!has_device_attributes(b"\x1b[6;18;9t"));
-        assert!(!has_device_attributes(b"c"));
-        assert!(!has_device_attributes(b""));
     }
 
     #[test]
