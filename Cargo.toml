@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/st-core", "crates/st-pty", "crates/st-settings", "crates/st-proto", "crates/st-gtk", "crates/st-app", "crates/stctl", "crates/st-rich", "crates/stex"]
+members = ["crates/st-core", "crates/st-pty", "crates/st-settings", "crates/st-proto", "crates/st-gtk", "crates/st-app", "crates/stctl", "crates/st-rich", "crates/stex", "crates/st-tmux"]
 # Upstream's agent orchestrator, vendored. It is its own Cargo package with its own lock file and is
 # built from its directory; see vendor/intelligent-terminal/VENDORED.md.
 exclude = ["vendor"]

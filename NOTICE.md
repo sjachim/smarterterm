@@ -12,11 +12,16 @@ Add an entry in the same commit that brings the material in.
 | The 16 built-in colour schemes (names and colour values) | `src/cascadia/TerminalSettingsModel/defaults.json` in [microsoft/terminal](https://github.com/microsoft/terminal), commit `6112babeee12` | MIT | Copyright (c) Microsoft Corporation. All rights reserved. | `crates/st-settings/src/default-schemes.json` |
 | A patch against `tools/wta` (it quotes upstream source as context and changed lines) | [microsoft/intelligent-terminal](https://github.com/microsoft/intelligent-terminal), commit `0fe42594d656` | MIT | Copyright (c) Microsoft Corporation. All rights reserved. | `docs/research/spike-b/wta-linux-port.diff` (research record, not built) |
 | The Rust agent orchestrator `tools/wta` and `dep/telemetry/ProjectTelemetry.h`, about 252,000 lines, then modified for Linux | [microsoft/intelligent-terminal](https://github.com/microsoft/intelligent-terminal), commit `0fe42594d656` | MIT (`vendor/intelligent-terminal/LICENSE`) | Copyright (c) Microsoft Corporation. All rights reserved. | `vendor/intelligent-terminal/` (see `VENDORED.md` there) |
+| The checksum of a layout string: the three-line loop of `layout_checksum`, written again in Rust | `layout-custom.c` in [tmux/tmux](https://github.com/tmux/tmux), release `3.6a` | ISC (text in `crates/st-tmux/TMUX-LICENSE.txt`) | Copyright (c) 2010 Nicholas Marriott <nicholas.marriott@gmail.com> | `Layout::checksum` in `crates/st-tmux/src/layout.rs` |
 
 ## Design references (no code copied)
 
 - Microsoft Intelligent Terminal and Windows Terminal (MIT): feature set, settings schema, behaviour.
 - Pan-Maciek/LaTeRm (no licence): the idea of typesetting LaTeX inside a terminal. No code taken.
+- tmux (ISC): the control-mode protocol, from its wiki page "Control Mode" and from watching tmux 3.6a
+  (`docs/research/tmux-control-mode.md`). The files in `crates/st-tmux/tests/fixtures/` are output of the
+  program, recorded here. Apart from the checksum listed above, no tmux code was taken. The other
+  implementations of a control-mode client (iTerm2, GPL; WezTerm, MIT) were not read for `st-tmux`.
 
 ## Bundled into binaries by a dependency
 

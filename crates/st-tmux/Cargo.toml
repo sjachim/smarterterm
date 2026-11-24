@@ -1,0 +1,12 @@
+[package]
+name = "st-tmux"
+description = "Client for tmux control mode: protocol parser, layouts and a session object, for smarterterm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# No dependencies on purpose: the protocol is lines of text, and tmux is reached through pipes
+# from the standard library. The crate stays headless and independent of the other st-* crates.
+[dependencies]
