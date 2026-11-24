@@ -134,9 +134,11 @@ in `CLAUDE.md`, and each later run was followed by a check that the default serv
     and no prompt showed `initialize` and `tools/list` from a trusted folder and nothing at all from
     `/tmp`. So an agent pane opened in an untrusted folder never has the tools.
   - From a trusted folder it still said "unavailable", in two runs: once as a custom agent and once
-    under its own profile name (`"acpAgent": "gemini"`). Why is open: Gemini may expose the tool
-    under a prefixed name the helper's prompt does not use, or drop the server over something in
-    its answers (Gemini also sends a `GET` for a stream). About seven short Gemini prompts were
+    under its own profile name (`"acpAgent": "gemini"`). Why is open. Ruled out: the stream request
+    Gemini sends (`GET`) gets the standard 405 from the helper, as from my probe, which Gemini
+    accepted. Best remaining guess: the tools' input schemas use `pattern`, `additionalProperties`,
+    `minLength` and `maxLength`, which Gemini's function declarations may not take, so the tools
+    would be dropped; or Gemini exposes them under a prefixed name the helper's prompt does not use. About seven short Gemini prompts were
     used tonight in all.
 - A test-harness trap worth knowing: Gemini CLI reads its login from the keyring over D-Bus. With
   the session bus cut off (as my tests do for the terminal itself) it fails with "API key not
