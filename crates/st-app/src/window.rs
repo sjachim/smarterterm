@@ -12,6 +12,7 @@ use st_gtk::{CursorShape, EmulatorOptions, KeepOpen, Palette, ProgramState, Prog
 use st_pty::Command;
 use st_settings::{Action, KeyChord, PanePosition, Profile, Settings, Side};
 
+use crate::layout::{self, Node, SavedTab, SavedWindow};
 use crate::palette::CommandPalette;
 use crate::search::SearchBar;
 use crate::sidebar::{self, TabSummary, Tone};
@@ -732,8 +733,15 @@ pub(crate) fn open_tab(
     background: bool,
 ) -> Option<TerminalView> {
     let pane = new_terminal(tabs, command, options)?;
+    add_page(tabs, pane.upcast_ref(), &pane, title, background);
+    Some(pane)
+}
+
+/// Add a tab whose content is `content`: one terminal or a tree of them, `pane` being the one
+/// that gets the keyboard. Returns the tab's id.
+fn add_page(tabs: &adw::TabView, content: &gtk::Widget, pane: &TerminalView, title: Option<&str>, background: bool) -> u32 {
     let id = NEXT_TAB_ID.replace(NEXT_TAB_ID.get() + 1);
-    let root = adw::Bin::builder().child(&pane).name(format!("tab-{id}")).build();
+    let root = adw::Bin::builder().child(content).name(format!("tab-{id}")).build();
     if let Some(title) = title {
         GIVEN_TITLES.with_borrow_mut(|titles| titles.insert(id, title.to_string()));
     }
@@ -744,14 +752,115 @@ pub(crate) fn open_tab(
         .shrink_start_child(false)
         .build();
     let page = tabs.append(&container);
-    page.set_title(&title_for(&pane));
+    page.set_title(&title_for(pane));
     pane.add_css_class(ACTIVE);
-    crate::control::emit("connection_state", pane_event(tabs, &pane, json!({ "state": "connected" })));
+    for terminal in panes::terminals(&root) {
+        crate::control::emit("connection_state", pane_event(tabs, &terminal, json!({ "state": "connected" })));
+    }
     if !background {
         tabs.set_selected_page(&page);
-        panes::focus_later(&pane);
+        panes::focus_later(pane);
     }
-    Some(pane)
+    id
+}
+
+/// A pane tree as it is on screen, for remembering.
+fn describe(widget: &gtk::Widget) -> Option<Node> {
+    if let Some(pane) = widget.downcast_ref::<TerminalView>() {
+        return Some(Node::Pane { profile: pane.profile(), cwd: pane.working_directory() });
+    }
+    let paned = widget.downcast_ref::<gtk::Paned>()?;
+    let down = paned.orientation() == gtk::Orientation::Vertical;
+    let whole = if down { paned.height() } else { paned.width() };
+    let first = paned.start_child().and_then(|child| describe(&child));
+    let second = paned.end_child().and_then(|child| describe(&child));
+    match (first, second) {
+        (Some(first), Some(second)) => Some(Node::Split {
+            down,
+            fraction: (paned.position() as f64 / whole.max(1) as f64).clamp(0.05, 0.95),
+            first: Box::new(first),
+            second: Box::new(second),
+        }),
+        (one, other) => one.or(other),
+    }
+}
+
+/// The window as it is now: what [`restore`] rebuilds.
+fn snapshot(window: &adw::ApplicationWindow, tabs: &adw::TabView) -> SavedWindow {
+    let pages: Vec<adw::TabPage> = (0..tabs.n_pages()).map(|index| tabs.nth_page(index)).collect();
+    let saved = pages
+        .iter()
+        .filter_map(|page| {
+            let root = pane_root(page)?;
+            let name = TAB_NAMES.with_borrow(|names| names.get(&tab_id(&root)).cloned());
+            Some(SavedTab { name, panes: describe(&root.child()?)? })
+        })
+        .collect();
+    SavedWindow {
+        width: window.width(),
+        height: window.height(),
+        selected: tabs.selected_page().and_then(|page| pages.iter().position(|p| *p == page)).unwrap_or(0),
+        sidebar: find_named(window.upcast_ref(), "st-sidebar").is_some_and(|side| side.is_visible()),
+        tabs: saved,
+    }
+}
+
+/// Build the widgets of a remembered pane tree, starting each pane's profile in its directory.
+/// Returns the tree and its first pane; `None` if not even one pane could be started.
+fn rebuild(tabs: &adw::TabView, settings: &Settings, node: &Node) -> Option<(gtk::Widget, TerminalView)> {
+    match node {
+        Node::Pane { profile, cwd } => {
+            // A profile that is gone gives way to the default; a directory that is gone to the
+            // profile's own.
+            let profile = settings.profiles.iter().find(|p| p.name == *profile).unwrap_or(settings.default_profile());
+            let cwd = cwd.clone().filter(|dir| dir.is_dir());
+            let pane = new_terminal(tabs, &command_for(profile, cwd), &options_for(settings, profile))?;
+            Some((pane.clone().upcast(), pane))
+        }
+        Node::Split { down, fraction, first, second } => {
+            let Some((start, pane)) = rebuild(tabs, settings, first) else { return rebuild(tabs, settings, second) };
+            let Some((end, _)) = rebuild(tabs, settings, second) else { return Some((start, pane)) };
+            let paned = gtk::Paned::builder()
+                .orientation(if *down { gtk::Orientation::Vertical } else { gtk::Orientation::Horizontal })
+                .start_child(&start)
+                .end_child(&end)
+                .resize_start_child(true)
+                .resize_end_child(true)
+                .shrink_start_child(false)
+                .shrink_end_child(false)
+                .build();
+            // The divider can only be placed once the paned has a size: the first time its
+            // range is known.
+            let fraction = *fraction;
+            let placed = Cell::new(false);
+            paned.connect_max_position_notify(move |paned| {
+                if paned.max_position() > 0 && !placed.replace(true) {
+                    paned.set_position((paned.max_position() as f64 * fraction).round() as i32);
+                }
+            });
+            Some((paned.upcast(), pane))
+        }
+    }
+}
+
+/// Open the tabs of a remembered window. Returns whether at least one opened.
+fn restore(tabs: &adw::TabView, settings: &Settings, saved: &SavedWindow) -> bool {
+    let mut pages = Vec::new();
+    for tab in &saved.tabs {
+        let Some((content, pane)) = rebuild(tabs, settings, &tab.panes) else { continue };
+        let id = add_page(tabs, &content, &pane, None, true);
+        if let Some(name) = &tab.name {
+            TAB_NAMES.with_borrow_mut(|names| names.insert(id, name.clone()));
+            show_title(tabs, &pane);
+        }
+        pages.push(pane);
+    }
+    let Some(pane) = pages.get(saved.selected).or(pages.first()) else { return false };
+    if let Some(page) = panes::root_of(pane).and_then(|root| page_of(tabs, &root)) {
+        tabs.set_selected_page(&page);
+    }
+    panes::focus_later(pane);
+    true
 }
 
 /// Open a tab running a profile, in the directory of the pane the user is in.
@@ -1418,7 +1527,13 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         tabs,
         #[upgrade_or]
         glib::Propagation::Proceed,
-        move |_| {
+        move |window| {
+            // Remember the window before its programs go, if the settings ask for that.
+            if current_settings().restore_layout
+                && let Some(window) = window.downcast_ref::<adw::ApplicationWindow>()
+            {
+                layout::save(&snapshot(window, &tabs));
+            }
             for pane in panes::terminals(&tabs) {
                 pane.kill();
             }
@@ -1510,8 +1625,20 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
     });
 
     let profile = settings.default_profile();
+    // A window asked to run nothing in particular can open as the last one was left.
+    let saved = (command.is_none() && settings.restore_layout).then(layout::load).flatten();
+    let restored = saved.as_ref().is_some_and(|saved| {
+        window.set_default_size(saved.width.clamp(300, 8000), saved.height.clamp(200, 8000));
+        if saved.sidebar {
+            side.set_visible(true);
+            tab_bar.set_visible(false);
+        }
+        restore(&tabs, settings, saved)
+    });
     let command = command.map(with_control_socket).unwrap_or_else(|| command_for(profile, None));
-    if open_tab(&tabs, &command, &options_for(settings, profile), None, false).is_none() {
+    if restored {
+        refresh_sidebar(&tabs);
+    } else if open_tab(&tabs, &command, &options_for(settings, profile), None, false).is_none() {
         // The profile's program could not be started (the toast says why). A window with no
         // tab would be of no use: open a plain shell instead.
         let shell = std::env::var("SHELL").ok().filter(|shell| *shell != command.program).unwrap_or_else(|| "/bin/sh".into());

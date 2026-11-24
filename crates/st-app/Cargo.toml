@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 adw.workspace = true
 async-channel.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 gtk.workspace = true
 libc.workspace = true

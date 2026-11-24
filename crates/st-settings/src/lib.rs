@@ -232,6 +232,9 @@ pub struct Settings {
     pub key_bindings: KeyBindings,
     /// Which agent the agent pane uses, and how it behaves.
     pub agent: AgentSettings,
+    /// `"firstWindowPreference": "persistedWindowLayout"`: a new window opens with the tabs,
+    /// panes and directories the last one was closed with.
+    pub restore_layout: bool,
     /// Problems found while loading, in plain words, for the user to see.
     pub warnings: Vec<String>,
     /// The file could not be read as JSON at all, so none of it is in these settings. While it
@@ -261,6 +264,7 @@ struct RawSettings {
     auto_error_detection_enabled: Option<bool>,
     auto_fix_enabled: Option<bool>,
     agent_session_management: Option<bool>,
+    first_window_preference: Option<String>,
 }
 
 /// `profiles` is an object with `defaults` and `list`; very old files have just the list.
@@ -659,7 +663,18 @@ impl Settings {
             session_management: raw.agent_session_management.unwrap_or(false),
         };
 
-        Settings { profiles, default_profile, schemes, key_bindings, agent, warnings, unparsed, file: None }
+        let restore_layout = match raw.first_window_preference.as_deref() {
+            Some("persistedWindowLayout") => true,
+            Some("defaultProfile") | None => false,
+            Some(other) => {
+                warnings.push(format!(
+                    "\"firstWindowPreference\": \"{other}\" is not known; use \"defaultProfile\" or \"persistedWindowLayout\""
+                ));
+                false
+            }
+        };
+
+        Settings { profiles, default_profile, schemes, key_bindings, agent, restore_layout, warnings, unparsed, file: None }
     }
 
     pub fn default_profile(&self) -> &Profile {
@@ -853,5 +868,15 @@ mod tests {
         assert_eq!(by_name("C"), CloseOnExit::Automatic);
         assert_eq!(by_name("D"), CloseOnExit::Never);
         assert_eq!(Settings::parse("", &machine()).default_profile().close_on_exit, CloseOnExit::Automatic);
+    }
+
+    #[test]
+    fn the_first_window_preference_asks_for_the_last_layout() {
+        let parse = |text: &str| Settings::parse(text, &machine());
+        assert!(!parse("").restore_layout);
+        assert!(parse(r#"{ "firstWindowPreference": "persistedWindowLayout" }"#).restore_layout);
+        assert!(!parse(r#"{ "firstWindowPreference": "defaultProfile" }"#).restore_layout);
+        let odd = parse(r#"{ "firstWindowPreference": "everything" }"#);
+        assert!(!odd.restore_layout && odd.warnings.iter().any(|w| w.contains("firstWindowPreference")));
     }
 }

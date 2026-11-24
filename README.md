@@ -205,7 +205,11 @@ GitHub Copilot, OpenCode), with your login shell as the default. A minimal file:
 }
 ```
 
-Keys read so far: `defaultProfile`; per profile `name`, `guid`, `commandline`, `startingDirectory`,
+With `"firstWindowPreference": "persistedWindowLayout"` a window opens the way the last one was
+closed: its tabs and their names, how each is split, and every pane's profile and directory. The
+programs themselves start afresh; their output is not kept (that comes with detach and attach).
+
+Keys read so far: `defaultProfile`, `firstWindowPreference`; per profile `name`, `guid`, `commandline`, `startingDirectory`,
 `colorScheme`, `font.face`, `font.size`, `cursorShape`, `historySize`, `shellIntegration`, `closeOnExit`, `hidden`;
 `schemes`; and
 `keybindings` / `actions`, for example `{ "keys": "ctrl+t", "id": "Terminal.OpenNewTab" }`

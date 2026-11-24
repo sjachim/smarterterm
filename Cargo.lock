@@ -2459,6 +2459,7 @@ dependencies = [
  "gtk4",
  "libadwaita",
  "libc",
+ "serde",
  "serde_json",
  "st-gtk",
  "st-proto",
