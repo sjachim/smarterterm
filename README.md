@@ -53,7 +53,7 @@ Keys are Windows Terminal's defaults, and can be changed in the settings file:
 | Ctrl+Shift+Z / Ctrl+Shift+X | Scroll to the previous / next prompt (needs shell integration) |
 | Ctrl+Shift+O / Ctrl+Shift+L | Select what the previous / next command printed (needs shell integration) |
 | Ctrl+Shift+S | Sidebar: the tabs as a list at the left, each with its state (running, failed, idle, what the agent is doing), directory and git branch |
-| Ctrl+, | Settings window: default profile, colour scheme, font, cursor, the agent and its pane, start-up |
+| Ctrl+, | Settings window: start-up, appearance, the agent, each profile's own settings, and a list of all keys |
 | Ctrl+Shift+, | Open the settings file (created from a template if missing) |
 | Ctrl+Shift+. | Show or hide the agent pane (also the button at the left of the status bar) |
 | Ctrl+Shift+I | Move the keyboard between the agent pane and the terminal |
@@ -259,6 +259,14 @@ Ctrl+, opens a settings window for what is changed most often. It writes to the 
 value at a time, and leaves the rest of the file, your comments included, exactly as it was.
 
 ![The settings window](docs/screenshots/m10-settings-window.png)
+
+Its "Profiles" page has, for every profile, the command line, the starting directory, a colour
+scheme of its own, what happens when the program ends, and shell integration. A profile that
+smarterterm found by itself gets an entry in the file's `profiles.list` the first time you change
+it. The "Keys" page lists every action with the key it is bound to now (the list can be searched);
+the keys themselves are changed under `"keybindings"` in the file.
+
+![A profile's own settings](docs/screenshots/settings-profiles.png)
 
 `~/.config/smarterterm/settings.json` uses Windows Terminal's format (JSON with comments). Without
 the file, smarterterm offers a profile for each shell it finds (bash, zsh, fish, nushell, …), for

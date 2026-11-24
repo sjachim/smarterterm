@@ -3,6 +3,20 @@
 What happened while Szymon was away. Newest run first. Each entry says what was done, how it was
 verified, what failed or is unverified, and what needs him.
 
+## Evening run, 2026-11-24 from 17:00
+
+Szymon answered "Yes, carry on" to settings window rows and tmux extras.
+
+- **Settings window: Profiles and Keys pages.** Per profile: command line, starting directory,
+  colour scheme, what happens when the program ends, shell integration. Changes are written
+  into the profile's entry in the file in place (comments and layout kept); a profile found on
+  the machine gets an entry the first time it is changed. The Keys page lists every action with
+  its key and can be searched; keys are still changed in the file. Verified on a private
+  display by clicking through it: a switch and a text row for Bash produced
+  `"profiles": { "list": [ { "name": "Bash", "shellIntegration": false, "startingDirectory": "/tmp" } ] }`
+  above the untouched rest of the file. Not in the smoke test (it has no settings-window
+  checks); 5 unit tests for the file edits.
+
 ## Afternoon run, 2026-11-24 from 14:30
 
 Szymon said "continue working"; his own window (started 11:43) has been idle since 11:47 and is

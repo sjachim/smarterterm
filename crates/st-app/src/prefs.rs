@@ -9,7 +9,7 @@ use adw::prelude::*;
 use gtk::glib;
 use serde_json::{Value, json};
 
-use st_settings::{KNOWN_AGENTS, Machine, PanePosition, Settings};
+use st_settings::{Action, CloseOnExit, KNOWN_AGENTS, Machine, PanePosition, Settings};
 
 /// Cursor shapes as the settings file names them, with what to call them.
 const CURSORS: [(&str, &str); 6] = [
@@ -23,15 +23,28 @@ const CURSORS: [(&str, &str); 6] = [
 
 const POSITIONS: [(&str, &str); 4] = [("bottom", "Bottom"), ("top", "Top"), ("left", "Left"), ("right", "Right")];
 
+/// What happens to a pane when its program ends, as the settings file names it.
+const ENDINGS: [(&str, &str); 3] = [("automatic", "Close if it ended well"), ("always", "Always close"), ("never", "Stay open")];
+
 /// Write one setting. `Err` is a message for the user; the file is then unchanged.
 fn write(path: &[&str], value: Option<Value>) -> Result<(), String> {
+    write_with(|text| st_settings::edit::set(text, path, value.as_ref()))
+}
+
+/// Write one setting of the profile called `profile`.
+fn write_profile(profile: &str, path: &[&str], value: Option<Value>) -> Result<(), String> {
+    write_with(|text| st_settings::edit::set_in_profile(text, profile, path, value.as_ref()))
+}
+
+/// Change the settings file with `edit`, which is given its text and returns the new one.
+fn write_with(edit: impl FnOnce(&str) -> Result<String, String>) -> Result<(), String> {
     let file = Settings::path().ok_or("there is no home directory to keep settings in")?;
     let text = match std::fs::read_to_string(&file) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(err) => return Err(format!("the settings file could not be read: {err}")),
     };
-    let edited = st_settings::edit::set(&text, path, value.as_ref())?;
+    let edited = edit(&text)?;
     // Never leave a file behind that the next start could not read.
     if Settings::parse(&edited, &Machine::default()).unparsed {
         return Err("the settings file has a mistake in it; fix that first (the last row opens the file)".into());
@@ -53,10 +66,10 @@ fn write(path: &[&str], value: Option<Value>) -> Result<(), String> {
 pub fn show(parent: &impl IsA<gtk::Widget>, settings: &Settings, open_file: impl Fn() + 'static) {
     let dialog = adw::PreferencesDialog::builder().title("Settings").build();
     // A change that could not be written is said in the window that asked for it.
-    let apply = {
+    let said = {
         let dialog = dialog.downgrade();
-        move |path: &[&str], value: Option<Value>| {
-            if let Err(message) = write(path, value)
+        move |written: Result<(), String>| {
+            if let Err(message) = written
                 && let Some(dialog) = dialog.upgrade()
             {
                 dialog.add_toast(adw::Toast::builder().title(message.as_str()).timeout(8).build());
@@ -64,6 +77,16 @@ pub fn show(parent: &impl IsA<gtk::Widget>, settings: &Settings, open_file: impl
             }
         }
     };
+    let apply = glib::clone!(
+        #[strong]
+        said,
+        move |path: &[&str], value: Option<Value>| said(write(path, value))
+    );
+    let apply_profile = glib::clone!(
+        #[strong]
+        said,
+        move |profile: &str, path: &[&str], value: Option<Value>| said(write_profile(profile, path, value))
+    );
     let combo = |title: &str, choices: &[&str], selected: usize| {
         let row = adw::ComboRow::builder().title(title).model(&gtk::StringList::new(choices)).build();
         row.set_selected(selected.min(choices.len().saturating_sub(1)) as u32);
@@ -214,11 +237,96 @@ pub fn show(parent: &impl IsA<gtk::Widget>, settings: &Settings, open_file: impl
     file.connect_activated(move |_| open_file());
     file_group.add(&file);
 
-    let page = adw::PreferencesPage::builder().build();
+    let page = adw::PreferencesPage::builder().title("General").icon_name("preferences-system-symbolic").build();
     page.add(&startup);
     page.add(&appearance);
     page.add(&agent_group);
     page.add(&file_group);
     dialog.add(&page);
+
+    // ---- Profiles: what each one runs and how it differs from the rest ----
+    let profiles = adw::PreferencesPage::builder().title("Profiles").icon_name("utilities-terminal-symbolic").build();
+    for profile in &settings.profiles {
+        let found = if profile.source.is_some() { "Found on this machine. " } else { "" };
+        let group = adw::PreferencesGroup::builder()
+            .title(profile.name.as_str())
+            .description(format!("{found}What is set here is the profile's own and wins over Appearance."))
+            .build();
+        // A text setting: applied with Enter or the tick, removed from the file when emptied.
+        let text_row = |title: &str, now: &str, key: &'static str| {
+            let row = adw::EntryRow::builder().title(title).text(now).show_apply_button(true).build();
+            let name = profile.name.clone();
+            row.connect_apply(glib::clone!(
+                #[strong]
+                apply_profile,
+                move |row| {
+                    let text = row.text();
+                    let text = text.trim();
+                    apply_profile(&name, &[key], (!text.is_empty()).then(|| json!(text)));
+                }
+            ));
+            row
+        };
+        let command = text_row("Command line (empty: your login shell)", profile.commandline.as_deref().unwrap_or_default(), "commandline");
+        let directory = profile.starting_directory.as_ref().map(|dir| dir.to_string_lossy().into_owned()).unwrap_or_default();
+        let directory = text_row("Starting directory", &directory, "startingDirectory");
+
+        let own_scheme = combo("Colour scheme", &schemes, schemes.iter().position(|name| *name == profile.color_scheme).unwrap_or(0));
+        let name = profile.name.clone();
+        own_scheme.connect_selected_notify(glib::clone!(
+            #[strong]
+            apply_profile,
+            move |row| {
+                if let Some(scheme) = row.selected_item().and_downcast::<gtk::StringObject>() {
+                    apply_profile(&name, &["colorScheme"], Some(json!(scheme.string().as_str())));
+                }
+            }
+        ));
+        let endings: Vec<&str> = ENDINGS.iter().map(|(_, title)| *title).collect();
+        let ending_now = match profile.close_on_exit {
+            CloseOnExit::Automatic => 0,
+            CloseOnExit::Always => 1,
+            CloseOnExit::Never => 2,
+        };
+        let ending = combo("When the program ends", &endings, ending_now);
+        let name = profile.name.clone();
+        ending.connect_selected_notify(glib::clone!(
+            #[strong]
+            apply_profile,
+            move |row| apply_profile(&name, &["closeOnExit"], Some(json!(ENDINGS[row.selected() as usize % ENDINGS.len()].0)))
+        ));
+        let integration = switch("Shell integration", "Prompts, failed commands and the folder are reported to the terminal", profile.shell_integration);
+        let name = profile.name.clone();
+        integration.connect_active_notify(glib::clone!(
+            #[strong]
+            apply_profile,
+            move |row| apply_profile(&name, &["shellIntegration"], Some(json!(row.is_active())))
+        ));
+        group.add(&command);
+        group.add(&directory);
+        group.add(&own_scheme);
+        group.add(&ending);
+        group.add(&integration);
+        profiles.add(&group);
+    }
+    dialog.add(&profiles);
+
+    // ---- Keys: what every action is bound to ----
+    let keys = adw::PreferencesPage::builder().title("Keys").icon_name("input-keyboard-symbolic").build();
+    let bound = adw::PreferencesGroup::builder()
+        .title("Keys")
+        .description("Shown as they are now. They are changed under \"keybindings\" in settings.json.")
+        .build();
+    for action in Action::palette(settings.profiles.len()) {
+        let row = adw::ActionRow::builder().title(glib::markup_escape_text(&action.title(&names)).as_str()).build();
+        let key = settings.key_bindings.chord_for(&action).map(|chord| chord.label());
+        let label = gtk::Label::builder().label(key.as_deref().unwrap_or("not set")).build();
+        label.add_css_class(if key.is_some() { "monospace" } else { "dim-label" });
+        row.add_suffix(&label);
+        bound.add(&row);
+    }
+    keys.add(&bound);
+    dialog.add(&keys);
+    dialog.set_search_enabled(true);
     dialog.present(Some(parent));
 }

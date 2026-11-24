@@ -24,14 +24,18 @@ struct Member {
 /// `Err` says why the document cannot take the change: it is not a JSON object, or something on
 /// the path is there but is not an object.
 pub fn set(text: &str, path: &[&str], value: Option<&Value>) -> Result<String, String> {
-    let Some((last, parents)) = path.split_last() else { return Err("no setting was named".into()) };
-    // Comments and trailing commas blanked out, every other byte where it was: positions found
-    // in this copy are positions in the text.
+    set_text(text, path, value.map(render).as_deref())
+}
+
+/// [`set`] with the value already written out as JSON text (`None` removes the member).
+fn set_text(text: &str, path: &[&str], value: Option<&str>) -> Result<String, String> {
+    if path.is_empty() {
+        return Err("no setting was named".into());
+    }
     let clean = jsonc::to_json(text);
     let bytes = clean.as_bytes();
     let start = skip_space(bytes, 0);
     if start == bytes.len() {
-        // No document yet (an empty file, or only comments): start one after what is there.
         let Some(value) = value else { return Ok(text.to_string()) };
         let mut out = text.to_string();
         if !out.is_empty() && !out.ends_with('\n') {
@@ -43,9 +47,13 @@ pub fn set(text: &str, path: &[&str], value: Option<&Value>) -> Result<String, S
     if bytes[start] != b'{' {
         return Err("the settings file is not a JSON object".into());
     }
+    set_in(text, bytes, start, path, value)
+}
 
+/// [`set`] inside the object that opens at `open`, wherever in the document that is.
+fn set_in(text: &str, bytes: &[u8], mut open: usize, path: &[&str], value: Option<&str>) -> Result<String, String> {
+    let Some((last, parents)) = path.split_last() else { return Err("no setting was named".into()) };
     // Walk down to the object that holds the member.
-    let mut open = start;
     for (depth, key) in parents.iter().enumerate() {
         let (members, _) = members(bytes, open)?;
         match members.iter().find(|m| m.key == *key) {
@@ -62,7 +70,7 @@ pub fn set(text: &str, path: &[&str], value: Option<&Value>) -> Result<String, S
     match (members.iter().position(|m| m.key == *last), value) {
         (Some(index), Some(value)) => {
             let found = &members[index];
-            Ok(format!("{}{}{}", &text[..found.value_start], render(value), &text[found.value_end..]))
+            Ok(format!("{}{}{}", &text[..found.value_start], value, &text[found.value_end..]))
         }
         (Some(index), None) => Ok(remove(text, bytes, &members[index])),
         (None, Some(value)) => Ok(insert(text, bytes, open, &members, &member(&[last], value))),
@@ -70,23 +78,112 @@ pub fn set(text: &str, path: &[&str], value: Option<&Value>) -> Result<String, S
     }
 }
 
-fn render(value: &Value) -> String {
-    serde_json::to_string(value).unwrap_or_else(|_| "null".into())
+/// Set a member of the profile called `name` (`path` leads to it from the profile, as in
+/// [`set`]), or remove it with `None`. The profile is looked for in `profiles.list`, or in
+/// `profiles` where that is written as a plain list. A profile that is not in the file, which
+/// is how the profiles smarterterm finds by itself start out, gets an entry of its own at the
+/// end of the list: `{ "name": name, ... }`, which is how the file changes such a profile.
+pub fn set_in_profile(text: &str, name: &str, path: &[&str], value: Option<&Value>) -> Result<String, String> {
+    if path.is_empty() {
+        return Err("no setting was named".into());
+    }
+    let clean = jsonc::to_json(text);
+    let bytes = clean.as_bytes();
+    let value = value.map(render);
+    let value = value.as_deref();
+    let entry = |value: &str| format!("{{ {}, {} }}", member(&["name"], &render(&Value::String(name.to_string()))), member(path, value));
+    // Without a list to look in, the list is made with the profile's entry in it.
+    let fresh = |list_path: &[&str]| match value {
+        Some(value) => set_text(text, list_path, Some(&format!("[ {} ]", entry(value)))),
+        None => Ok(text.to_string()),
+    };
+    let start = skip_space(bytes, 0);
+    if bytes.get(start) != Some(&b'{') {
+        return if start == bytes.len() { fresh(&["profiles", "list"]) } else { Err("the settings file is not a JSON object".into()) };
+    }
+    let (top, _) = members(bytes, start)?;
+    let list = match top.iter().find(|m| m.key == "profiles") {
+        None => return fresh(&["profiles", "list"]),
+        Some(profiles) if bytes[profiles.value_start] == b'[' => profiles.value_start,
+        Some(profiles) if bytes[profiles.value_start] == b'{' => {
+            let (inside, _) = members(bytes, profiles.value_start)?;
+            match inside.iter().find(|m| m.key == "list") {
+                None => return fresh(&["profiles", "list"]),
+                Some(list) if bytes[list.value_start] == b'[' => list.value_start,
+                Some(_) => return Err("\"list\" under \"profiles\" is not a list in the settings file".into()),
+            }
+        }
+        Some(_) => return Err("\"profiles\" is neither an object nor a list in the settings file".into()),
+    };
+
+    // The elements of the list; the profile is the object whose "name" is the one asked for.
+    let mut last_element: Option<(usize, usize)> = None;
+    let mut i = skip_space(bytes, list + 1);
+    while bytes.get(i) != Some(&b']') {
+        if i >= bytes.len() {
+            return Err("the settings file ends inside a list".into());
+        }
+        let end = value_end(bytes, i)?;
+        if bytes[i] == b'{' {
+            let (inside, _) = members(bytes, i)?;
+            let named = inside.iter().find(|m| m.key == "name").and_then(|m| serde_json::from_slice::<String>(&bytes[m.value_start..m.value_end]).ok());
+            if named.as_deref() == Some(name) {
+                return set_in(text, bytes, i, path, value);
+            }
+        }
+        last_element = Some((i, end));
+        i = skip_space(bytes, end);
+        if bytes.get(i) == Some(&b',') {
+            i = skip_space(bytes, i + 1);
+        }
+    }
+    let Some(value) = value else { return Ok(text.to_string()) };
+    let new = entry(value);
+    Ok(match last_element {
+        // After the last entry, on a line of its own if that entry has one. A comma the user
+        // left after the last entry now follows the new one.
+        Some((first_byte, end)) => {
+            let line_start = text[..first_byte].rfind('\n').map_or(0, |n| n + 1);
+            let lead = &text[line_start..first_byte];
+            let separator = if lead.trim().is_empty() { format!(",\n{lead}") } else { ", ".to_string() };
+            format!("{}{separator}{new}{}", &text[..end], &text[end..])
+        }
+        None => format!("{} {new} {}", &text[..list + 1], &text[i..]),
+    })
 }
 
-/// `"a": { "b": value }` for the path `a`, `b`.
-fn member(path: &[&str], value: &Value) -> String {
+/// A value as it is written into the file: on one line, with room inside brackets.
+fn render(value: &Value) -> String {
+    match value {
+        Value::Object(members) if !members.is_empty() => {
+            let inside: Vec<String> = members.iter().map(|(key, value)| format!("{}: {}", render(&Value::String(key.clone())), render(value))).collect();
+            format!("{{ {} }}", inside.join(", "))
+        }
+        Value::Array(items) if !items.is_empty() => format!("[ {} ]", items.iter().map(render).collect::<Vec<_>>().join(", ")),
+        _ => serde_json::to_string(value).unwrap_or_else(|_| "null".into()),
+    }
+}
+
+/// `"a": { "b": value }` for the path `a`, `b`; `value` is JSON text.
+fn member(path: &[&str], value: &str) -> String {
     let quote = |key: &str| render(&Value::String(key.to_string()));
-    let Some((last, parents)) = path.split_last() else { return render(value) };
-    let mut text = format!("{}: {}", quote(last), render(value));
+    let Some((last, parents)) = path.split_last() else { return value.to_string() };
+    let mut text = format!("{}: {}", quote(last), value);
     for key in parents.iter().rev() {
         text = format!("{}: {{ {text} }}", quote(key));
     }
     text
 }
 
-/// Add a member at the top of the object that opens at `open`, indented like its neighbours.
+/// Add a member to the object that opens at `open`: at the top, indented like its neighbours,
+/// or, in an object written on one line, at its end on that line.
 fn insert(text: &str, bytes: &[u8], open: usize, members: &[Member], new: &str) -> String {
+    if let (Some(first), Some(last)) = (members.first(), members.last())
+        && !text[open..first.key_start].contains('\n')
+    {
+        // A comma the user left after the last member now follows the new one.
+        return format!("{}, {new}{}", &text[..last.value_end], &text[last.value_end..]);
+    }
     let line_indent = |at: usize| {
         let line_start = text[..at].rfind('\n').map_or(0, |n| n + 1);
         let lead: String = text[line_start..at].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
@@ -294,5 +391,63 @@ mod tests {
         assert!(set(FILE, &["defaultProfile", "name"], Some(&json!(1))).unwrap_err().contains("is not an object"));
         assert!(set(r#"{ "a": "unfinished"#, &["b"], Some(&json!(1))).is_err());
         assert!(set(FILE, &[], Some(&json!(1))).is_err());
+    }
+
+    #[test]
+    fn a_profile_in_the_file_is_changed_where_it_stands() {
+        let edited = set_in_profile(FILE, "Bash", &["hidden"], Some(&json!(true))).unwrap();
+        assert_eq!(edited, FILE.replace(r#""hidden": false"#, r#""hidden": true"#));
+        // A setting it does not have yet is added to its entry, also a nested one.
+        let edited = set_in_profile(FILE, "Bash", &["font", "size"], Some(&json!(13))).unwrap();
+        assert_eq!(parsed(&edited)["profiles"]["list"][0], json!({ "name": "Bash", "hidden": false, "font": { "size": 13 } }));
+        // And taken out again.
+        let edited = set_in_profile(FILE, "Bash", &["hidden"], None).unwrap();
+        assert_eq!(parsed(&edited)["profiles"]["list"], json!([{ "name": "Bash" }]));
+        assert_eq!(parsed(&edited)["defaultProfile"], "Bash");
+    }
+
+    #[test]
+    fn a_profile_that_is_not_in_the_file_gets_an_entry_at_the_end() {
+        // After the last entry, before the comma the user left there.
+        let edited = set_in_profile(FILE, "Zsh", &["colorScheme"], Some(&json!("Solarized Dark"))).unwrap();
+        assert!(edited.contains(r#"[ { "name": "Bash", "hidden": false }, { "name": "Zsh", "colorScheme": "Solarized Dark" }, ]"#), "{edited}");
+        assert_eq!(parsed(&edited)["profiles"]["list"][1], json!({ "name": "Zsh", "colorScheme": "Solarized Dark" }));
+
+        // Entries on lines of their own: the new one gets a line too.
+        let lines = "{\n  \"profiles\": [\n    { \"name\": \"A\" },\n    // the second\n    { \"name\": \"B\" }\n  ]\n}\n";
+        let edited = set_in_profile(lines, "C", &["commandline"], Some(&json!("fish -l"))).unwrap();
+        assert!(edited.contains("    { \"name\": \"B\" },\n    { \"name\": \"C\", \"commandline\": \"fish -l\" }\n  ]"), "{edited}");
+        assert!(edited.contains("// the second"));
+
+        // No list yet, an empty one, or no file at all.
+        for start in ["", "{}", r#"{ "profiles": {} }"#, r#"{ "profiles": { "list": [] } }"#, r#"{ "profiles": [ ] }"#, r#"{ "profiles": { "defaults": { "padding": 4 } } }"#] {
+            let edited = set_in_profile(start, "Bash", &["closeOnExit"], Some(&json!("never"))).unwrap();
+            let value = parsed(&edited);
+            let list = if value["profiles"].is_array() { &value["profiles"] } else { &value["profiles"]["list"] };
+            assert_eq!(list, &json!([{ "name": "Bash", "closeOnExit": "never" }]), "from {start:?}: {edited}");
+        }
+        // Nothing to remove from a profile that is not there.
+        assert_eq!(set_in_profile(FILE, "Zsh", &["hidden"], None).unwrap(), FILE);
+        assert_eq!(set_in_profile("", "Zsh", &["hidden"], None).unwrap(), "");
+    }
+
+    #[test]
+    fn new_entries_are_written_on_one_line_with_the_name_first() {
+        let start = "{\n    \"defaultProfile\": \"Bash\"\n}\n";
+        let edited = set_in_profile(start, "Bash", &["shellIntegration"], Some(&json!(false))).unwrap();
+        assert_eq!(edited, "{\n    \"profiles\": { \"list\": [ { \"name\": \"Bash\", \"shellIntegration\": false } ] },\n    \"defaultProfile\": \"Bash\"\n}\n");
+        // A second setting joins the entry at its end, on the same line.
+        let again = set_in_profile(&edited, "Bash", &["startingDirectory"], Some(&json!("/tmp"))).unwrap();
+        assert!(again.contains(r#"[ { "name": "Bash", "shellIntegration": false, "startingDirectory": "/tmp" } ]"#), "{again}");
+        // So does a member added to any object written on one line, before a comma left at its end.
+        let inline = set(r#"{ "a": { "b": 1, } }"#, &["a", "c"], Some(&json!([1, { "d": null }]))).unwrap();
+        assert_eq!(inline, r#"{ "a": { "b": 1, "c": [ 1, { "d": null } ], } }"#);
+    }
+
+    #[test]
+    fn a_profile_list_that_is_something_else_is_left_alone() {
+        assert!(set_in_profile(r#"{ "profiles": "none" }"#, "A", &["x"], Some(&json!(1))).unwrap_err().contains("neither an object nor a list"));
+        assert!(set_in_profile(r#"{ "profiles": { "list": {} } }"#, "A", &["x"], Some(&json!(1))).unwrap_err().contains("not a list"));
+        assert!(set_in_profile(FILE, "Bash", &[], Some(&json!(1))).is_err());
     }
 }

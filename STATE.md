@@ -24,7 +24,7 @@ prompt integration, LaTeX formulas (`stex`), Markdown (`stmd`), program status (
 and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-373 tests and the 52 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+378 tests and the 52 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -42,7 +42,8 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
    because it changes how the terminal looks: see `docs/OPEN-QUESTIONS.md`.
 2. Agent pane, what is left: the helper's session view; `stctl agent-hook` and `get-settings`;
    Szymon trying it on the real desktop.
-3. Settings window: more rows (per-profile settings, key bindings, colour scheme editor).
+3. Settings window, what is left: changing keys in the window (they are listed, not edited), a colour
+   scheme editor, a profile's font and cursor, adding and removing profiles.
 4. tmux, beyond the first version: a session picker, `tmux -CC` typed in a pane (and so over SSH), flow
    control (`pause-after`), resizing tmux panes with the mouse, new tmux windows from the UI.
 5. Hosted sessions, beyond the first version (`st-app/src/hosted.rs`): a list of background sessions
@@ -306,6 +307,9 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-24 (evening) Settings window: a "Profiles" page (command line, starting directory, colour scheme,
+  closeOnExit, shell integration per profile; `st_settings::edit::set_in_profile` changes or adds the
+  profile's entry in `profiles.list` in place) and a "Keys" page listing every action's key.
 - 2026-11-24 (afternoon) `?task` in the command palette starts the agent's own program on the task in a
   background tab (`AgentSettings::delegate`; Claude, Codex, Gemini, Grok). Found by its smoke check: a
   background tab closing by itself left the window without keyboard focus (`panes::drop_focus` took the focus
