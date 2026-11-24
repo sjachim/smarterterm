@@ -8,7 +8,37 @@ verified, what failed or is unverified, and what needs him.
 Instructions for this run: agent pane first; real agent CLIs allowed for testing; KaTeX fonts may
 be bundled; keep the machine awake.
 
-Status: in progress. This section is rewritten as the run goes on.
+Status: ended about 04:05, by choice, with everything committed on `m5-wta-vendor` (60 commits
+since the agent pane; nothing pushed). 361 unit and integration tests pass, `cargo clippy` and
+`cargo deny check` are clean, and `tools/gui-smoke.sh` passes its 41 checks on the debug and the
+release build. Release binaries are built and current.
+
+### In short
+
+- The agent pane works with **Claude, Codex, Gemini and Grok**, and with Claude the whole loop was
+  run: a mistyped command, Ctrl+Alt+., the suggestion card, Enter, and the fix ran in the shell.
+- The terminal gained search, prompt jumping, a right-click menu, drag and drop, a sidebar, a
+  settings window, live settings reload, `closeOnExit`, clipboard and notification sequences,
+  links, layout restore, and the kitty keyboard protocol.
+- Beyond the terminal: LaTeX (`stex`) and Markdown (`stmd`) in the terminal, a Python and IPython
+  prompt with inline plots and formulas, **tmux sessions as native tabs and panes**, and
+  (experimental, off by default) **programs that outlive the window**.
+- One thing went wrong and was cleaned up: a test reached your default tmux server (section below).
+- One thing is open: Gemini does not use the helper's "run this command" tool (section below).
+- Everything was verified on a private X display (Xvfb). **Nothing has been seen on your Wayland
+  desktop yet**; that is the first thing to try.
+
+### Try it
+
+```bash
+cargo run --release -p st-app        # everything else is already built
+tools/gui-smoke.sh                   # 41 checks on a private display, about two minutes
+```
+
+Ctrl+Shift+. opens the agent pane (Claude on this machine unless `"acpAgent"` says otherwise),
+Ctrl+Shift+S the sidebar, Ctrl+, the settings window, Ctrl+Shift+F search, Ctrl+Shift+P the
+palette ("Attach to tmux" is there). In a pane: `stex '\frac{a}{b}'`, `stmd README.md`, or the
+Python profile with `import matplotlib.pyplot as plt; plt.plot([1,4,9]); plt.show()`.
 
 ### Done and verified
 
@@ -173,7 +203,12 @@ was never run against your real home.
 
 ### Needs you
 
-- Try it on the real desktop: `cargo build --release -p stctl && tools/build-wta.sh --release`, then
-  `cargo run --release -p st-app`, Ctrl+Shift+. Without `"acpAgent"` in the settings it picks Claude
-  (first one found installed), which starts through `npx`.
-- The questions in `docs/OPEN-QUESTIONS.md`.
+- Try it on the real desktop (above). Wayland, the GL renderer, drag and drop from Files, desktop
+  notifications and Ctrl+click on links have only ever run in my head or on Xvfb.
+- The questions in `docs/OPEN-QUESTIONS.md` (11 of them; each has the default I took).
+- Disk: 22 GB free on `/` (37 GB when the run started). The build directories are the reason:
+  `target/` 21 GB and `vendor/intelligent-terminal/tools/wta/target/` 7 GB. Both can be deleted
+  and rebuilt.
+- Branches: `m5-wta-vendor` has everything. `m8-tmux-ui`, `m4-hosted-sessions` and
+  `m2-settings-ui` are merged into it and can go, as can the five `worktree-agent-*` branches of
+  the background jobs (all merged).
