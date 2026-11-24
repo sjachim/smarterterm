@@ -112,8 +112,15 @@ check "closing its only pane closes the tab" is "$(count tabs)" 1
 x type "ls /nonexistent-smoke" key Return sleep 0.8
 check "a failed command is reported with its exit code" events_have '"osc:133;D;2"'
 check "capture of the last command starts at its prompt" sh -c "'$bin/stctl' capture-pane --last-prompt | head -1 | grep -q 'ls /nonexistent-smoke'"
+check "and knows how that command ended" sh -c "'$bin/stctl' --json capture-pane --last-prompt | grep -q '\"exit_code\": *2'"
+mkdir -p "$home/smoke-dir"
+x type "cd ~/smoke-dir" key Return sleep 0.6
+check "a tab whose program sets no title is named by its folder, as it changes" sh -c "'$bin/stctl' --json list-tabs | grep -q '\"title\": *\"smoke-dir\"'"
+x type "cd" key Return sleep 0.4
 
 # ---- selection, clipboard, clearing ----
+x type "echo out-one; echo out-two" key Return sleep 0.5 key ctrl+shift+o sleep 0.3 key ctrl+shift+c sleep 0.3
+check "Ctrl+Shift+O selects the last command's output" is "$(DISPLAY=:$n xclip -o -selection clipboard)" "$(printf 'out-one\nout-two')"
 x type "seq 1 40" key Return sleep 0.5 key ctrl+shift+a sleep 0.3 key ctrl+shift+c sleep 0.3
 check "select all and copy put the history on the clipboard" sh -c "[ \$(DISPLAY=:$n xclip -o -selection clipboard | wc -l) -ge 40 ]"
 printf '\033]52;c;c21va2Utb3NjNTI=\007' > "$work/osc52"

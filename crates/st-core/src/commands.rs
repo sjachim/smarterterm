@@ -33,6 +33,9 @@ use crate::{Emulator, Point};
 ///   empty: the typed text cannot be told from the prompt.
 /// - **A full-screen program** has its own screen with no prompts on it. While it is shown
 ///   there are no blocks; they are back when it exits.
+/// - **Exit codes** are not in the cells. The terminal remembers the row in which each end of a
+///   command was reported (the mark `D`) and gives the code to the block above that row. They
+///   are forgotten when the width changes, because rows then hold other text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandBlock {
     /// Row where the prompt starts: the first row of the block.
@@ -53,6 +56,9 @@ pub struct CommandBlock {
     /// Whether a later prompt has started, which means the command has ended. The newest block
     /// is never completed: it is the prompt being typed at, or a command still running.
     pub completed: bool,
+    /// The exit code the shell reported for the command, when it reported one and the terminal
+    /// still knows it. `None` until the next prompt has started.
+    pub exit_code: Option<i32>,
 }
 
 /// A block as the zones give it, before any text is read.
@@ -182,6 +188,13 @@ impl Emulator {
             Some(next) => (next - 1).max(block.prompt_row),
             None => output_span.map_or(block.head_end.row, |(_, last)| last.row.max(block.head_end.row)),
         };
+        // The end is reported below the block's first row and no lower than the next prompt;
+        // the lowest such report is the command's (higher ones can be left from a screen that
+        // was cleared without the shell saying so).
+        let exit_code = next_prompt.and_then(|next| {
+            let below = self.command_ends.partition_point(|(row, _)| *row <= next);
+            self.command_ends[..below].last().filter(|(row, _)| *row > block.prompt_row).map(|(_, code)| *code)
+        });
         CommandBlock {
             prompt_row: block.prompt_row,
             last_row,
@@ -189,6 +202,7 @@ impl Emulator {
             output,
             output_span,
             completed: next_prompt.is_some(),
+            exit_code,
         }
     }
 
@@ -214,6 +228,20 @@ impl Emulator {
             .rev()
             .map(|index| self.command_block(&blocks, index))
             .find(|block| !block.command.is_empty() || !block.output.is_empty())
+    }
+
+    /// The nearest command that printed something, seen from row `row`: going back, the newest
+    /// one whose output starts above that row; going forward, the oldest whose output starts
+    /// below it. For "select the previous (next) command's output".
+    pub fn output_from(&mut self, row: i64, forward: bool) -> Option<CommandBlock> {
+        let blocks = self.raw_blocks();
+        let wanted = |index: &usize| blocks[*index].output.is_some_and(|(first, _)| if forward { first.row > row } else { first.row < row });
+        let found = |index: usize| {
+            let block = self.command_block(&blocks, index);
+            // What the zones call output may turn out to be blank, or start a row lower.
+            block.output_span.is_some_and(|(first, _)| if forward { first.row > row } else { first.row < row }).then_some(block)
+        };
+        if forward { (0..blocks.len()).filter(wanted).find_map(found) } else { (0..blocks.len()).rev().filter(wanted).find_map(found) }
     }
 
     /// The block that row `row` belongs to, from its prompt down to the row above the next
@@ -289,6 +317,7 @@ mod tests {
             output: "ls: cannot access '/nope': No such file or directory".into(),
             output_span: Some((p(5, 0), p(5, 51))),
             completed: true,
+            exit_code: Some(2),
         };
         assert_eq!(e.last_command(), Some(ls.clone()));
         assert_eq!(e.command_at(4), Some(ls.clone()), "the prompt row is part of the block");
@@ -307,6 +336,7 @@ mod tests {
             output: String::new(),
             output_span: None,
             completed: false,
+            exit_code: None,
         });
         assert_eq!(e.command_at(7), None, "nothing below the prompt being typed at");
         // The marks still reach whoever listens for them.
@@ -350,8 +380,10 @@ mod tests {
             output: String::new(),
             output_span: None,
             completed: true,
+            exit_code: Some(1),
         }));
         assert_eq!(e.command_at(0).unwrap().command, "true");
+        assert_eq!(e.command_at(0).unwrap().exit_code, Some(0));
     }
 
     #[test]
@@ -379,6 +411,7 @@ mod tests {
             output: "cc -c a.c\ncc -c b.c".into(),
             output_span: Some((p(3, 0), p(4, 8))),
             completed: false,
+            exit_code: None,
         });
         assert_eq!(e.command_at(5), None, "the row the cursor waits on has no text yet");
 
@@ -634,5 +667,77 @@ mod tests {
         assert_eq!((block.command.as_str(), block.output.as_str()), ("echo 日本語", "日本語 ok"));
         // "k" is in column 8: three wide characters, a blank, "o".
         assert_eq!(block.output_span, Some((p(1, 0), p(1, 8))));
+    }
+
+    #[test]
+    fn a_block_knows_how_its_command_ended() {
+        let mut e = shell(24, 80);
+        run(&mut e, "false", "", 1);
+        run(&mut e, "printf 'no newline'", "no newline", 0);
+        run(&mut e, "ls /nope", "ls: cannot access '/nope'\r\n", 2);
+        // Enter on an empty line reports nothing, and a running command has not ended.
+        e.feed(format!("\r\n{PROMPT}").as_bytes());
+        start(&mut e, "sleep 9", "");
+        let codes: Vec<_> = e.prompts().into_iter().map(|row| e.command_at(row).unwrap()).map(|block| (block.command, block.exit_code)).collect();
+        let expected = [("false", Some(1)), ("printf 'no newline'", Some(0)), ("ls /nope", Some(2)), ("sleep 9", None)];
+        assert_eq!(codes, expected.map(|(command, code)| (command.to_string(), code)));
+        assert_eq!(e.last_command().unwrap().exit_code, Some(2));
+    }
+
+    #[test]
+    fn an_exit_code_arrives_whole_however_the_bytes_are_cut() {
+        let session = format!("{PROMPT}make{ENTER}cc a.c\r\n\x1b]133;D;42\x07{PROMPT}");
+        for cut in 1..session.len() {
+            let mut e = emu(24, 80);
+            e.feed(&session.as_bytes()[..cut]);
+            e.feed(&session.as_bytes()[cut..]);
+            assert_eq!(e.last_command().unwrap().exit_code, Some(42), "cut at byte {cut}");
+        }
+    }
+
+    #[test]
+    fn exit_codes_do_not_outlive_the_rows_they_were_reported_in() {
+        let mut e = shell(24, 80);
+        run(&mut e, "false", "", 1);
+        // `clear` empties the screen and ends at its top: rows 0 and 1 hold other text now.
+        run(&mut e, "clear", "\x1b[H\x1b[2J", 0);
+        run(&mut e, "cat", "one\r\n", 7);
+        assert_eq!(e.last_command().map(|block| (block.command, block.exit_code)), Some(("cat".to_string(), Some(7))));
+        assert_eq!(e.prompts(), [0, 2], "the screen starts again at the top");
+
+        // A new width wraps the text again; which row a code belonged to is no longer known.
+        e.resize(GridSize::new(24, 30));
+        assert_eq!(e.last_command().map(|block| (block.command, block.exit_code)), Some(("cat".to_string(), None)));
+    }
+
+    #[test]
+    fn a_screen_redrawn_by_the_shell_does_not_lend_old_exit_codes() {
+        let mut e = shell(24, 80);
+        for _ in 0..4 {
+            run(&mut e, "false", "", 1);
+        }
+        // Ctrl+L: bash clears the screen and draws its prompt again, without any mark.
+        e.feed(b"\x1b[H\x1b[2J$ ");
+        // A command that prints two rows ends in row 3, where `false` once ended too.
+        run(&mut e, "seq 2", "1\r\n2\r\n", 0);
+        // Then Enter on an empty line, and a command that prints nothing.
+        e.feed(format!("\r\n{PROMPT}").as_bytes());
+        run(&mut e, "true", "", 0);
+        let codes: Vec<_> = e.prompts().into_iter().map(|row| e.command_at(row).unwrap().exit_code).collect();
+        assert_eq!(codes, [Some(0), Some(0), None], "seq, then the run of prompts ending in true, then the prompt waiting");
+    }
+
+    #[test]
+    fn the_nearest_output_above_or_below_a_row() {
+        let mut e = shell(24, 80);
+        run(&mut e, "echo one", "one\r\n", 0); // prompt 0, output 1
+        run(&mut e, "true", "", 0); // prompt 2, nothing printed
+        run(&mut e, "echo two", "two\r\nlines\r\n", 0); // prompt 3, output 4-5
+        let output = |e: &mut Emulator, row, forward| e.output_from(row, forward).map(|block| block.output);
+        assert_eq!(output(&mut e, i64::MAX, false).as_deref(), Some("two\nlines"), "the newest output of all");
+        assert_eq!(output(&mut e, 4, false).as_deref(), Some("one"), "above the output that starts in row 4");
+        assert_eq!(output(&mut e, 1, false), None);
+        assert_eq!(output(&mut e, 1, true).as_deref(), Some("two\nlines"), "the command that printed nothing is passed over");
+        assert_eq!(output(&mut e, 4, true), None);
     }
 }

@@ -212,6 +212,8 @@ mod imp {
         pub(super) cursor_blinks: Cell<bool>,
         pub(super) blink_visible: Cell<bool>,
         pub(super) title: RefCell<String>,
+        /// The folder the shell last reported (OSC 7), as it came.
+        pub(super) directory: RefCell<Option<String>>,
         pub(super) on_exit: RefCell<Option<ExitCallback>>,
         pub(super) on_title: RefCell<Option<TitleCallback>>,
         pub(super) on_focus: RefCell<Option<FocusCallback>>,
@@ -259,6 +261,7 @@ mod imp {
                 cursor_blinks: Cell::new(false),
                 blink_visible: Cell::new(true),
                 title: RefCell::new(String::new()),
+                directory: RefCell::new(None),
                 on_exit: RefCell::new(None),
                 on_title: RefCell::new(None),
                 on_focus: RefCell::new(None),
@@ -519,7 +522,8 @@ impl TerminalView {
         self.imp().on_exit.replace(Some(Box::new(f)));
     }
 
-    /// Call `f` whenever the program changes the window title.
+    /// Call `f` with the title whenever the program changes the window title, and also when its
+    /// shell reports another folder ([`shown_directory`](Self::shown_directory)).
     pub fn connect_title_changed(&self, f: impl Fn(&str) + 'static) {
         self.imp().on_title.replace(Some(Box::new(f)));
     }
@@ -556,11 +560,71 @@ impl TerminalView {
         self.imp().title.borrow().clone()
     }
 
-    /// The program's current directory, for opening a new pane in the same place. Read from the
-    /// kernel for the process we started; `None` once it has exited.
+    /// The folder on this machine that the pane is in, for opening a new pane or an agent's
+    /// session in the same place: what the shell reports (OSC 7), which follows a shell inside
+    /// another program, when it names a folder that exists here; else the directory of the
+    /// process we started, read from the kernel (`None` once it has exited).
     pub fn working_directory(&self) -> Option<PathBuf> {
+        let here = glib::host_name();
+        let reported = self.with_emulator(|e| e.reported_directory()).flatten();
+        if let Some((host, path)) = reported
+            && (host.is_empty() || host == "localhost" || host.eq_ignore_ascii_case(&here))
+            && path.is_dir()
+        {
+            return Some(path);
+        }
         let pid = self.imp().session.borrow().as_ref()?.backend.process_id()?;
         std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+    }
+
+    /// The folder to name the pane by: where the shell says it is, on whatever machine, else
+    /// as [`working_directory`](Self::working_directory).
+    pub fn shown_directory(&self) -> Option<PathBuf> {
+        self.with_emulator(|e| e.reported_directory()).flatten().map(|(_, path)| path).or_else(|| self.working_directory())
+    }
+
+    /// Select what a command printed: going back, the output above the selection (the newest
+    /// output of all when nothing is selected); going forward, the next one below it. The view
+    /// scrolls to show where it starts. Needs the shell's prompt marks; returns false when
+    /// there is no such output.
+    pub fn select_output(&self, forward: bool) -> bool {
+        let from = match self.imp().selection.get() {
+            Some((a, b)) => a.min(b).row,
+            None if forward => return false,
+            None => i64::MAX,
+        };
+        let block = self.with_emulator(|e| e.output_from(from, forward)).flatten();
+        self.select_output_of(block)
+    }
+
+    /// Select what the command at a place in the widget printed (widget pixels, as the context
+    /// menu gets them). Returns false when that row belongs to no command, or to one that
+    /// printed nothing.
+    pub fn select_output_at(&self, x: f64, y: f64) -> bool {
+        let row = self.point_at(x, y).row;
+        let block = self.with_emulator(|e| e.command_at(row)).flatten();
+        self.select_output_of(block)
+    }
+
+    /// Whether [`select_output_at`](Self::select_output_at) would find something to select.
+    pub fn has_output_at(&self, x: f64, y: f64) -> bool {
+        let row = self.point_at(x, y).row;
+        self.with_emulator(|e| e.command_at(row)).flatten().is_some_and(|block| block.output_span.is_some())
+    }
+
+    fn select_output_of(&self, block: Option<st_core::CommandBlock>) -> bool {
+        let Some((first, last)) = block.and_then(|block| block.output_span) else { return false };
+        self.set_selection(Some((first, last)));
+        self.selection_to_primary();
+        // Show the start of the output, with its command line above it, unless all of it shows.
+        let top = self.view_top();
+        let rows = self.imp().grid.get().0 as i64;
+        if (first.row < top || last.row >= top + rows)
+            && let Some(live_top) = self.with_emulator(|e| e.top_row(0))
+        {
+            self.scroll_to_back((live_top - (first.row - 1)).max(0) as usize);
+        }
+        true
     }
 
     /// The pane's id in the control protocol (`session_id`): a GUID, also given to the program
@@ -611,6 +675,12 @@ impl TerminalView {
             Some(e.text_between(Point { row: block.prompt_row, col: 0 }, Point { row: block.last_row, col: last_col }))
         })
         .flatten()
+    }
+
+    /// The exit code of the command [`last_command_text`](Self::last_command_text) shows, when
+    /// the shell reported one and the terminal still knows which command it belongs to.
+    pub fn last_command_ended_with(&self) -> Option<i32> {
+        self.with_emulator(|e| e.last_command()?.exit_code).flatten()
     }
 
     /// Send text to the program as if it had been typed (a carriage return is Enter).
@@ -914,7 +984,7 @@ impl TerminalView {
 
     fn feed(&self, first: &[u8], rx: &async_channel::Receiver<Vec<u8>>) {
         let imp = self.imp();
-        let (new_title, marks, requests) = {
+        let (new_title, moved, marks, requests) = {
             let mut session = imp.session.borrow_mut();
             let Some(session) = session.as_mut() else { return };
             session.emulator.feed(first);
@@ -929,7 +999,12 @@ impl TerminalView {
             }
             let title = session.emulator.title();
             let new_title = (title != imp.title.borrow().as_str()).then(|| title.to_string());
-            (new_title, session.emulator.take_shell_marks(), session.emulator.take_requests())
+            let directory = session.emulator.working_directory();
+            let moved = directory != *imp.directory.borrow();
+            if moved {
+                imp.directory.replace(directory);
+            }
+            (new_title, moved, session.emulator.take_shell_marks(), session.emulator.take_requests())
         };
         for request in requests {
             match request {
@@ -972,12 +1047,15 @@ impl TerminalView {
                 f(mark);
             }
         }
-        if let Some(title) = new_title {
+        if let Some(title) = &new_title {
             // Store it first: the callback may ask for `title()`.
             imp.title.replace(title.clone());
-            if let Some(f) = imp.on_title.borrow().as_ref() {
-                f(&title);
-            }
+        }
+        // A pane whose program sets no title is named by its folder, so a new folder counts.
+        if (new_title.is_some() || moved)
+            && let Some(f) = imp.on_title.borrow().as_ref()
+        {
+            f(&imp.title.borrow().clone());
         }
         // A selection marks text, not cells: once the program has changed that text, drop it.
         if let Some((a, b)) = imp.selection.get() {

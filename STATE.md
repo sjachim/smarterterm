@@ -23,10 +23,10 @@ prompt integration, LaTeX formulas (`stex`), Markdown (`stmd`), program status (
 and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-361 tests and the 44 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+372 tests and the 47 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
-bash all worked for him; the status bar and everything about the agent pane have only been verified on Xvfb. Upstream's agent orchestrator
+bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
 (WTA) is vendored in `vendor/intelligent-terminal/` and builds and runs on Linux (3,025 of its 3,121
 tests pass at the import; not re-run since the two small changes of 2026-11-24). Branch `m5-wta-vendor` (off `m2-tabs-panes`),
 all committed; no `main` branch and no remote yet. Unattended runs are logged in `docs/NIGHT-REPORT.md`,
@@ -36,8 +36,8 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Nothing half-done; no background branch is out.
 
 ## Next
-1. More use of the marks: select a command's output, exit codes in command blocks (record the marks'
-   rows in `Emulator::feed`), a tab title that follows OSC 7.
+1. More use of the marks, what is left: something to see for a command's exit code (a mark beside failed
+   commands, "scroll to the last failed command"); the blocks know the code since 2026-11-24.
 2. Agent pane, what is left: the helper's session view; `stctl agent-hook` and `get-settings`; usage figures from `agent_state_changed`;
    Szymon trying it on the real desktop.
 3. Settings window: more rows (per-profile settings, key bindings, colour scheme editor).
@@ -304,6 +304,12 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-24 (afternoon) The marks put to use: Ctrl+Shift+O / Ctrl+Shift+L and a right-click entry select a
+  command's output; command blocks carry their exit code (`CommandBlock::exit_code`, also in
+  `capture-pane --last-prompt --json` and in snapshots); a tab without a program title follows the shell's
+  folder (OSC 7). The bash and zsh scripts encoded non-ASCII folder names wrongly (ż as `%17C`); fixed.
+- 2026-11-24 (afternoon) Gemini: its tool-call row above the card is hidden, and opening the agent pane in a
+  folder Gemini does not trust says so. Both verified with the real Gemini CLI on Xvfb.
 - 2026-11-24 Looking at a running terminal from outside: `stctl screenshot` (the app draws its own window into
   a PNG, so it works on Wayland), events `user_action` and `toast`, `stctl listen --time`. Two smoke checks.
 - 2026-11-24 Szymon's first run on Wayland: features fine, agent pane failed ("Claude is not installed"). The

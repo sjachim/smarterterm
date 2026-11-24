@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session && tools/build-wta.sh --release   #
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 44 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 47 checks
 ```
 
 To have it in the applications menu, `tools/install-local.sh` copies the release programs into
@@ -51,6 +51,7 @@ Keys are Windows Terminal's defaults, and can be changed in the settings file:
 | Shift+PageUp/PageDown, Ctrl+Shift+Home/End | Scroll the history |
 | Ctrl+Shift+F | Find in the screen and history: Enter goes to the previous match, Shift+Enter to the next; `Aa` matches case, `.*` reads a regular expression |
 | Ctrl+Shift+Z / Ctrl+Shift+X | Scroll to the previous / next prompt (needs shell integration) |
+| Ctrl+Shift+O / Ctrl+Shift+L | Select what the previous / next command printed (needs shell integration) |
 | Ctrl+Shift+S | Sidebar: the tabs as a list at the left, each with its state (running, failed, idle, what the agent is doing), directory and git branch |
 | Ctrl+, | Settings window: default profile, colour scheme, font, cursor, the agent and its pane, start-up |
 | Ctrl+Shift+, | Open the settings file (created from a template if missing) |
@@ -144,6 +145,17 @@ When a command fails, the status bar at the bottom of the window shows a warning
 code, until the next command in that pane starts.
 
 ![A failed command shown in the status bar](docs/screenshots/m3-error-indicator.png)
+
+Because the terminal knows where each command's output starts and ends, it can select it:
+Ctrl+Shift+O selects what the last command printed, and again the one before it (Ctrl+Shift+L
+goes back down); a right click on a command's output offers "Select this command's output". In
+`settings.json` the action is `{ "action": "selectOutput", "direction": "prev" }` (or `"next"`).
+
+![The output of one command selected from the right-click menu](docs/screenshots/select-output.png)
+
+A tab whose program sets no title of its own is named by the folder its shell is in, and follows
+it as you `cd`, also for a shell on another machine that reports its folder. `stctl capture-pane
+--last-prompt --json` says how the command it shows ended (`exit_code`).
 
 ## Formulas in the terminal
 

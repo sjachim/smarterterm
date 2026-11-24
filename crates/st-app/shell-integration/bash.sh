@@ -24,7 +24,9 @@ __st_prompt() {
         printf '\033]133;D;%s\007' "$status"
         __st_ran=
     fi
-    # Working directory, percent-encoding what a URL cannot hold as it is.
+    # Working directory, percent-encoding what a URL cannot hold as it is. In the C locale a
+    # string is bytes, which is what gets encoded: without it "ż" would come out as %17C.
+    local LC_ALL=C
     local dir=$PWD encoded= char i
     for ((i = 0; i < ${#dir}; i++)); do
         char=${dir:i:1}

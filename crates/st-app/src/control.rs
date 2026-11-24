@@ -454,6 +454,7 @@ fn handle(method: &str, params: &Value) -> Outcome {
                 .then(|| located.pane.last_command_text())
                 .flatten();
             let has_marks = last_command.is_some();
+            let exit_code = has_marks.then(|| located.pane.last_command_ended_with()).flatten();
             // One more than asked for shows whether anything was cut off.
             let text = last_command.unwrap_or_else(|| located.pane.tail_text(max_lines.saturating_add(1)));
             let mut lines: Vec<&str> = text.lines().collect();
@@ -462,13 +463,18 @@ fn handle(method: &str, params: &Value) -> Outcome {
                 // The end is what matters: errors come last.
                 lines.drain(..lines.len() - max_lines);
             }
-            Ok(json!({
+            let mut output = json!({
                 "session_id": located.pane.id(),
                 "content": lines.join("\n"),
                 "line_count": lines.len(),
                 "truncated": truncated,
                 "has_marks": has_marks,
-            }))
+            });
+            // How the command that is shown ended, when the shell said.
+            if let Some(code) = exit_code {
+                output["exit_code"] = json!(code);
+            }
+            Ok(output)
         }
 
         "get_pane_context" => {

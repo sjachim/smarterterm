@@ -405,6 +405,15 @@ impl Emulator {
             }
 
             replay.col = 0;
+            // How a command ended is not in the cells: it is said again where it was reported,
+            // at the start of that row. (Not in a row the one above wraps onto, where the
+            // reading emulator's cursor has not arrived yet; that code is lost.)
+            if !alt_screen && !continued {
+                let stable = screen.phys_to_stable_row_index(row) as i64;
+                if let Ok(at) = self.command_ends.binary_search_by_key(&stable, |(row, _)| *row) {
+                    write!(replay.out, "\x1b]133;D;{}\x07", self.command_ends[at].1).unwrap();
+                }
+            }
             if continued && end == 0 {
                 // The row above was wrapped onto this one, and it is a character printed here
                 // that makes the wrap happen. This row has none left, so print a blank.

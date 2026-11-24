@@ -416,7 +416,8 @@ impl MarkScanner {
     /// short message.
     const MAX: usize = 256;
 
-    fn scan(&mut self, bytes: &[u8], found: &mut Vec<String>) {
+    /// Collect the marks in `bytes`, each with the offset just past its sequence.
+    fn scan(&mut self, bytes: &[u8], found: &mut Vec<(usize, String)>) {
         let mut i = 0;
         while i < bytes.len() {
             if self.state == ScanState::Text {
@@ -438,26 +439,26 @@ impl MarkScanner {
                     self.payload.clear();
                 }
                 ScanState::Osc => match byte {
-                    0x07 => self.finish(found),
+                    0x07 => self.finish(i, found),
                     0x1b => self.state = ScanState::OscEscape,
                     _ if self.payload.len() < Self::MAX => self.payload.push(byte),
                     // Too long to be a mark: some other OSC (a title, an image). Let it pass.
                     _ => {}
                 },
-                ScanState::OscEscape => self.finish(found),
+                ScanState::OscEscape => self.finish(i, found),
                 ScanState::Text => unreachable!("handled above"),
             }
         }
     }
 
-    fn finish(&mut self, found: &mut Vec<String>) {
+    fn finish(&mut self, end: usize, found: &mut Vec<(usize, String)>) {
         if self.payload.len() < Self::MAX
             && let Ok(payload) = std::str::from_utf8(&self.payload)
         {
             // Marks are kept without their prefix; a status report (OSC 7501) with it.
             match payload.strip_prefix("133;") {
-                Some(mark) => found.push(mark.to_string()),
-                None if payload.starts_with("7501;") => found.push(payload.to_string()),
+                Some(mark) => found.push((end, mark.to_string())),
+                None if payload.starts_with("7501;") => found.push((end, payload.to_string())),
                 None => {}
             }
         }
@@ -578,6 +579,11 @@ pub struct Emulator {
     marks: MarkScanner,
     /// Shell-integration marks seen since [`Emulator::take_shell_marks`] was last called.
     pending_marks: Vec<String>,
+    /// How commands ended: the row the cursor was in when the shell reported the end, and the
+    /// exit code. Oldest first, rows ascending. See [`CommandBlock::exit_code`].
+    command_ends: Vec<(i64, i32)>,
+    /// Whether a command's end has been reported since the last prompt started.
+    end_is_fresh: bool,
     /// The title the engine starts with, before any program has set one.
     initial_title: String,
     default_cursor: (CursorShape, bool),
@@ -616,6 +622,8 @@ impl Emulator {
             outbox,
             marks: MarkScanner::default(),
             pending_marks: Vec::new(),
+            command_ends: Vec::new(),
+            end_is_fresh: false,
             initial_title,
             default_cursor: options.cursor,
         }
@@ -630,18 +638,69 @@ impl Emulator {
 
     /// Feed bytes written by the program. Chunks may split escape sequences anywhere.
     pub fn feed(&mut self, bytes: &[u8]) {
-        self.marks.scan(bytes, &mut self.pending_marks);
-        // A program's report of its own state travels with the other requests.
-        self.pending_marks.retain(|mark| match mark.strip_prefix("7501;").map(ProgramStatus::parse) {
-            Some(status) => {
-                if let Some(status) = status {
+        let mut found = Vec::new();
+        self.marks.scan(bytes, &mut found);
+        let mut fed = 0;
+        for (end, mark) in found {
+            // A program's report of its own state travels with the other requests.
+            if let Some(status) = mark.strip_prefix("7501;") {
+                if let Some(status) = ProgramStatus::parse(status) {
                     self.outbox.push(Request::Status(status));
                 }
-                false
+                continue;
             }
-            None => true,
-        });
-        self.term.advance_bytes(bytes);
+            // The end of a command is remembered with the row it was reported in, which is
+            // only known once everything before the mark has reached the screen.
+            let code = mark.strip_prefix("D;").and_then(|code| code.split(';').next()?.parse().ok());
+            let prompt = mark == "A" || mark.starts_with("A;");
+            if code.is_some() || prompt {
+                self.term.advance_bytes(&bytes[fed..end]);
+                fed = end;
+                match code {
+                    Some(code) => self.command_ended(code),
+                    None => self.prompt_started(),
+                }
+            }
+            self.pending_marks.push(mark);
+        }
+        self.term.advance_bytes(&bytes[fed..]);
+    }
+
+    /// Most ends of commands remembered: more than any history holds prompts for.
+    const MAX_COMMAND_ENDS: usize = 8192;
+
+    /// [`Point::row`] of the row the cursor is in.
+    fn cursor_row(&self) -> i64 {
+        let screen = self.term.screen();
+        screen.phys_to_stable_row_index(screen.phys_row(self.term.cursor_pos().y)) as i64
+    }
+
+    fn command_ended(&mut self, code: i32) {
+        // A full-screen program's screen has no command blocks to give the code to.
+        if self.term.is_alt_screen_active() {
+            return;
+        }
+        let row = self.cursor_row();
+        // Rows only grow while the shell prints downwards. A report at or above an earlier one
+        // means the screen was cleared and those rows now hold something else.
+        self.command_ends.retain(|(earlier, _)| *earlier < row);
+        if self.command_ends.len() >= Self::MAX_COMMAND_ENDS {
+            self.command_ends.drain(..Self::MAX_COMMAND_ENDS / 4);
+        }
+        self.command_ends.push((row, code));
+        self.end_is_fresh = true;
+    }
+
+    fn prompt_started(&mut self) {
+        if self.term.is_alt_screen_active() {
+            return;
+        }
+        // Nothing has been run below a prompt that is just starting, nor in its own row unless
+        // it was reported a moment ago. Ends remembered there are from a screen since cleared
+        // (Ctrl+L redraws the prompt at the top without a word to the terminal).
+        let row = self.cursor_row();
+        let fresh = std::mem::take(&mut self.end_is_fresh);
+        self.command_ends.retain(|(end, _)| *end < row || (*end == row && fresh));
     }
 
     /// The shell-integration marks (OSC 133) that arrived since the last call, in order, without
@@ -675,6 +734,12 @@ impl Emulator {
     }
 
     pub fn resize(&mut self, size: GridSize) {
+        // A new width wraps the lines again and moves text to other rows. The remembered rows
+        // of command ends would then point at the wrong commands, so they are forgotten:
+        // an exit code may be missing after that, but it is never another command's.
+        if size.cols != self.term.get_size().cols {
+            self.command_ends.clear();
+        }
         self.term.resize(size.to_terminal_size());
     }
 
@@ -721,6 +786,30 @@ impl Emulator {
     /// Working directory reported by the shell (OSC 7), as a URL string.
     pub fn working_directory(&self) -> Option<String> {
         self.term.get_current_dir().map(|u| u.to_string())
+    }
+
+    /// The same as the machine the shell named and the folder on it. The machine may be another
+    /// one (a shell reached over SSH); the name is empty when the shell gave none.
+    pub fn reported_directory(&self) -> Option<(String, std::path::PathBuf)> {
+        use std::os::unix::ffi::OsStringExt;
+        let url = self.term.get_current_dir().filter(|url| url.scheme() == "file")?;
+        // The path is percent-encoded bytes, not necessarily UTF-8.
+        let encoded = url.path().as_bytes();
+        let hex = |byte: u8| (byte as char).to_digit(16).map(|digit| digit as u8);
+        let (mut path, mut i) = (Vec::with_capacity(encoded.len()), 0);
+        while i < encoded.len() {
+            match (encoded[i], encoded.get(i + 1).copied().and_then(hex), encoded.get(i + 2).copied().and_then(hex)) {
+                (b'%', Some(high), Some(low)) => {
+                    path.push(high * 16 + low);
+                    i += 3;
+                }
+                (byte, ..) => {
+                    path.push(byte);
+                    i += 1;
+                }
+            }
+        }
+        Some((url.host_str().unwrap_or_default().to_string(), std::ffi::OsString::from_vec(path).into()))
     }
 
     /// Rows of history above the screen that can be scrolled back to.
@@ -1210,6 +1299,10 @@ mod tests {
         e.feed(b"\x1b]2;build log\x07\x1b]7;file://host/home/user/src\x07");
         assert_eq!(e.title(), "build log");
         assert_eq!(e.working_directory().as_deref(), Some("file://host/home/user/src"));
+        assert_eq!(e.reported_directory(), Some(("host".to_string(), "/home/user/src".into())));
+        // Bytes a URL cannot hold as they are arrive percent-encoded.
+        e.feed("\x1b]7;file://host/home/user/Zdj%C4%99cia%20%C5%BC/100%25\x07".as_bytes());
+        assert_eq!(e.reported_directory(), Some(("host".to_string(), "/home/user/Zdjęcia ż/100%".into())));
     }
 
     #[test]

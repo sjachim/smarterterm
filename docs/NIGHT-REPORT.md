@@ -18,6 +18,22 @@ only being listened to.
   Gemini's own list of trusted folders for this and applies Gemini's rule. Verified both ways with
   the real CLI: in an untrusted folder the notice appeared and Gemini then did say the tool was
   unavailable; in a trusted one no notice and the card worked. Two unit tests cover the rule.
+- **The shell's marks put to use** (queue item 1):
+  - *Select a command's output.* Ctrl+Shift+O selects what the last command printed, again for
+    the one before; Ctrl+Shift+L goes back down; a right click on output offers "Select this
+    command's output". Verified on a private display: the menu entry selected `seq 1 5`'s five
+    lines and copy gave exactly those (`docs/screenshots/select-output.png`); smoke check added.
+  - *Exit codes per command.* Each command block now knows its exit code; `stctl capture-pane
+    --last-prompt --json` reports it. Nothing in the window shows it yet (a mark beside failed
+    commands is the obvious next step and is in the queue). Seven unit tests, among them the
+    awkward cases: `clear`, Ctrl+L, a changed width, bytes cut anywhere. Smoke check added.
+  - *Tab title follows the folder.* A tab whose program sets no title is named by the shell's
+    folder and now changes as you `cd`. With Ubuntu's default bash prompt nothing changes for
+    you, because that prompt sets a title itself (`user@host: dir`), which wins. Smoke check added.
+  - **A bug found on the way:** the bash and zsh scripts reported folders with non-ASCII letters
+    wrongly (ż went out as `%17C`), so a new pane opened from `~/Zdjęcia` would not have found
+    its folder by that report. Fixed and checked in real bash 5.2 and zsh 5.9, including that
+    typing ż, ó, ę at the prompt still works afterwards.
 - **A slip, checked and harmless:** I ran the helper's own test suite once with the real home
   directory instead of a scratch one (its notes ask for a scratch home because some tests install
   hook bundles under the home). Result was the usual 3,026 pass / 90 fail. I then listed every file

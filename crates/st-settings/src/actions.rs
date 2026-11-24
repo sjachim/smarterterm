@@ -102,6 +102,10 @@ pub enum Action {
     /// Scroll to the prompt above the view, or the one below (needs shell integration).
     PrevPrompt,
     NextPrompt,
+    /// Select what the command above the selection printed (the last command's output when
+    /// nothing is selected), or the one below it (needs shell integration).
+    SelectPrevOutput,
+    SelectNextOutput,
     /// Change the font size by a number of points.
     AdjustFontSize(i32),
     ResetFontSize,
@@ -151,6 +155,8 @@ impl Action {
             Action::FindPrev => "Terminal.FindPrev".into(),
             Action::PrevPrompt => "Terminal.ScrollToPreviousMark".into(),
             Action::NextPrompt => "Terminal.ScrollToNextMark".into(),
+            Action::SelectPrevOutput => "Terminal.SelectOutputPrevious".into(),
+            Action::SelectNextOutput => "Terminal.SelectOutputNext".into(),
             Action::AdjustFontSize(d) if *d >= 0 => "Terminal.IncreaseFontSize".into(),
             Action::AdjustFontSize(_) => "Terminal.DecreaseFontSize".into(),
             Action::ResetFontSize => "Terminal.ResetFontSize".into(),
@@ -201,6 +207,8 @@ impl Action {
             "FindPrev" => Action::FindPrev,
             "ScrollToPreviousMark" => Action::PrevPrompt,
             "ScrollToNextMark" => Action::NextPrompt,
+            "SelectOutputPrevious" => Action::SelectPrevOutput,
+            "SelectOutputNext" => Action::SelectNextOutput,
             "IncreaseFontSize" => Action::AdjustFontSize(1),
             "DecreaseFontSize" => Action::AdjustFontSize(-1),
             "ResetFontSize" => Action::ResetFontSize,
@@ -276,6 +284,10 @@ impl Action {
                 Some("next") => Action::NextPrompt,
                 _ => Action::PrevPrompt,
             },
+            "selectOutput" => match text("direction") {
+                Some("next") => Action::SelectNextOutput,
+                _ => Action::SelectPrevOutput,
+            },
             "adjustFontSize" => Action::AdjustFontSize(number("delta")? as i32),
             "resetFontSize" => Action::ResetFontSize,
             _ => return None,
@@ -329,6 +341,8 @@ impl Action {
             Action::FindPrev => "Find previous".into(),
             Action::PrevPrompt => "Scroll to the previous prompt".into(),
             Action::NextPrompt => "Scroll to the next prompt".into(),
+            Action::SelectPrevOutput => "Select the previous command's output".into(),
+            Action::SelectNextOutput => "Select the next command's output".into(),
             Action::AdjustFontSize(d) if *d >= 0 => "Increase font size".into(),
             Action::AdjustFontSize(_) => "Decrease font size".into(),
             Action::ResetFontSize => "Reset font size".into(),
@@ -377,6 +391,8 @@ impl Action {
             Action::FindPrev,
             Action::PrevPrompt,
             Action::NextPrompt,
+            Action::SelectPrevOutput,
+            Action::SelectNextOutput,
             Action::AdjustFontSize(1),
             Action::AdjustFontSize(-1),
             Action::ResetFontSize,
@@ -549,6 +565,9 @@ const DEFAULTS: &[(&str, &str)] = &[
     // Windows Terminal binds no keys to these two; kitty's are used.
     ("ctrl+shift+z", "Terminal.ScrollToPreviousMark"),
     ("ctrl+shift+x", "Terminal.ScrollToNextMark"),
+    // Nor to these; the keys are our own choice (O for output, L below it on the keyboard).
+    ("ctrl+shift+o", "Terminal.SelectOutputPrevious"),
+    ("ctrl+shift+l", "Terminal.SelectOutputNext"),
     ("ctrl+shift+a", "Terminal.SelectAll"),
     ("ctrl+shift+k", "Terminal.ClearBuffer"),
     ("ctrl+shift+c", "Terminal.CopyToClipboard"),
@@ -757,7 +776,15 @@ mod tests {
 
     #[test]
     fn search_and_prompt_actions_have_ids_commands_and_keys() {
-        for action in [Action::Find, Action::FindNext, Action::FindPrev, Action::PrevPrompt, Action::NextPrompt] {
+        for action in [
+            Action::Find,
+            Action::FindNext,
+            Action::FindPrev,
+            Action::PrevPrompt,
+            Action::NextPrompt,
+            Action::SelectPrevOutput,
+            Action::SelectNextOutput,
+        ] {
             assert_eq!(Action::from_id(&action.id()), Some(action));
         }
         let command = |value: Value| Action::from_command(&value);
@@ -766,8 +793,11 @@ mod tests {
         assert_eq!(command(json!({ "action": "findMatch", "direction": "next" })), Some(Action::FindNext));
         assert_eq!(command(json!({ "action": "scrollToMark", "direction": "previous" })), Some(Action::PrevPrompt));
         assert_eq!(command(json!({ "action": "scrollToMark", "direction": "next" })), Some(Action::NextPrompt));
+        assert_eq!(command(json!({ "action": "selectOutput", "direction": "prev" })), Some(Action::SelectPrevOutput));
+        assert_eq!(command(json!({ "action": "selectOutput", "direction": "next" })), Some(Action::SelectNextOutput));
         let keys = KeyBindings::default();
         assert_eq!(keys.action_for(&KeyChord::parse("ctrl+shift+f").unwrap()), Some(Action::Find));
         assert_eq!(keys.action_for(&KeyChord::parse("ctrl+shift+z").unwrap()), Some(Action::PrevPrompt));
+        assert_eq!(keys.action_for(&KeyChord::parse("ctrl+shift+o").unwrap()), Some(Action::SelectPrevOutput));
     }
 }

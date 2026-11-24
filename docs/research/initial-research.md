@@ -845,6 +845,15 @@ from a profile emit OSC 133 A/B/C/D and OSC 7 without any change to the user's d
   itself. The B mark is appended to `PS1` in `precmd`, since `.zshrc` sets the prompt later.
 - Injected only where it can work: a plain or `-i` bash (not a login shell, script or `-c`), any
   zsh not told to skip its start-up files. Per profile, `"shellIntegration": false` turns it off.
+- The folder goes out percent-encoded byte by byte, for which the function switches to the C
+  locale (`local LC_ALL=C`): in a UTF-8 locale the shells index strings by character and `ż`
+  came out as `%17C`. Typing accented letters after the prompt is unaffected (checked in both).
+- **Exit codes per command.** The cells keep the kind of text (prompt, input, output) but not how
+  a command ended. `Emulator::feed` therefore stops at each `D` mark, notes the cursor's row and
+  the code, and a block takes the last report above its next prompt. Reports are dropped when
+  rows are reused (a report at or above an earlier one; a prompt starting above an earlier
+  report; a new width), so a code can be missing but is never another command's. A snapshot
+  repeats each `D` at the start of its row.
 - Verified with real bash 5.2 and zsh 5.9 in a scratch home: `true`, `false`, an empty Enter and
   `(exit 7)` gave `C D;0 A B`, `C D;1 A B`, `A B`, `C D;7 A B`; the user's rc files still loaded,
   an existing `PROMPT_COMMAND` kept running, and a user-set `ZDOTDIR` came back unchanged.

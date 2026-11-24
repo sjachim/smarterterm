@@ -397,7 +397,7 @@ fn title_for(pane: &TerminalView) -> String {
     if let Some(given) = given {
         return given;
     }
-    pane.working_directory()
+    pane.shown_directory()
         .and_then(|dir| dir.file_name().map(|name| name.to_string_lossy().into_owned()))
         .unwrap_or_else(|| "Terminal".into())
 }
@@ -607,7 +607,14 @@ fn show_context_menu(pane: &TerminalView, x: f64, y: f64) {
         menu
     };
     let menu = gio::Menu::new();
-    menu.append_section(None, &section(&[Action::Copy, Action::Paste, Action::SelectAll]));
+    let selecting = section(&[Action::Copy, Action::Paste, Action::SelectAll]);
+    // Over a command that printed something (known from the shell's marks): its output.
+    if pane.has_output_at(x, y) {
+        let item = gio::MenuItem::new(Some("Select this command's output"), None);
+        item.set_action_and_target_value(Some("win.select-output"), Some(&(x, y).to_variant()));
+        selecting.append_item(&item);
+    }
+    menu.append_section(None, &selecting);
     menu.append_section(None, &section(&[Action::SplitPane(Side::Right), Action::SplitPane(Side::Down), Action::RenameTab, Action::ClosePane]));
     menu.append_section(None, &section(&[Action::OpenAgentPane, Action::TriggerAutofix, Action::CommandPalette]));
 
@@ -1388,6 +1395,8 @@ fn carry_out(ctx: &Ctx, action: Action) -> bool {
                 Action::ClearBuffer => pane.clear_buffer(),
                 Action::PrevPrompt => return pane.jump_to_prompt(false),
                 Action::NextPrompt => return pane.jump_to_prompt(true),
+                Action::SelectPrevOutput => return pane.select_output(false),
+                Action::SelectNextOutput => return pane.select_output(true),
                 Action::AdjustFontSize(points) => pane.adjust_font_size(points),
                 Action::ResetFontSize => pane.reset_font_size(),
                 _ => return false,
@@ -1693,6 +1702,21 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         }
     ));
     window.add_action(&run_action);
+    // The output of the command at a place in the active pane: the context menu's entry.
+    let select_output = gio::SimpleAction::new("select-output", Some(&<(f64, f64)>::static_variant_type()));
+    select_output.connect_activate(glib::clone!(
+        #[weak]
+        ctx,
+        move |_, place| {
+            if let Some((x, y)) = place.and_then(|v| v.get::<(f64, f64)>())
+                && let Some(pane) = active_pane(&ctx.tabs)
+            {
+                let applied = pane.select_output_at(x, y);
+                crate::control::emit("user_action", json!({ "action": "select-output", "applied": applied, "window_id": window_id(&ctx.tabs).to_string() }));
+            }
+        }
+    ));
+    window.add_action(&select_output);
 
     // Bound keys are looked at before the terminal sees them.
     let keys = gtk::EventControllerKey::new();

@@ -26,7 +26,9 @@ if [[ -o interactive && -z "${__st_integrated:-}" ]]; then
             print -n "\e]133;D;${st}\a"
             __st_ran=
         fi
-        # Working directory, percent-encoded.
+        # Working directory, percent-encoded. In the C locale a string is bytes, which is what
+        # gets encoded: without it "ż" would come out as %17C.
+        local LC_ALL=C
         local dir=$PWD encoded= char i
         for ((i = 1; i <= ${#dir}; i++)); do
             char=$dir[i]
