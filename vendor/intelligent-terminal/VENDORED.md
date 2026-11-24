@@ -32,6 +32,12 @@ Why it is here, and what was measured before deciding: `docs/research/spike-b-wt
    yet; the credential read is `todo!()`.
 2. `rust-toolchain.toml`: the channel is `stable`; upstream pins a Microsoft-internal one.
 3. `Cargo.toml`: `license = "MIT"` added; upstream sets no licence field.
+4. `build.rs`: with `WTA_PRODUCT_NAME` set at build time, that name replaces "Intelligent Terminal"
+   in the helper's texts (all locales). Unset, nothing changes, so upstream's tests still see
+   upstream's strings. smarterterm builds it with `tools/build-wta.sh`, which sets the name.
+5. `src/wt_protocol_events.rs`: outside Windows, events are published through the tool named in
+   `WT_WTCLI_PATH` (as requests already were) instead of a `wtcli.exe` beside the helper. Without
+   this no event of the helper reached the terminal.
 
 ## Building and testing
 
@@ -53,5 +59,8 @@ stubs); **3,025 tests pass, 90 fail, 6 are ignored**. The failing ones are liste
 rules, or a stubbed Win32 call. The licence and source checks pass against the repository's
 `deny.toml` (copy it next to `Cargo.toml` and run `cargo deny check licenses sources`).
 
-It does not talk to smarterterm yet. Upstream reaches its terminal by running `wtcli.exe`; the
-replacement is smarterterm's control socket, which does not exist yet.
+smarterterm runs it as its agent pane (`crates/st-app/src/agent.rs`): one `wta --master` per
+terminal process and one `wta --connect-master` helper per tab, with `WT_WTCLI_PATH` pointing at
+`stctl`, which speaks `wtcli`'s commands over smarterterm's control socket. Still upstream's own
+strings in a few Rust sources (error texts such as "Try restarting Intelligent Terminal"), and the
+helper's hint line names a session-view key (Ctrl+Shift+/) that smarterterm does not bind yet.

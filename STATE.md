@@ -1,5 +1,5 @@
 # STATE — smarterterm (Intelligent Terminal for Ubuntu, GTK4 + Rust)
-Updated: 2026-11-23 · by Claude Code (Fable 5.2)
+Updated: 2026-11-24 · by Claude Code (Fable 5.2)
 
 ## Goal
 A Linux (Ubuntu first) terminal emulator in Rust + GTK4 that matches Microsoft's Intelligent Terminal
@@ -12,23 +12,27 @@ and good integration with Gemini, OpenAI, Claude and Grok. MIT-licensed.
 M1 (one working terminal) is functionally complete and M2 is well under way: `smarterterm` has tabs in
 a Windows-Terminal-style title bar, split panes, a command palette, and profiles, colour schemes and
 key bindings read from a Windows-Terminal-format `settings.json`, and a control socket with the
-`stctl` command-line tool, including an event stream, shell integration for bash and zsh, and a status bar that shows failed commands. 63 tests pass, lints and `cargo deny` clean. Szymon ran the
+`stctl` command-line tool, including an event stream, shell integration for bash and zsh, and a status bar that shows failed commands.
+The agent pane works (start of M5): upstream's chat helper docked under each tab, talking to a real agent
+(Gemini and Claude checked) and offering to look at failed commands. 68 tests pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
-bash all worked for him; the status bar and the WTA vendoring have only been verified on Xvfb. Upstream's agent orchestrator
+bash all worked for him; the status bar and everything about the agent pane have only been verified on Xvfb. Upstream's agent orchestrator
 (WTA) is vendored in `vendor/intelligent-terminal/` and builds and runs on Linux (3,025 of its 3,121
-tests pass), but is not connected to smarterterm yet. Branch `m5-wta-vendor` (off `m2-tabs-panes`),
-all committed; no `main` branch and no remote yet.
+tests pass at the import; not re-run since the two small changes of 2026-11-24). Branch `m5-wta-vendor` (off `m2-tabs-panes`),
+all committed; no `main` branch and no remote yet. Unattended runs are logged in `docs/NIGHT-REPORT.md`,
+with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 
 ## In progress
-- Nothing half-done. Both research spikes have reported.
+- Two background branches from the night of 2026-11-24, to be verified and merged: LaTeX crates
+  (`st-rich`, `stex`, RaTeX) and scrollback search plus prompt navigation in `st-core`.
 
 ## Next
 1. More use of the marks: jump between prompts, `capture-pane --last-prompt` (the engine's zones),
    a tab title that follows OSC 7.
-2. Point the vendored WTA at `stctl` (its `resolve_wtcli_path`), start `wta --master` from the app, and
-   show a helper (`wta --connect-master …`) in a docked pane: the agent pane. Test with
-   `docs/research/spike-b/mock_acp_agent.py` before a real agent.
+2. Agent pane, what is left: Codex not yet tried; the pane on other sides (`agentPanePosition`); the
+   helper's session view and the sidebar; `stctl agent-hook` and `get-settings`; reacting to
+   `agent_state_changed`/`agent_status` events (a busy indicator); Szymon trying it on the real desktop.
 3. Rest of M2: search in scrollback (Ctrl+Shift+F); reload settings when the file changes; a settings
    UI; more actions (select all, clear buffer, rename tab); right-click menu; keep a pane open with a
    message when its program fails (Windows Terminal's `closeOnExit: automatic`).
@@ -45,6 +49,13 @@ all committed; no `main` branch and no remote yet.
 - Is 15-25 MB/s parsing acceptable long-term, or should a faster engine be evaluated behind `st_core::Emulator`?
 
 ## Decisions
+- 2026-11-24 Agent pane: one `wta --master` per terminal process (dies with it, `PR_SET_PDEATHSIG`), one helper
+  per tab in a `TerminalView` under the tab's panes; only the chosen agent is started (`--allowed-agent-ids`).
+- 2026-11-24 The helper does not touch the agents' own configuration unless `agentSessionManagement` is set
+  (default off, `--no-session-management`); the agent is asked about failures only on request unless
+  `autoFixEnabled` is set. Both are defaults taken for Szymon (`docs/OPEN-QUESTIONS.md`).
+- 2026-11-24 The helper shows our name through a build-time option (`WTA_PRODUCT_NAME`, `tools/build-wta.sh`)
+  rather than edits to upstream's 90 locale files; its state goes to `~/.local/state/smarterterm/`.
 - 2026-11-23 Licence is MIT; no code from MIT-incompatible sources — Szymon's instruction. Rule in `CLAUDE.md`,
   enforced by `deny.toml`.
 - 2026-11-23 Language Rust, toolkit GTK4, target Ubuntu — Szymon's instruction.
@@ -106,6 +117,16 @@ all committed; no `main` branch and no remote yet.
 - 2026-11-23 Rust installed with rustup (stable 1.100) at Szymon's approval; apt's newest is 1.89.
 
 ## Gotchas
+- Always build the helper with `tools/build-wta.sh`: a plain `cargo build` there shows upstream's product name.
+- Vendored sources differ in line endings (`build.rs` is CRLF, most are LF): edit them without changing that,
+  or the diff becomes the whole file.
+- The helper publishes events by running the tool in `WT_WTCLI_PATH` (`stctl publish --stdin --existing-only`),
+  one process per event; its log (`~/.local/state/smarterterm/IntelligentTerminal/logs/`, `WTA_LOG=debug`)
+  says so when that fails.
+- Testing a real agent with a scratch `HOME`: make it a custom agent whose command restores the real one,
+  `"acpCustomCommand": "env HOME=/home/szymon gemini --acp"`, so only the agent sees the real credentials.
+- The helper is the authority on a tab's fix state (`autofix_state` events, by tab id); the status bar only
+  falls back to the pane's own last exit code when the helper has said nothing.
 - `wezterm-term` delivers replies (to DA1 etc.) and encoded keys on its own writer thread, after the call
   returns. Tests must wait on a channel, not read a buffer straight after.
 - `Screen::visible_lines()` in `wezterm-term` is test-only; use `phys_range` + `lines_in_phys_range`.
@@ -184,7 +205,10 @@ all committed; no `main` branch and no remote yet.
   tabs, profile menu, `run()` for actions, key lookup), `palette.rs` (command palette), `panes.rs` (pane tree). `cargo run -p st-app [-- -e PROGRAM ARGS]`.
 - `tools/xvfb-shot.sh <display> <seconds> <out.png> [program]` — run on a private Xvfb display and screenshot
   (verified 2026-11-23). Synthetic keys: `python3 -I ~/src/waypointz/tools/xdo.py` with `DISPLAY=:<n>` (XTest; xdotool is not installed).
-- `cargo test --workspace` (63 pass) · `cargo clippy --workspace --all-targets` (clean) · `cargo deny check` (all ok)
+- `crates/st-app/src/agent.rs` — finding and starting `wta` (master and helpers) and their environment;
+  `crates/st-settings/src/agent.rs` — the agent settings and the known agents.
+- `tools/build-wta.sh [--release]` — builds the vendored helper with our product name.
+- `cargo test --workspace` (68 pass) · `cargo clippy --workspace --all-targets` (clean) · `cargo deny check` (all ok)
   · `cargo run --release -p st-core --example throughput` — all verified 2026-11-23.
 - `vendor/intelligent-terminal/` — upstream's WTA: `VENDORED.md` (source, local changes, how to build and test),
   `linux-failing-tests.txt` (the 90 tests still failing on Linux), `tools/wta/` (the crate).
@@ -196,6 +220,10 @@ all committed; no `main` branch and no remote yet.
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-24 Failed commands and the agent: the status bar follows the helper's fix state; Ctrl+Alt+. or a click
+  asks the agent or shows its answer. Verified on Xvfb with the mock agent through the whole sequence.
+- 2026-11-24 Agent pane: upstream's helper docked per tab; chat turns verified on Xvfb with the mock agent, Gemini
+  CLI and Claude (npm adapter). Helper publishing fixed for Linux; our name in the helper's texts.
 - 2026-11-24 Status bar with the error indicator (active pane's last command, from the D mark).
 - 2026-11-24 Shell integration for bash and zsh, injected without touching dotfiles; verified with real shells.
 - 2026-11-24 Event stream: OSC 133 marks, pane and tab lifecycle, published events; `stctl listen`, `publish`,

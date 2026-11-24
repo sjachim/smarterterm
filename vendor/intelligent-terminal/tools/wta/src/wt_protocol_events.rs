@@ -215,11 +215,18 @@ fn execute_publish(
 
 #[cfg(not(test))]
 fn publish_blocking(json_payload: &str) {
+    #[cfg(windows)]
     let exe = std::env::current_exe()
         .ok()
         .and_then(|path| path.parent().map(|directory| directory.join("wtcli.exe")))
         .filter(|path| path.exists())
         .unwrap_or_else(|| std::path::PathBuf::from("wtcli.exe"));
+    // Elsewhere the host names its command-line tool in WT_WTCLI_PATH, as for requests.
+    #[cfg(not(windows))]
+    let exe = std::env::var_os("WT_WTCLI_PATH")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.exists())
+        .unwrap_or_else(|| std::path::PathBuf::from("wtcli"));
     let payload_bytes = json_payload.len();
     let event_method_cache = std::sync::OnceLock::new();
     let event_method = || {

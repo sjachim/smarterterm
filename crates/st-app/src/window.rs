@@ -37,6 +37,50 @@ thread_local! {
     /// Titles given to tabs when they were opened (`stctl new-tab -n`), by tab id. Such a title
     /// stays until a program in the tab sets one.
     static GIVEN_TITLES: RefCell<std::collections::HashMap<u32, String>> = RefCell::new(std::collections::HashMap::new());
+    /// What the agent helper last reported about a failed command, by tab id.
+    static FIX_STATES: RefCell<std::collections::HashMap<u32, FixState>> = RefCell::new(std::collections::HashMap::new());
+}
+
+/// Where the agent helper stands with a tab's failed command: its `autofix_state` event.
+#[derive(Clone, Debug, PartialEq)]
+enum FixState {
+    /// A command failed; the agent has not been asked yet.
+    Detected { pane: String, summary: String },
+    /// The agent is working on it.
+    Pending { summary: String },
+    /// The agent's answer is waiting in the agent pane, which is not showing.
+    Review,
+}
+
+/// An event a tool sent through the control socket. The agent helper reports the state of its
+/// work on a failed command this way; the status bar shows it.
+pub(crate) fn on_event(event: &serde_json::Value) {
+    if event["method"].as_str() != Some("autofix_state") {
+        return;
+    }
+    let params = &event["params"];
+    let Some(tab) = params["tab_id"].as_str().and_then(|id| id.parse::<u32>().ok()) else { return };
+    let text = |key: &str| params[key].as_str().unwrap_or_default().to_string();
+    let state = match params["state"].as_str() {
+        Some("detected") => Some(FixState::Detected { pane: text("pane_id"), summary: text("summary") }),
+        Some("pending") => Some(FixState::Pending { summary: text("summary") }),
+        Some("review") => Some(FixState::Review),
+        _ => None,
+    };
+    FIX_STATES.with_borrow_mut(|states| match state {
+        Some(state) => states.insert(tab, state),
+        None => states.remove(&tab),
+    });
+    for window in windows() {
+        refresh_status(&window.tabs);
+    }
+}
+
+/// Forget what the helper said about a tab: the tab or its helper is gone.
+fn clear_fix_state(tabs: &adw::TabView, tab: u32) {
+    if FIX_STATES.with_borrow_mut(|states| states.remove(&tab)).is_some() {
+        refresh_status(tabs);
+    }
 }
 
 /// The windows that are open now.
@@ -92,6 +136,7 @@ window.smarterterm .agent-pane { border-top: 2px solid #0078d4; }
 window.smarterterm .statusbar { background: #0c0c0c; border-top: 1px solid #2b2b2b; min-height: 28px; padding: 0 10px; }
 window.smarterterm .statusbar label { font-size: 0.9em; }
 window.smarterterm .statusbar .failed { color: #f9c23c; }
+window.smarterterm .statusbar button { min-height: 22px; padding: 0 6px; margin: 2px 0; }
 window.smarterterm .palette { background: #2c2c2c; border: 1px solid #454545; border-radius: 8px;
   padding: 8px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.6); }
 window.smarterterm .palette list { background: transparent; }
@@ -271,16 +316,54 @@ pub(crate) fn new_terminal(tabs: &adw::TabView, command: &Command, options: &Ter
     Some(pane)
 }
 
-/// Show in the status bar how the last command of the active pane ended: a warning with the
-/// exit code if it failed, nothing otherwise.
+/// Show in the status bar where the selected tab stands with a failed command: what the agent
+/// helper reports if it is running, otherwise a warning with the exit code of the active pane's
+/// last command if that failed. Nothing when all is well, or when error detection is off.
 fn refresh_status(tabs: &adw::TabView) {
     let Some(root) = tabs.root() else { return };
     let Some(bar) = find_named(root.upcast_ref(), "st-statusbar") else { return };
-    let (Some(icon), Some(text)) = (find_named(&bar, "st-status-icon"), find_named(&bar, "st-status-text")) else { return };
+    let (Some(pill), Some(icon), Some(text)) =
+        (find_named(&bar, "st-status-pill"), find_named(&bar, "st-status-icon"), find_named(&bar, "st-status-text"))
+    else {
+        return;
+    };
+    let settings = windows().into_iter().find(|w| &w.tabs == tabs).map(|w| w.settings);
+    let detection = settings.as_ref().is_none_or(|settings| settings.agent.error_detection);
+    let key = settings
+        .as_ref()
+        .and_then(|settings| settings.key_bindings.chord_for(&Action::TriggerAutofix).map(KeyChord::label))
+        .unwrap_or_default();
+    let with_key = |what: &str| if key.is_empty() { String::new() } else { format!(" · {key} {what}") };
+
+    let tab = tabs.selected_page().and_then(|page| pane_root(&page)).map(|root| tab_id(&root));
+    let fix = tab.and_then(|tab| FIX_STATES.with_borrow(|states| states.get(&tab).cloned()));
     let failure = active_pane(tabs).and_then(|pane| pane.last_command_exit_code()).filter(|code| *code != 0);
-    icon.set_visible(failure.is_some());
+    let shown = match (fix, failure) {
+        _ if !detection => None,
+        (Some(FixState::Detected { summary, .. }), _) => {
+            Some(("dialog-warning-symbolic", format!("{summary}{}", with_key("asks the agent")), true))
+        }
+        (Some(FixState::Pending { summary }), _) => {
+            Some(("emblem-synchronizing-symbolic", format!("The agent is looking at it: {summary}"), false))
+        }
+        (Some(FixState::Review), _) => {
+            Some(("emblem-ok-symbolic", format!("The agent has an answer{}", with_key("shows it")), false))
+        }
+        (None, Some(code)) => {
+            Some(("dialog-warning-symbolic", format!("Command failed (exit {code}){}", with_key("asks the agent")), true))
+        }
+        (None, None) => None,
+    };
+    pill.set_visible(shown.is_some());
+    let Some((icon_name, label, failed)) = shown else { return };
+    for widget in [&icon, &text] {
+        if failed { widget.add_css_class("failed") } else { widget.remove_css_class("failed") }
+    }
+    if let Ok(icon) = icon.downcast::<gtk::Image>() {
+        icon.set_icon_name(Some(icon_name));
+    }
     if let Ok(text) = text.downcast::<gtk::Label>() {
-        text.set_label(&failure.map(|code| format!("Command failed (exit {code})")).unwrap_or_default());
+        text.set_label(&label);
     }
 }
 
@@ -481,9 +564,14 @@ const AGENT_PANE_ROWS: i32 = 12;
 fn toggle_agent_pane(ctx: &Ctx) {
     let Some(page) = ctx.tabs.selected_page() else { return };
     let Ok(container) = page.child().downcast::<gtk::Paned>() else { return };
+    let Some(root) = pane_root(&page) else { return };
     if let Some(pane) = agent_pane(&page) {
         let show = !pane.is_visible();
         pane.set_visible(show);
+        // The helper keeps track of whether its pane shows: an answer that arrives while it is
+        // hidden is announced in the status bar instead.
+        let (tab, window) = (tab_id(&root).to_string(), window_id(&ctx.tabs).to_string());
+        crate::control::emit("set_agent_state", json!({ "tab_id": tab, "window_id": window, "pane_open": show }));
         if show {
             panes::focus_later(&pane);
         } else if let Some(shell) = active_pane(&ctx.tabs) {
@@ -491,7 +579,6 @@ fn toggle_agent_pane(ctx: &Ctx) {
         }
         return;
     }
-    let Some(root) = pane_root(&page) else { return };
     let command = match crate::agent::chat_command(&ctx.settings, tab_id(&root), window_id(&ctx.tabs)) {
         Ok(command) => command,
         Err(message) => {
@@ -509,6 +596,7 @@ fn toggle_agent_pane(ctx: &Ctx) {
         }
     };
     pane.add_css_class(AGENT_PANE);
+    let tab = tab_id(&root);
     // The helper ending (the agent could not start, or it was closed) takes its pane away.
     pane.connect_exited(glib::clone!(
         #[weak]
@@ -520,6 +608,7 @@ fn toggle_agent_pane(ctx: &Ctx) {
                 root.set_focus(gtk::Widget::NONE);
             }
             container.set_end_child(gtk::Widget::NONE);
+            clear_fix_state(&tabs, tab);
             if let Some(shell) = active_pane(&tabs) {
                 panes::focus_later(&shell);
             }
@@ -549,15 +638,39 @@ fn focus_agent_pane(ctx: &Ctx) {
     }
 }
 
-/// Open the agent pane and ask it to diagnose the terminal (`/fix`).
+/// Ask the agent about the failed command, or show what it found. What that takes depends on
+/// where the helper stands: told of a failure it has not looked at, it is asked to; with an
+/// answer ready or in the making, its pane is shown; and with no helper running or nothing
+/// reported, the pane is opened and asked to diagnose the terminal (`/fix`).
 fn trigger_autofix(ctx: &Ctx) {
     let Some(page) = ctx.tabs.selected_page() else { return };
-    if !agent_pane(&page).is_some_and(|pane| pane.is_visible()) {
-        toggle_agent_pane(ctx);
+    let Some(root) = pane_root(&page) else { return };
+    let tab = tab_id(&root);
+    let showing = agent_pane(&page).is_some_and(|pane| pane.is_visible());
+    match FIX_STATES.with_borrow(|states| states.get(&tab).cloned()) {
+        Some(FixState::Detected { pane, .. }) => {
+            let window = window_id(&ctx.tabs).to_string();
+            crate::control::emit(
+                "autofix_execute_from_detected",
+                json!({ "pane_id": pane, "tab_id": tab.to_string(), "window_id": window }),
+            );
+        }
+        Some(FixState::Pending { .. } | FixState::Review) => {
+            if !showing {
+                toggle_agent_pane(ctx);
+            }
+        }
+        None => {
+            // A helper that is just starting needs a moment to draw its prompt before it can
+            // be typed into.
+            let delay = if agent_pane(&page).is_some() { 100 } else { 1500 };
+            if !showing {
+                toggle_agent_pane(ctx);
+            }
+            let Some(pane) = agent_pane(&page) else { return };
+            glib::timeout_add_local_once(std::time::Duration::from_millis(delay), move || pane.send_text("/fix\r"));
+        }
     }
-    let Some(pane) = agent_pane(&page) else { return };
-    // Give a helper that has just started a moment to draw its prompt before typing into it.
-    glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || pane.send_text("/fix\r"));
 }
 
 /// Carry out an action. Returns whether it applied; a key whose action does not apply right now
@@ -719,15 +832,18 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         .css_classes(["flat"])
         .build();
     status.append(&agent_button);
-    status.append(
-        &gtk::Image::builder()
-            .icon_name("dialog-warning-symbolic")
-            .name("st-status-icon")
-            .css_classes(["failed"])
-            .visible(false)
-            .build(),
-    );
-    status.append(&gtk::Label::builder().name("st-status-text").css_classes(["failed"]).build());
+    // The error indicator is a button: pressing it asks the agent about the failure.
+    let pill_content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    pill_content.append(&gtk::Image::builder().icon_name("dialog-warning-symbolic").name("st-status-icon").build());
+    pill_content.append(&gtk::Label::builder().name("st-status-text").build());
+    let pill = gtk::Button::builder()
+        .child(&pill_content)
+        .name("st-status-pill")
+        .css_classes(["flat", "pill"])
+        .focus_on_click(false)
+        .visible(false)
+        .build();
+    status.append(&pill);
 
     let layout = adw::ToolbarView::new();
     layout.add_top_bar(&title_bar);
@@ -770,6 +886,7 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         let closed = pane_root(page).map_or(0, |root| tab_id(&root));
         crate::control::emit("tab_closed", json!({ "tab_id": closed.to_string(), "window_id": window_id(tabs).to_string() }));
         GIVEN_TITLES.with_borrow_mut(|titles| titles.remove(&closed));
+        FIX_STATES.with_borrow_mut(|states| states.remove(&closed));
         for pane in panes::terminals(&page.child()) {
             pane.kill();
         }
@@ -795,6 +912,7 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
             window.set_title(Some(&page.title()));
             let selected = pane_root(&page).map_or(0, |root| tab_id(&root));
             crate::control::emit("tab_changed", json!({ "tab_id": selected.to_string(), "window_id": window_id(tabs).to_string() }));
+            refresh_status(tabs);
             let terminals = panes::terminals(&page.child());
             if !terminals.iter().any(|pane| pane.has_focus())
                 && let Some(pane) = active_pane(tabs)
@@ -847,6 +965,11 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         #[weak]
         ctx,
         move |_| toggle_agent_pane(&ctx)
+    ));
+    pill.connect_clicked(glib::clone!(
+        #[weak]
+        ctx,
+        move |_| trigger_autofix(&ctx)
     ));
 
     // Bound keys are looked at before the terminal sees them.

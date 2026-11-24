@@ -75,7 +75,24 @@ fn environment(stctl: &Path) -> Vec<(String, String)> {
     if let Some(socket) = crate::control::socket() {
         env.push((st_proto::SOCKET_ENV.to_string(), socket.to_string_lossy().into_owned()));
     }
+    // `wta` keeps its logs and state under the directory Windows names in LOCALAPPDATA, and
+    // falls back to a shared directory in /tmp without it. Give it ours.
+    if std::env::var_os("LOCALAPPDATA").is_none()
+        && let Some(state) = state_dir()
+    {
+        env.push(("LOCALAPPDATA".to_string(), state.to_string_lossy().into_owned()));
+    }
     env
+}
+
+/// Where smarterterm keeps state that is not configuration: `$XDG_STATE_HOME/smarterterm`,
+/// by default `~/.local/state/smarterterm`.
+fn state_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))?;
+    Some(base.join("smarterterm"))
 }
 
 /// The options that name the agent, shared by the master and its helpers.
@@ -134,7 +151,9 @@ pub fn chat_command(settings: &Settings, tab_id: u32, window_id: u64) -> Result<
     let mut args = vec!["--connect-master".to_string(), master];
     args.extend(agent_arguments(&agent));
     args.extend(["--owner-tab-id".into(), tab_id.to_string(), "--owner-window-id".into(), window_id.to_string()]);
-    if !settings.agent.error_detection {
+    // Without this the helper asks the agent about every failed command by itself; with it, it
+    // only reports the failure and waits to be asked.
+    if !settings.agent.auto_fix || !settings.agent.error_detection {
         args.push("--no-autofix".into());
     }
     let mut command = Command::new(wta.to_string_lossy()).args(args);

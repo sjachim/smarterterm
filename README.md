@@ -8,15 +8,19 @@ which is a Windows-only fork of Windows Terminal.
 kitty and sixel protocols), keyboard input with input methods and compose sequences, mouse
 selection, copy and paste, mouse support for programs such as vim, scrollback, zoom and resize work.
 Profiles, colour schemes and key bindings come from a Windows-Terminal-style `settings.json`, and
-there is a command palette. A settings UI and all agent features are still to come. Background and plan:
+there is a command palette. The agent pane is there too: a chat with Claude, Codex, Gemini or
+another agent, docked under the terminal, that knows what is on screen and can be asked about a
+failed command. A settings UI, the sidebar and agent session management are still to come. Background and plan:
 [docs/research/initial-research.md](docs/research/initial-research.md).
 
 ![Test pattern rendered by smarterterm](docs/screenshots/m1-test-pattern.png)
 ![Inline images through three protocols](docs/screenshots/m1-inline-images.png)
 ![Two tabs, the second split into three panes](docs/screenshots/m2-tabs-panes.png)
+![The agent pane answering, with the error indicator in the status bar](docs/screenshots/m5-agent-pane-gemini.png)
 
 ```bash
 sudo apt install libgtk-4-dev libadwaita-1-dev build-essential
+cargo build --release -p stctl && tools/build-wta.sh --release   # for the agent pane
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
@@ -40,8 +44,32 @@ Keys are Windows Terminal's defaults, and can be changed in the settings file:
 | Ctrl+Plus / Ctrl+Minus / Ctrl+0 | Font size up / down / reset |
 | Shift+PageUp/PageDown, Ctrl+Shift+Home/End | Scroll the history |
 | Ctrl+Shift+, | Open the settings file (created from a template if missing) |
+| Ctrl+Shift+. | Show or hide the agent pane (also the button at the left of the status bar) |
+| Ctrl+Shift+I | Move the keyboard between the agent pane and the terminal |
+| Ctrl+Alt+. | Ask the agent about the failed command, or show its answer (also a click on the warning) |
 
 New tabs and panes start in the directory of the pane you were in. A pane closes when its program exits.
+
+## The agent pane
+
+Ctrl+Shift+. opens a chat with an AI agent under the terminal of the current tab. Each tab has its
+own conversation; hiding the pane keeps it. The agent is given what the terminal shows, so "what
+failed?" needs no copying. The pane is upstream's own chat program (`wta`, vendored in
+`vendor/intelligent-terminal/` and ported to Linux), talking to the agent over the Agent Client
+Protocol and to smarterterm through `stctl`.
+
+| Setting | Meaning |
+|---|---|
+| `"acpAgent"` | `"claude"`, `"codex"`, `"gemini"`, `"copilot"`, `"opencode"`, or `"custom:<name>"`. Without it, the first of these found installed. Claude and Codex run through their ACP adapters with `npx`. |
+| `"acpCustomCommand"` | The command line of a custom agent that speaks ACP on its standard input and output. |
+| `"acpModel"` | Passed to the agent as `--model`; not tried with a real agent yet. |
+| `"autoErrorDetectionEnabled"` | `true` (default): a failed command shows a warning in the status bar. |
+| `"autoFixEnabled"` | `false` (default): the agent is asked about a failure only when you press Ctrl+Alt+. or click the warning. `true`: it is asked about every failed command by itself. |
+| `"agentSessionManagement"` | `false` (default). `true` lets the helper install its hooks into the agents' own configuration (`~/.claude`, `~/.codex`, `~/.gemini`) to track their sessions. |
+
+Failures are noticed through shell integration (below), so this works in bash and zsh, and in fish
+and nushell, which emit the marks themselves. Checked so far with Gemini CLI 0.68 and with Claude
+through `@agentclientprotocol/claude-agent-acp`, on a private test display.
 
 ## Controlling it from the command line
 
@@ -119,8 +147,7 @@ Mouse in a terminal:
 Planned:
 
 - Windows-Terminal-style tabs, panes, profiles, colour schemes, command palette and `settings.json`
-- Docked agent pane speaking the Agent Client Protocol (Claude, Codex, Gemini, Copilot, OpenCode, custom)
-- Sidebar with tab and agent status, error detection with suggested fixes, agent session management
+- Sidebar with tab and agent status, agent session management, the agent pane on other sides
 - Modern terminal features: 24-bit colour, full Unicode, inline images (iTerm2, kitty, sixel),
   hyperlinks, shell integration, clipboard and drag and drop
 - Session persistence: built-in detach/attach, tmux control-mode integration, GNU screen discovery

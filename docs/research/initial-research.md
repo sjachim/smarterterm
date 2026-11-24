@@ -853,11 +853,41 @@ fish (4.0 and later) and nushell emit the marks themselves (unverified here: nei
 Not covered: login bash (`bash -l`), shells started inside the session (`ssh`, `sudo -i`, a nested
 shell), and prompts that are rebuilt by a framework after ours ran.
 
-Still missing for WTA: `agent-hook`, `get-settings`, `--last-prompt` capture by prompt marks, the
-terminal reacting to the events WTA publishes (agent status, the autofix bar), and agent panes as such. Security is by file permissions only for now: any process of the user can
+Still missing for WTA: `agent-hook`, `get-settings`, `--last-prompt` capture by prompt marks, and
+the terminal reacting to the agent-status events WTA publishes (section 19.4 covers the agent pane
+and the autofix bar). Security is by file permissions only for now: any process of the user can
 read panes and type into them. Per-pane capabilities and a peer-credential check are planned
 (section 11.4). Unix socket paths are limited to about 107 bytes; a longer `XDG_RUNTIME_DIR` leaves
 the terminal without a control socket, with a message on stderr.
+
+### 19.4 The agent pane (2026-11-24)
+
+Upstream's chat helper runs docked under each tab's panes.
+
+- **Processes**: one `wta --master <name>` per smarterterm process, started on first use with
+  `PR_SET_PDEATHSIG` so it cannot outlive the terminal, and one `wta --connect-master <name>
+  --owner-tab-id T --owner-window-id W` per tab, running in an ordinary `TerminalView` that is the
+  end child of the tab's vertical `GtkPaned`. The master gets `--allowed-agent-ids <chosen>` and,
+  unless `agentSessionManagement` is on, `--no-session-management`: by default it would start every
+  agent it finds, download their adapters and install hooks into `~/.claude`, `~/.codex`, `~/.gemini`.
+- **Reaching the terminal**: `WT_COM_CLSID` (any value marks "inside the terminal"),
+  `WT_WTCLI_PATH` = `stctl`, `SMARTERTERM_SOCKET`. Requests and the event listener worked unchanged;
+  publishing needed a two-line change in the vendored crate (it looked for `wtcli.exe` beside itself).
+- **Agents** (`st-settings/src/agent.rs`): Windows Terminal-style keys `acpAgent`, `acpCustomCommand`,
+  `acpModel`; Claude and Codex through their npm ACP adapters, Gemini, Copilot and OpenCode natively.
+- **Failed commands**: the helper hears `vt_sequence` events (`osc:133;D;<code>`) and publishes
+  `autofix_state` (`detected`, `pending`, `review`, `cleared`) per tab; the status bar shows that
+  state, falling back to its own reading of the last exit code when no helper runs. Ctrl+Alt+. or a
+  click sends `autofix_execute_from_detected`, or shows the pane when an answer waits. Showing and
+  hiding the pane is reported with `set_agent_state {pane_open}`, which is how the helper decides
+  between answering in the pane and announcing `review`. `--no-autofix` unless `autoFixEnabled`.
+- **Verified on Xvfb**: a chat turn carrying the terminal's contents with the mock agent, with
+  Gemini CLI 0.68 (`gemini --acp`) and with Claude (`npx @agentclientprotocol/claude-agent-acp@0.65.0`);
+  the whole failed-command sequence with the mock agent (`docs/screenshots/m5-fix-flow-mock.png`);
+  no `wta` process left after `kill -9` of the terminal.
+- **Not done**: the pane on other sides (`agentPanePosition`), the helper's session view, `agent-hook`
+  and `get-settings` in `stctl` (needed for hooks and for custom model providers). `acpModel` is passed
+  to the agent as `--model` but has not been tried with a real agent.
 
 ## 20. Sources
 

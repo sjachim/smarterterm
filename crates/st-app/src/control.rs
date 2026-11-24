@@ -129,15 +129,6 @@ fn serve(stream: UnixStream, requests: async_channel::Sender<(Request, std::sync
                 }
                 return;
             }
-            Ok(request) if request.method == "send_event" => {
-                let outcome = if request.params.is_object() {
-                    publish(&request.params);
-                    Ok(json!({ "ok": true }))
-                } else {
-                    Err("send_event needs the event as a JSON object".to_string())
-                };
-                Response::from(request.id, outcome)
-            }
             Ok(request) => {
                 let (reply, answer) = std::sync::mpsc::channel();
                 let id = request.id;
@@ -335,6 +326,17 @@ fn created(window: &WindowHandle, pane: &TerminalView) -> Value {
 
 fn handle(method: &str, params: &Value) -> Outcome {
     match method {
+        // An event from a tool (the agent helper, mostly): subscribers get it, and so does the
+        // window, which shows some of them.
+        "send_event" => {
+            if !params.is_object() {
+                return Err("send_event needs the event as a JSON object".to_string());
+            }
+            publish(params);
+            window::on_event(params);
+            Ok(json!({ "ok": true }))
+        }
+
         "get_capabilities" => Ok(json!(st_proto::METHODS)),
 
         "list_windows" => Ok(Value::Array(

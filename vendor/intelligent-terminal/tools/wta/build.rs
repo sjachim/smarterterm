@@ -142,13 +142,18 @@ fn generate_locale_backends(manifest_dir: &Path, out_dir: &Path) {
         generated.push_str(&format!("{key:?},\n"));
     }
     generated.push_str("];\nstatic LOCALE_TRANSLATIONS: &[(&str, &[Option<&str>])] = &[\n");
+    // smarterterm: a host other than upstream's shows its own product name in the helper's
+    // texts. Opt-in at build time, so upstream's builds and tests are unchanged without it.
+    println!("cargo:rerun-if-env-changed=WTA_PRODUCT_NAME");
+    let product_name = std::env::var("WTA_PRODUCT_NAME").ok().filter(|name| !name.is_empty());
     for (locale, translations) in &catalog {
         generated.push_str(&format!("({locale:?}, &[\n"));
         for key in &keys {
-            generated.push_str(&format!(
-                "{:?},\n",
-                translations.get(*key).map(String::as_str)
-            ));
+            let text = translations.get(*key).map(|text| match &product_name {
+                Some(name) => text.replace("Intelligent Terminal", name),
+                None => text.clone(),
+            });
+            generated.push_str(&format!("{:?},\n", text.as_deref()));
         }
         generated.push_str("]),\n");
     }
