@@ -257,6 +257,11 @@ if command -v tmux >/dev/null; then
     check "a split is made by tmux" is "$(tm list-panes -a | wc -l)" 2
     x type "echo in-the-new-pane" key Return sleep 0.8
     check "the keyboard follows tmux to the new pane" sh -c "tmux -S '$work/tmux.sock' capture-pane -p -t %1 | grep -q in-the-new-pane"
+    # The divider between the two panes is where the left one ends (the window is 900 pixels wide).
+    left=$(tm list-panes -F '#{pane_width}' | head -1); whole=$(tm list-windows -F '#{window_width}' | head -1)
+    at=$((left * 900 / whole + 4))
+    x move $at 300 sleep 0.2 down 1 sleep 0.2 move $((at - 60)) 300 sleep 0.1 move $((at - 150)) 300 sleep 0.3 up 1 sleep 1.5
+    check "dragging the divider resizes the panes in tmux" sh -c "[ \$(tmux -S '$work/tmux.sock' list-panes -F '#{pane_width}' | head -1) -lt $((left - 5)) ]"
     shot tmux
     tm new-window -d; sleep 1.5
     check "a window made elsewhere appears as a tab" is "$(count tabs)" $((tabs_before + 2))

@@ -22,6 +22,11 @@ Szymon answered "Yes, carry on" to settings window rows and tmux extras.
   keyboard. A profile picked from the new-tab menu still opens an ordinary tab. Two smoke
   checks (54 in all), on a private tmux server.
 
+- **tmux: dragging a divider resizes the panes.** Before, the divider moved on screen and tmux
+  was not told. Now letting go asks tmux for the new size and tmux's answer is what shows.
+  Verified on a private display (a pane of 50 columns dragged 180 pixels became 29 in tmux,
+  with a third pane split off afterwards laid out correctly); smoke check added (55 in all).
+
 ## Afternoon run, 2026-11-24 from 14:30
 
 Szymon said "continue working"; his own window (started 11:43) has been idle since 11:47 and is

@@ -207,6 +207,17 @@ pub fn resize_pane(pane: PaneId, cols: u32, rows: u32) -> String {
     format!("resize-pane -t {pane} -x {cols} -y {rows}")
 }
 
+/// Ask for a pane to be this many cells wide, its height left alone: what moving the divider at
+/// its right edge means. tmux moves that edge (the left one for the last pane of a row).
+pub fn resize_pane_width(pane: PaneId, cols: u32) -> String {
+    format!("resize-pane -t {pane} -x {cols}")
+}
+
+/// Ask for a pane to be this many cells high, its width left alone.
+pub fn resize_pane_height(pane: PaneId, rows: u32) -> String {
+    format!("resize-pane -t {pane} -y {rows}")
+}
+
 /// Tell tmux how many cells this client has room for (`refresh-client -C`).
 ///
 /// A control-mode client has no size until it says so, and does not take part in sizing
@@ -393,6 +404,8 @@ mod tests {
             "rename-window -t @1 -- '##(reboot) ##{pane_id}'"
         );
         assert_eq!(resize_pane(PaneId(4), 80, 24), "resize-pane -t %4 -x 80 -y 24");
+        assert_eq!(resize_pane_width(PaneId(4), 33), "resize-pane -t %4 -x 33");
+        assert_eq!(resize_pane_height(PaneId(4), 7), "resize-pane -t %4 -y 7");
         assert_eq!(client_size(120, 40), "refresh-client -C 120x40");
         assert_eq!(window_size(WindowId(1), Some((60, 15))), "refresh-client -C @1:60x15");
         assert_eq!(window_size(WindowId(1), None), "refresh-client -C @1:");

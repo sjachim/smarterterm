@@ -525,7 +525,7 @@ fn build(client: &mut Client, tabs: &adw::TabView, layout: &Layout) -> gtk::Widg
                 } else {
                     child.height as f32 * cell_height
                 };
-                gtk::Paned::builder()
+                let paned = gtk::Paned::builder()
                     .orientation(orientation)
                     .start_child(&widget)
                     .end_child(&after)
@@ -534,12 +534,61 @@ fn build(client: &mut Client, tabs: &adw::TabView, layout: &Layout) -> gtk::Widg
                     .shrink_start_child(false)
                     .shrink_end_child(false)
                     .position(cells.ceil() as i32)
-                    .build()
-                    .upcast()
+                    .build();
+                if let Some(first) = child.panes().first() {
+                    let horizontal = orientation == gtk::Orientation::Horizontal;
+                    let (cell, now) = if horizontal { (cell_width, child.width) } else { (cell_height, child.height) };
+                    follow_divider(&paned, first.pane, horizontal, cell, now);
+                }
+                paned.upcast()
             }
         });
     }
     rest.unwrap_or_else(|| gtk::Box::new(orientation, 0).upcast())
+}
+
+/// When the user has dragged a divider, ask tmux to resize the pane before it (`pane`, now
+/// `cells` wide or high, a cell being `cell` pixels) to where the divider was let go. tmux
+/// answers with a new layout, which is what then shows; a move of less than a cell goes back.
+///
+/// Only a drag counts, from button press to release: the position also changes when GTK fits
+/// the divider into a window that is too small, and telling tmux of that would never end.
+fn follow_divider(paned: &gtk::Paned, pane: PaneId, horizontal: bool, cell: f32, cells: u32) {
+    let pressed_at = std::rc::Rc::new(std::cell::Cell::new(None::<i32>));
+    let events = gtk::EventControllerLegacy::new();
+    // On the way down: the press and release are the divider's own, or an inner divider's.
+    events.set_propagation_phase(gtk::PropagationPhase::Capture);
+    events.connect_event(glib::clone!(
+        #[weak]
+        paned,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |_, event| {
+            match event.event_type() {
+                gtk::gdk::EventType::ButtonPress => pressed_at.set(Some(paned.position())),
+                gtk::gdk::EventType::ButtonRelease => {
+                    if let Some(before) = pressed_at.take()
+                        && paned.position() != before
+                    {
+                        let wanted = ((paned.position() as f32 / cell).round() as u32).max(1);
+                        if wanted == cells {
+                            paned.set_position((cells as f32 * cell).ceil() as i32);
+                        } else {
+                            let command = if horizontal { commands::resize_pane_width(pane, wanted) } else { commands::resize_pane_height(pane, wanted) };
+                            CLIENT.with_borrow(|client| {
+                                if let Some(client) = client.as_ref() {
+                                    client.handle.send(&command).ok();
+                                }
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            }
+            glib::Propagation::Proceed
+        }
+    ));
+    paned.add_controller(events);
 }
 
 /// The tab of a tmux window that has closed goes; when the last one goes, so does the client.
