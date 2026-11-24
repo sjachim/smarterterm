@@ -41,8 +41,13 @@ impl Slot {
 /// A `Paned` that loses its focused child while the window's focus points somewhere it cannot
 /// account for logs a warning; with no focus at all there is nothing to account for. The caller
 /// gives the focus to the right pane afterwards.
+///
+/// Only when the focus is inside the pane's own tab. The tree of a tab in the background can
+/// change (its program ends, say) while the keyboard is in another tab, and that focus is not
+/// in the way: taking it would leave the window with none and nobody to give it back.
 fn drop_focus(pane: &TerminalView) {
-    if let Some(root) = pane.root() {
+    let (Some(root), Some(tab)) = (pane.root(), root_of(pane)) else { return };
+    if root.focus().is_some_and(|focus| focus.is_ancestor(&tab)) {
         root.set_focus(gtk::Widget::NONE);
     }
 }

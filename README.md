@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session && tools/build-wta.sh --release   #
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 49 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 52 checks
 ```
 
 To have it in the applications menu, `tools/install-local.sh` copies the release programs into
@@ -35,7 +35,7 @@ Keys are Windows Terminal's defaults, and can be changed in the settings file:
 
 | Keys | Action |
 |---|---|
-| Ctrl+Shift+P | Command palette: type to find any action, Enter to run it |
+| Ctrl+Shift+P | Command palette: type to find any action, Enter to run it; `?` and a task hands the task to the agent in a new tab |
 | Ctrl+Shift+T / Ctrl+Shift+N | New tab / new window |
 | Ctrl+Shift+1 … 9 | New tab with that profile (also the menu next to "+") |
 | Ctrl+Shift+W | Close the pane; the last pane closes its tab |
@@ -97,6 +97,14 @@ there). Elsewhere it still explains the failure, but says the tool is unavailabl
 appears; smarterterm says so when the agent pane is opened in such a folder.
 
 ![Gemini's suggestion for a mistyped command, ready to run](docs/screenshots/m5-fix-flow-gemini.png)
+
+A task can also go to the agent's own program, in a tab of its own behind the one you are in:
+open the command palette and type `?` and the task (`?why does the build fail`). The agent
+(`"acpAgent"`, or the first of Claude, Codex, Gemini and Grok that is installed) starts in the
+folder your pane is in, with the task as its first prompt; nothing of the pane's contents is
+sent along. The tab is named by the task and stays for you to go and look.
+
+![A task typed after a question mark in the command palette](docs/screenshots/palette-task.png)
 
 The right end of the status bar names the tab's agent, its version and model, and, for agents
 that report it, how full the model's context is and what the session has cost so far.

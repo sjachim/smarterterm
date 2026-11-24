@@ -12,6 +12,7 @@ use st_settings::{Action, Settings};
 const VISIBLE_ROWS: i32 = 10;
 
 type RunCallback = Box<dyn Fn(Action)>;
+type AskCallback = Box<dyn Fn(&str)>;
 
 pub struct CommandPalette {
     /// The floating box; shown and hidden as a whole.
@@ -23,7 +24,14 @@ pub struct CommandPalette {
     /// The actions behind the rows currently listed, in row order.
     listed: RefCell<Vec<Action>>,
     on_run: RefCell<Option<RunCallback>>,
+    on_ask: RefCell<Option<AskCallback>>,
     on_close: RefCell<Option<Box<dyn Fn()>>>,
+}
+
+/// The task in what was typed, when it starts with a question mark: `?why does this fail`
+/// is not a search for a command but something to hand to the agent.
+fn task_of(query: &str) -> Option<&str> {
+    query.trim_start().strip_prefix('?').map(str::trim)
 }
 
 /// Whether every word of `query` occurs in `title`, ignoring case.
@@ -36,7 +44,7 @@ impl CommandPalette {
     pub fn new(settings: &Settings) -> Rc<Self> {
         let entries = RefCell::new(Self::entries_for(settings));
 
-        let entry = gtk::Entry::builder().placeholder_text("Type a command").build();
+        let entry = gtk::Entry::builder().placeholder_text("Type a command, or ? and a task for the agent").build();
         let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Browse).build();
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -64,6 +72,7 @@ impl CommandPalette {
             entries,
             listed: RefCell::new(Vec::new()),
             on_run: RefCell::new(None),
+            on_ask: RefCell::new(None),
             on_close: RefCell::new(None),
         });
 
@@ -134,6 +143,11 @@ impl CommandPalette {
         self.on_run.replace(Some(Box::new(f)));
     }
 
+    /// Call `f` with the task the user typed after a question mark. The palette has closed by then.
+    pub fn connect_ask(&self, f: impl Fn(&str) + 'static) {
+        self.on_ask.replace(Some(Box::new(f)));
+    }
+
     /// Call `f` when the palette closes, so the focus can go back to the terminal.
     pub fn connect_closed(&self, f: impl Fn() + 'static) {
         self.on_close.replace(Some(Box::new(f)));
@@ -165,6 +179,16 @@ impl CommandPalette {
         let query = self.entry.text();
         self.list.remove_all();
         let mut listed = Vec::new();
+        // A task for the agent is not looked up among the commands: one row says what Enter does.
+        if task_of(&query).is_some() {
+            let row = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(12).build();
+            row.append(&gtk::Label::builder().label("Hand this task to the agent, in a new tab").xalign(0.0).hexpand(true).build());
+            row.append(&gtk::Label::builder().label("Enter").css_classes(["dim-label"]).build());
+            self.list.append(&row);
+            self.listed.replace(listed);
+            self.list.select_row(self.list.row_at_index(0).as_ref());
+            return;
+        }
         for (action, title, key) in self.entries.borrow().iter() {
             if !matches(title, &query) {
                 continue;
@@ -195,6 +219,14 @@ impl CommandPalette {
     }
 
     fn run_selected(&self) {
+        let query = self.entry.text();
+        if let Some(task) = task_of(&query) {
+            self.close();
+            if let Some(f) = self.on_ask.borrow().as_ref() {
+                f(task);
+            }
+            return;
+        }
         let action = self
             .list
             .selected_row()
@@ -208,7 +240,15 @@ impl CommandPalette {
 
 #[cfg(test)]
 mod tests {
-    use super::matches;
+    use super::{matches, task_of};
+
+    #[test]
+    fn a_question_mark_starts_a_task_for_the_agent() {
+        assert_eq!(task_of("?why does the build fail"), Some("why does the build fail"));
+        assert_eq!(task_of("  ? tidy up  "), Some("tidy up"));
+        assert_eq!(task_of("?"), Some(""));
+        assert_eq!(task_of("new tab?"), None);
+    }
 
     #[test]
     fn matching_ignores_case_and_word_order() {

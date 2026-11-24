@@ -24,7 +24,7 @@ prompt integration, LaTeX formulas (`stex`), Markdown (`stmd`), program status (
 and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-371 tests and the 49 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+373 tests and the 52 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -48,8 +48,9 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 5. Hosted sessions, beyond the first version (`st-app/src/hosted.rs`): a list of background sessions
    (sidebar), per-tab "keep running" as upstream has it, what to show for a session another window took,
    images in snapshots, signal handling and a peer check in `sthost` (spike D's open questions).
-   Then M3 leftovers (fish and nushell scripts; kitty keyboard: key releases and Shift with letters) and
-   `?prompt` in the palette (upstream's delegation, which starts an agent in a tab).
+   Then M3 leftovers (kitty keyboard: key releases and Shift with letters; not known to break any
+   program) and what `?task` in the palette lacks against upstream: the pane's contents as context
+   (see `docs/OPEN-QUESTIONS.md`), Copilot and OpenCode (their way of taking a first prompt was not checked).
 6. M1 leftovers, none blocking: procedural box-drawing glyphs, animated images, wide-glyph centring.
 
 ## Blockers & open questions
@@ -305,6 +306,10 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-24 (afternoon) `?task` in the command palette starts the agent's own program on the task in a
+  background tab (`AgentSettings::delegate`; Claude, Codex, Gemini, Grok). Found by its smoke check: a
+  background tab closing by itself left the window without keyboard focus (`panes::drop_focus` took the focus
+  whichever tab it was in); fixed.
 - 2026-11-24 (afternoon) The status bar shows what the agent session has used (context, cost) beside the
   agent's name, from `agent_state_changed`'s `usage`. Seen with Claude: "context 60k of 1M (6%) · $0.96".
 - 2026-11-24 (afternoon) A selection dragged past the top or bottom edge scrolls the view (faster the further

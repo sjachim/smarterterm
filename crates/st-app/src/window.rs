@@ -685,6 +685,27 @@ fn show_context_menu(pane: &TerminalView, x: f64, y: f64) {
     popover.popup();
 }
 
+/// Hand `task` to the agent's own program in a new tab behind the current one, started in the
+/// folder the active pane is in. Nothing of the pane's contents is sent along.
+fn delegate(ctx: &Ctx, task: &str) {
+    let settings = current_settings();
+    let started = settings.agent.delegate(&st_settings::Machine::detect(), task).and_then(|delegation| {
+        let mut command = Command::new(delegation.program.as_str()).args(delegation.args.iter().cloned());
+        command.cwd = active_pane(&ctx.tabs).and_then(|pane| pane.working_directory()).filter(|dir| dir.is_dir());
+        // The tab is named by the task until the agent's program sets a title of its own.
+        let short: String = task.trim().chars().take(40).collect();
+        let options = options_for(&settings, settings.default_profile());
+        open_tab(&ctx.tabs, &command, &options, Some(&format!("? {short}")), true)
+            .map(|_| delegation.name.clone())
+            .ok_or_else(|| format!("`{}` could not be started", delegation.program))
+    });
+    crate::control::emit("user_action", json!({ "action": "delegate", "applied": started.is_ok(), "window_id": window_id(&ctx.tabs).to_string() }));
+    match started {
+        Ok(agent) => toast(&ctx.toasts, &format!("{agent} has the task, in a new tab"), 5),
+        Err(message) => toast(&ctx.toasts, &message, 10),
+    }
+}
+
 /// A program's report of its state as the sidebar words it.
 fn status_line(status: &ProgramStatus) -> (String, Tone) {
     let (text, tone) = match (status.state, status.kind.as_deref()) {
@@ -1719,6 +1740,11 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         move |action| {
             run(&ctx, action);
         }
+    ));
+    palette.connect_ask(glib::clone!(
+        #[weak]
+        ctx,
+        move |task| delegate(&ctx, task)
     ));
     palette.connect_closed(glib::clone!(
         #[weak]

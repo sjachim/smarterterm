@@ -57,6 +57,17 @@ only being listened to.
   private display. Worth knowing: that was a one-word question. With your Claude Code setup
   (global instructions, tools) a fresh agent session starts at about 60k tokens of context, and
   the adapter prices that at about a dollar; on a subscription the figure is nominal.
+- **`?task` in the command palette** (upstream's "delegation"): Ctrl+Shift+P, then `?` and a
+  task, starts the agent's own program (`claude "task"`, likewise Codex, Gemini, Grok) in a new
+  tab behind the current one, in the pane's folder. Verified on a private display with a
+  stand-in program named `claude` (it prints what it was given), so no real agent was run for
+  this; that each real program takes a first prompt this way I took from its `--help`. Please
+  try it once with a real one. Two things differ from upstream and are in the open questions:
+  the pane's contents are not sent as context, and Copilot and OpenCode are not offered.
+- **An older bug found by that check:** when a tab in the background closed by itself (its
+  program ended), the window was left with no keyboard focus and typing went nowhere until a
+  click. It affected any background tab, such as one opened with `stctl new-tab --background`.
+  Fixed, with a smoke check.
 - **A slip, checked and harmless:** I ran the helper's own test suite once with the real home
   directory instead of a scratch one (its notes ask for a scratch home because some tests install
   hook bundles under the home). Result was the usual 3,026 pass / 90 fail. I then listed every file

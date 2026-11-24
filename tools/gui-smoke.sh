@@ -34,6 +34,12 @@ x() { DISPLAY=":$n" python3 -I "$repo/tools/xtest.py" "$@"; }
 st() { "$bin/stctl" "$@"; }
 shot() { DISPLAY=":$n" import -window root -crop 900x560+0+0 +repage "$shots/$1.png" 2>/dev/null; }
 
+# A stand-in for an agent's own program, found first on the app's PATH: it says what it was
+# given and ends, which closes its tab.
+mkdir -p "$work/bin"
+printf '#!/bin/sh\necho "FAKE-AGENT: $*"\nsleep 4\n' > "$work/bin/claude"
+chmod +x "$work/bin/claude"
+
 failed=0; passed=0
 check() { # check NAME COMMAND...: passes if the command succeeds
     local name=$1; shift
@@ -63,7 +69,7 @@ JSON
 
 launch() {
     ( unset WAYLAND_DISPLAY ZDOTDIR PYTHONSTARTUP; cd "$work"
-      DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus HOME="$home" SHELL=/bin/bash DISPLAY=":$n" \
+      DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus HOME="$home" SHELL=/bin/bash DISPLAY=":$n" PATH="$work/bin:$PATH" \
       SMARTERTERM_TMUX_SOCKET="$work/tmux.sock" \
       GDK_BACKEND=x11 GSK_RENDERER=cairo XDG_RUNTIME_DIR="$runtime" XDG_CONFIG_HOME="$home/.config" \
       XDG_STATE_HOME="$home/.local/state" exec "$bin/smarterterm" > "$work/app.log" 2>&1 ) &
@@ -175,6 +181,23 @@ settings
 # ---- rename a tab through the command palette ----
 x key ctrl+shift+p sleep 0.5 type "rename" sleep 0.3 key Return sleep 0.8 type "smoke-tab" key Return sleep 0.8
 check "a tab can be renamed" sh -c "'$bin/stctl' --json list-tabs | grep -q smoke-tab"
+
+# ---- a task for the agent from the palette: its own program, in a tab behind this one ----
+cat > "$home/.config/smarterterm/settings.json" <<JSON
+{ "defaultProfile": "Bash", "acpAgent": "claude",
+  "profiles": { "list": [ { "name": "Python", "hidden": true }, { "name": "IPython", "hidden": true } ] } }
+JSON
+sleep 1.5
+tabs_then=$(count tabs)
+x key ctrl+shift+p sleep 0.5 type "?say hi from smoke" sleep 0.3 key Return sleep 1.5
+check "?task in the palette starts the agent's program in a new tab" is "$(count tabs)" $((tabs_then + 1))
+last_pane=$(st --json list-panes | python3 -I -c "import sys,json; print(json.load(sys.stdin)['panes'][-1]['session_id'])")
+check "and hands it the task" screen_has "FAKE-AGENT: say hi from smoke" "$last_pane"
+sleep 3.5
+x type "echo back-in-the-shell" key Return sleep 0.4
+check "when that tab closes by itself, the keyboard is still in the shell" screen_has "back-in-the-shell"
+settings
+sleep 1.0
 
 # ---- looking at a running terminal from outside: what was asked of it, and a picture ----
 check "an action is reported as an event (user_action)" events_have '"action":"Terminal.OpenTabRenamer"'

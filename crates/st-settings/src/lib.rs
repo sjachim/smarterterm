@@ -15,7 +15,7 @@ mod jsonc;
 use std::path::{Path, PathBuf};
 
 pub use actions::{Action, KeyBindings, KeyChord, Side};
-pub use agent::{AgentSettings, KNOWN_AGENTS, KnownAgent, PanePosition, ResolvedAgent};
+pub use agent::{AgentSettings, Delegation, KNOWN_AGENTS, KnownAgent, PanePosition, ResolvedAgent};
 
 use serde::Deserialize;
 

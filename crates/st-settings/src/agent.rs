@@ -24,6 +24,10 @@ pub struct KnownAgent {
     /// Whether upstream's helper knows the agent by this id. One it does not know is handed
     /// to it as a custom agent (`custom:<id>`), which it runs just the same.
     pub in_helper_registry: bool,
+    /// Whether the program, run in a terminal, takes a first prompt as its argument and stays
+    /// to talk (`claude "fix the build"`): what handing it a task in a tab of its own needs.
+    /// Set for the programs whose help says so; the others have not been looked at.
+    pub takes_prompt: bool,
 }
 
 impl KnownAgent {
@@ -42,6 +46,7 @@ pub const KNOWN_AGENTS: [KnownAgent; 6] = [
         program: "claude",
         acp_command: "npx -y @agentclientprotocol/claude-agent-acp@0.65.0",
         in_helper_registry: true,
+        takes_prompt: true,
     },
     KnownAgent {
         id: "codex",
@@ -49,18 +54,41 @@ pub const KNOWN_AGENTS: [KnownAgent; 6] = [
         program: "codex",
         acp_command: "npx -y @agentclientprotocol/codex-acp@1.1.13",
         in_helper_registry: true,
+        takes_prompt: true,
     },
-    KnownAgent { id: "gemini", name: "Gemini", program: "gemini", acp_command: "gemini --acp", in_helper_registry: true },
+    KnownAgent {
+        id: "gemini",
+        name: "Gemini",
+        program: "gemini",
+        acp_command: "gemini --acp",
+        in_helper_registry: true,
+        takes_prompt: true,
+    },
     // Not in upstream's registry: xAI's own command-line agent speaks ACP on `agent stdio`.
-    KnownAgent { id: "grok", name: "Grok", program: "grok", acp_command: "grok agent stdio", in_helper_registry: false },
+    KnownAgent {
+        id: "grok",
+        name: "Grok",
+        program: "grok",
+        acp_command: "grok agent stdio",
+        in_helper_registry: false,
+        takes_prompt: true,
+    },
     KnownAgent {
         id: "copilot",
         name: "GitHub Copilot",
         program: "copilot",
         acp_command: "copilot --acp --stdio",
         in_helper_registry: true,
+        takes_prompt: false,
     },
-    KnownAgent { id: "opencode", name: "OpenCode", program: "opencode", acp_command: "opencode acp", in_helper_registry: true },
+    KnownAgent {
+        id: "opencode",
+        name: "OpenCode",
+        program: "opencode",
+        acp_command: "opencode acp",
+        in_helper_registry: true,
+        takes_prompt: false,
+    },
 ];
 
 /// Where the agent pane docks.
@@ -139,6 +167,53 @@ impl AgentSettings {
                 Ok(ResolvedAgent { id: agent.helper_id(), name: agent.name.into(), command: with_model(agent.acp_command) })
             }
         }
+    }
+}
+
+/// A task handed to an agent's own program, to be run in a tab of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Delegation {
+    /// The agent's name, for telling the user who has the task.
+    pub name: String,
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+impl AgentSettings {
+    /// How to start the agent's own program on `task`: the chosen agent, or the first one
+    /// installed that can be started that way. `Err` says, in words for the user, why not.
+    pub fn delegate(&self, machine: &Machine, task: &str) -> Result<Delegation, String> {
+        let task = task.trim();
+        if task.is_empty() {
+            return Err("type the task after the question mark".into());
+        }
+        let able: Vec<&str> = KNOWN_AGENTS.iter().filter(|a| a.takes_prompt).map(|a| a.name).collect();
+        let agent = match self.agent.as_deref() {
+            Some(id) if id.starts_with("custom:") => {
+                return Err(format!("a custom agent cannot be handed a task in a tab; choose one of {} as \"acpAgent\"", able.join(", ")));
+            }
+            Some(id) => {
+                let agent = KNOWN_AGENTS.iter().find(|a| a.id == id).ok_or_else(|| format!("\"{id}\" is not an agent smarterterm knows"))?;
+                if !agent.takes_prompt {
+                    return Err(format!("smarterterm does not know how to hand {} a task in a tab; {} can take one", agent.name, able.join(", ")));
+                }
+                if !machine.has_program(agent.program) {
+                    return Err(format!("{} is selected but the `{}` command is not installed", agent.name, agent.program));
+                }
+                agent
+            }
+            None => KNOWN_AGENTS
+                .iter()
+                .find(|a| a.takes_prompt && machine.has_program(a.program))
+                .ok_or_else(|| format!("none of {} is installed", able.join(", ")))?,
+        };
+        let mut args = Vec::new();
+        if let Some(model) = self.model.as_deref().filter(|model| !model.is_empty()) {
+            args.extend(["--model".to_string(), model.to_string()]);
+        }
+        // The task is the program's argument: it must not read as one of its options.
+        args.push(if task.starts_with('-') { format!("Task: {task}") } else { task.to_string() });
+        Ok(Delegation { name: agent.name.to_string(), program: agent.program.to_string(), args })
     }
 }
 
@@ -251,6 +326,26 @@ mod tests {
         assert!(chosen("clippy").resolve(&machine).unwrap_err().contains("not an agent smarterterm knows"));
         let with_model = AgentSettings { agent: Some("gemini".into()), model: Some("pro".into()), ..Default::default() };
         assert_eq!(with_model.resolve(&machine).unwrap().command, "gemini --acp --model pro");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_task_goes_to_the_agents_own_program() {
+        let (machine, dir) = machine_with(&["gemini", "grok", "copilot"]);
+        let settings = |agent: Option<&str>| AgentSettings { agent: agent.map(String::from), ..Default::default() };
+        let task = |settings: &AgentSettings, task: &str| settings.delegate(&machine, task);
+        // No agent chosen: the first one installed that takes a task.
+        let first = task(&settings(None), "  why does the build fail?  ").unwrap();
+        assert_eq!((first.name.as_str(), first.program.as_str(), first.args), ("Gemini", "gemini", vec!["why does the build fail?".to_string()]));
+        assert_eq!(task(&settings(Some("grok")), "tidy up").unwrap().program, "grok");
+        // The model goes along, and a task cannot pass for an option.
+        let with_model = AgentSettings { agent: Some("gemini".into()), model: Some("pro".into()), ..Default::default() };
+        assert_eq!(task(&with_model, "--help me").unwrap().args, ["--model", "pro", "Task: --help me"]);
+        // What cannot be done is said.
+        assert!(task(&settings(None), "   ").unwrap_err().contains("after the question mark"));
+        assert!(task(&settings(Some("claude")), "x").unwrap_err().contains("not installed"));
+        assert!(task(&settings(Some("copilot")), "x").unwrap_err().contains("does not know how to hand GitHub Copilot a task"));
+        assert!(task(&settings(Some("custom:mock")), "x").unwrap_err().contains("custom agent"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
