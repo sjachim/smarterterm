@@ -114,6 +114,9 @@ pub(crate) fn command_for(profile: &Profile, cwd: Option<PathBuf>) -> Command {
     });
     let mut command = Command::new(program).args(args);
     command.cwd = cwd.or_else(|| profile.starting_directory.clone());
+    if profile.shell_integration {
+        command = crate::shell_integration::apply(command);
+    }
     with_control_socket(command)
 }
 

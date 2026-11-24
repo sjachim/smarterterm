@@ -5,6 +5,7 @@
 mod control;
 mod palette;
 mod panes;
+mod shell_integration;
 mod window;
 
 use adw::prelude::*;

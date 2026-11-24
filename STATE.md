@@ -12,7 +12,7 @@ and good integration with Gemini, OpenAI, Claude and Grok. MIT-licensed.
 M1 (one working terminal) is functionally complete and M2 is well under way: `smarterterm` has tabs in
 a Windows-Terminal-style title bar, split panes, a command palette, and profiles, colour schemes and
 key bindings read from a Windows-Terminal-format `settings.json`, and a control socket with the
-`stctl` command-line tool, including an event stream. 59 tests pass, lints and `cargo deny` clean. Szymon ran the
+`stctl` command-line tool, including an event stream, and shell integration for bash and zsh. 63 tests pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs, panes, profiles, the palette
 and `stctl` (list-panes from inside a pane) all worked for him; the event stream and the WTA vendoring
 have only been verified on a private Xvfb display. Upstream's agent orchestrator
@@ -24,8 +24,8 @@ all committed; no `main` branch and no remote yet.
 - Nothing half-done. Both research spikes have reported.
 
 ## Next
-1. Shell-integration scripts for bash, zsh, fish and nushell (emit OSC 133 and OSC 7), with an explicit
-   install action. Without them `vt_sequence` events only come from shells that already emit marks.
+1. Use the marks in the terminal itself: an error indicator when a command fails (upstream's status bar),
+   jump between prompts, `capture-pane --last-prompt`, and a tab title that follows OSC 7.
 2. Point the vendored WTA at `stctl` (its `resolve_wtcli_path`), start `wta --master` from the app, and
    show a helper (`wta --connect-master …`) in a docked pane: the agent pane. Test with
    `docs/research/spike-b/mock_acp_agent.py` before a real agent.
@@ -98,6 +98,9 @@ all committed; no `main` branch and no remote yet.
   (the daemon comes later), with `stctl` mirroring `wtcli`'s commands and JSON so the vendored WTA needs
   only its helper path changed. (alternative kept open: a native `SocketChannel` inside WTA, one
   connection instead of a process per request)
+- 2026-11-24 Shell integration is injected through the shell's start-up options (`bash --rcfile`, zsh `ZDOTDIR`),
+  never by editing dotfiles; on by default, `"shellIntegration": false` per profile. (rejected: an installer
+  that writes a block into `~/.bashrc`, as upstream does on Windows)
 - 2026-11-23 Szymon's working agreement: progress without asking, subagents welcome, commit locally at
   checkpoints, no pushing (in `CLAUDE.md`).
 - 2026-11-23 Rust installed with rustup (stable 1.100) at Szymon's approval; apt's newest is 1.89.
@@ -143,6 +146,10 @@ all committed; no `main` branch and no remote yet.
   `LD_LIBRARY_PATH`, so neither reaches the user's shells. `CARGO_HOME` and `RUSTUP_HOME` are left alone.
 - With two smarterterms running, `stctl` outside a pane needs `SMARTERTERM_SOCKET`; inside a pane it is set.
 - `cargo install --path crates/stctl` copies the binary: after changing `stctl`, reinstall with `--force`.
+- bash: an array subscript in `PS0` (`${x[$((ran=1,0))]}`) is evaluated in the shell itself, which records
+  "a command ran" without a DEBUG trap. `PS0` and `PS1` understand `\033` and `\007`.
+- Test harness: never truncate a file another process is appending to with its own offset (the listener's
+  output); count lines instead. And a shell function called inside `$( )` cannot update the caller's variables.
 - Clipboard checks on Xvfb: `xclip -o -selection primary|clipboard` with `DISPLAY=:<n>` while the app runs.
 - Image protocols need the pixel size of the grid in `TerminalSize`, or images get no cells.
 - On Linux, reading a PTY master returns EIO (not EOF) once the child has exited: treat it as end of output.
@@ -169,12 +176,14 @@ all committed; no `main` branch and no remote yet.
   `default-schemes.json`, `actions.rs` (`Action`, `KeyChord`, `KeyBindings`); 16 tests.
 - `crates/st-proto/src/lib.rs` — the control protocol: `Request`/`Response`, socket location, blocking `call()`.
 - `crates/stctl/src/main.rs` — the `stctl` command (wtcli-compatible).
+- `crates/st-app/shell-integration/` — `bash.sh`, `zsh/.zshenv`; `crates/st-app/src/shell_integration.rs` writes them
+  to the runtime directory and decides when to inject them (4 tests).
 - `crates/st-app/src/control.rs` — the socket server: 14 request handlers, `subscribe`/`send_event`, `emit()`.
 - `crates/st-app/src/` — the `smarterterm` binary: `main.rs` (arguments, settings), `window.rs` (window, title bar,
   tabs, profile menu, `run()` for actions, key lookup), `palette.rs` (command palette), `panes.rs` (pane tree). `cargo run -p st-app [-- -e PROGRAM ARGS]`.
 - `tools/xvfb-shot.sh <display> <seconds> <out.png> [program]` — run on a private Xvfb display and screenshot
   (verified 2026-11-23). Synthetic keys: `python3 -I ~/src/waypointz/tools/xdo.py` with `DISPLAY=:<n>` (XTest; xdotool is not installed).
-- `cargo test --workspace` (59 pass) · `cargo clippy --workspace --all-targets` (clean) · `cargo deny check` (all ok)
+- `cargo test --workspace` (63 pass) · `cargo clippy --workspace --all-targets` (clean) · `cargo deny check` (all ok)
   · `cargo run --release -p st-core --example throughput` — all verified 2026-11-23.
 - `vendor/intelligent-terminal/` — upstream's WTA: `VENDORED.md` (source, local changes, how to build and test),
   `linux-failing-tests.txt` (the 90 tests still failing on Linux), `tools/wta/` (the crate).
@@ -186,6 +195,7 @@ all committed; no `main` branch and no remote yet.
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-24 Shell integration for bash and zsh, injected without touching dotfiles; verified with real shells.
 - 2026-11-24 Event stream: OSC 133 marks, pane and tab lifecycle, published events; `stctl listen`, `publish`,
   `send-event`. Cargo's build variables no longer leak into pane shells.
 - 2026-11-24 Control socket and `stctl`: list, read, type, open, split, close, focus, wait; verified by driving a

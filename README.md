@@ -60,12 +60,20 @@ stctl listen                            # print events as they happen, one JSON 
 ```
 
 Events include every shell-integration mark (`vt_sequence` with `osc:133;D;<exit code>` when a
-command ends, if your shell reports marks), panes starting and ending, and tabs changing. `stctl
+command ends), panes starting and ending, and tabs changing. `stctl
 publish` and `stctl send-event` hand an event to everyone listening.
 
 Inside a pane, `$SMARTERTERM_SOCKET` and `$SMARTERTERM_PANE` tell programs which smarterterm and
 which pane they are in. Any program running as you can use the socket, including to type into
 your shells; finer-grained permissions are planned.
+
+## Shell integration
+
+bash and zsh started from a profile tell the terminal where each prompt starts, where a command's
+output starts, how the command ended and which directory the shell is in. smarterterm loads its
+script through the shell's own start-up options (`bash --rcfile`, `ZDOTDIR` for zsh), then your
+own start-up files as usual: nothing in your home directory is edited. Set
+`"shellIntegration": false` in a profile to turn it off. fish 4 and nushell report these by themselves.
 
 ## Settings
 
@@ -89,7 +97,8 @@ for Python, with your login shell as the default. A minimal file:
 ```
 
 Keys read so far: `defaultProfile`; per profile `name`, `guid`, `commandline`, `startingDirectory`,
-`colorScheme`, `font.face`, `font.size`, `cursorShape`, `historySize`, `hidden`; `schemes`; and
+`colorScheme`, `font.face`, `font.size`, `cursorShape`, `historySize`, `shellIntegration`, `hidden`;
+`schemes`; and
 `keybindings` / `actions`, for example `{ "keys": "ctrl+t", "id": "Terminal.OpenNewTab" }`
 (`"id": null` frees a key).
 Windows Terminal's 16 colour schemes are built in (Campbell is the default). The file is read at

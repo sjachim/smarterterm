@@ -823,6 +823,26 @@ upstream's envelope `{"type": "event", "method": …, "params": {…}}`:
 `--event NAME|PREFIX*`, `-t PANE`. `stctl publish JSON|--stdin` and `stctl send-event -e NAME
 [-p PANE] [JSON]` (wrapped as an `agent_event`) publish.
 
+**Shell integration** (added 2026-11-24, `crates/st-app/shell-integration/`). bash and zsh started
+from a profile emit OSC 133 A/B/C/D and OSC 7 without any change to the user's dotfiles:
+
+- bash: `--rcfile` points at our script, which sources `~/.bashrc` first, then adds a
+  `PROMPT_COMMAND` entry ahead of the existing ones, the B mark at the end of `PS1`, and the C mark
+  in `PS0`. `PS0` also records that a command ran, through an array subscript evaluated in the
+  shell itself, so no DEBUG trap is needed and an empty Enter reports no exit code.
+- zsh: `ZDOTDIR` points at a directory with our `.zshenv`, which restores the user's `ZDOTDIR`,
+  sources their `.zshenv`, and adds `precmd`/`preexec` hooks; zsh then reads the user's other files
+  itself. The B mark is appended to `PS1` in `precmd`, since `.zshrc` sets the prompt later.
+- Injected only where it can work: a plain or `-i` bash (not a login shell, script or `-c`), any
+  zsh not told to skip its start-up files. Per profile, `"shellIntegration": false` turns it off.
+- Verified with real bash 5.2 and zsh 5.9 in a scratch home: `true`, `false`, an empty Enter and
+  `(exit 7)` gave `C D;0 A B`, `C D;1 A B`, `A B`, `C D;7 A B`; the user's rc files still loaded,
+  an existing `PROMPT_COMMAND` kept running, and a user-set `ZDOTDIR` came back unchanged.
+
+fish (4.0 and later) and nushell emit the marks themselves (unverified here: neither is installed).
+Not covered: login bash (`bash -l`), shells started inside the session (`ssh`, `sudo -i`, a nested
+shell), and prompts that are rebuilt by a framework after ours ran.
+
 Still missing for WTA: `agent-hook`, `get-settings`, `--last-prompt` capture by prompt marks, the
 terminal reacting to the events WTA publishes (agent status, the autofix bar), and agent panes as such. Security is by file permissions only for now: any process of the user can
 read panes and type into them. Per-pane capabilities and a peer-credential check are planned
