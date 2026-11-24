@@ -9,6 +9,7 @@ mod palette;
 mod panes;
 mod search;
 mod sidebar;
+mod tmux;
 mod shell_integration;
 mod window;
 

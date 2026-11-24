@@ -25,7 +25,7 @@ cargo build --release -p stctl && tools/build-wta.sh --release   # for the agent
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 28 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 36 checks
 ```
 
 To have it in the applications menu, `tools/install-local.sh` copies the release programs into
@@ -172,6 +172,22 @@ formula only where it cannot be a price: "from $5 to $10", "$5-$6" and "US$5" st
 is always a dollar sign. Code blocks are shown as written, without syntax highlighting, and a long
 line of code is left for the terminal to wrap, so that it can still be copied in one piece.
 
+## tmux
+
+"Attach to tmux" in the command palette (Ctrl+Shift+P) shows the tmux session named `smarterterm`,
+creating it if there is none, as tabs and panes of the window: each tmux window is a tab, each
+tmux pane a pane, laid out and sized as tmux has them. Splitting (Alt+Shift+Plus / Minus) and
+closing a pane (Ctrl+Shift+W) are done by tmux; windows made or renamed elsewhere appear and are
+renamed here. Closing such a tab, or the window, only leaves the session: its programs keep
+running in tmux, and attaching again shows them with their history. This is tmux's control mode,
+the same mechanism iTerm2 uses.
+
+![A tmux session as a tab with two panes](docs/screenshots/m8-tmux-tabs.png)
+
+First version: one session at a time, by that fixed name, on this machine's tmux only; no mouse
+resizing of tmux panes, no copy mode. Inline images and shell-integration marks pass through tmux
+only as far as tmux lets them.
+
 ## The Python prompt
 
 A profile that runs `python3` or `ipython3` gets the same treatment as a shell, through
@@ -250,7 +266,7 @@ Planned:
 - Agent session management, the sidebar's "agents only" filter and recent sessions
 - Modern terminal features: 24-bit colour, full Unicode, inline images (iTerm2, kitty, sixel),
   hyperlinks, shell integration, clipboard and drag and drop
-- Session persistence: built-in detach/attach, tmux control-mode integration, GNU screen discovery
+- Session persistence: built-in detach/attach, choosing among tmux sessions and tmux over SSH, GNU screen discovery
 - Rich output: LaTeX and Markdown rendered inline
 - First-class bash, zsh, fish, nushell and Python REPL profiles
 

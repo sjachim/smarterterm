@@ -4,7 +4,8 @@
 # the event stream. Prints one line per check and exits non-zero if any failed.
 #
 # Nothing of yours is touched: the app gets its own X server (Xvfb), no Wayland socket, no
-# session bus, and a scratch home, runtime and state directory that are removed afterwards.
+# session bus, a tmux server on a socket of its own, and a scratch home, runtime and state
+# directory that are removed afterwards.
 # The agent is a mock (docs/research/spike-b/mock_acp_agent.py), so no account or quota is used.
 #
 # usage: tools/gui-smoke.sh [display-number]        (default 190)
@@ -28,6 +29,7 @@ home="$work/home"; runtime="$work/run"; shots="$work/shots"
 mkdir -p "$home/.config/smarterterm" "$runtime" "$shots" "$work/drop dir"
 chmod 700 "$runtime"
 printf 'PS1="smoke$ "\n' > "$home/.bashrc"
+printf '. ~/.bashrc\n' > "$home/.bash_profile"   # tmux starts login shells
 x() { DISPLAY=":$n" python3 -I "$repo/tools/xtest.py" "$@"; }
 st() { "$bin/stctl" "$@"; }
 shot() { DISPLAY=":$n" import -window root -crop 900x560+0+0 +repage "$shots/$1.png" 2>/dev/null; }
@@ -62,6 +64,7 @@ JSON
 launch() {
     ( unset WAYLAND_DISPLAY ZDOTDIR PYTHONSTARTUP; cd "$work"
       DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus HOME="$home" SHELL=/bin/bash DISPLAY=":$n" \
+      SMARTERTERM_TMUX_SOCKET="$work/tmux.sock" \
       GDK_BACKEND=x11 GSK_RENDERER=cairo XDG_RUNTIME_DIR="$runtime" XDG_CONFIG_HOME="$home/.config" \
       XDG_STATE_HOME="$home/.local/state" exec "$bin/smarterterm" > "$work/app.log" 2>&1 ) &
     app=$!
@@ -71,6 +74,8 @@ launch() {
 }
 
 cleanup() {
+    # Only ever the server on our own socket.
+    [ -S "$work/tmux.sock" ] && tmux -S "$work/tmux.sock" kill-server 2>/dev/null
     kill "$app" 2>/dev/null; sleep 0.5; kill -9 "$app" 2>/dev/null
     [ -n "${listener:-}" ] && kill "$listener" 2>/dev/null
     kill "$xvfb" 2>/dev/null; wait 2>/dev/null
@@ -184,6 +189,29 @@ JSON
     x type "1/0" key Return sleep 1.0
     check "an exception at the Python prompt is a failed command" events_have '"osc:133;D;1"'
     x type "exit()" key Return sleep 1.0
+fi
+
+# ---- a tmux session as tabs and panes, if there is a tmux; on a server of our own ----
+if command -v tmux >/dev/null; then
+    tm() { tmux -S "$work/tmux.sock" "$@"; }
+    tabs_before=$(count tabs)
+    x key ctrl+shift+p sleep 0.5 type "attach to tmux" sleep 0.4 key Return sleep 3
+    check "attaching to tmux opens its window as a tab" is "$(count tabs)" $((tabs_before + 1))
+    x type "echo typed-into-tmux" key Return sleep 0.8
+    check "typing reaches the tmux pane" sh -c "tmux -S '$work/tmux.sock' capture-pane -p -t %0 | grep -q typed-into-tmux"
+    check "and its output is shown" screen_has "typed-into-tmux"
+    x key alt+shift+plus sleep 1.5
+    check "a split is made by tmux" is "$(tm list-panes -a | wc -l)" 2
+    x type "echo in-the-new-pane" key Return sleep 0.8
+    check "the keyboard follows tmux to the new pane" sh -c "tmux -S '$work/tmux.sock' capture-pane -p -t %1 | grep -q in-the-new-pane"
+    shot tmux
+    tm new-window -d; sleep 1.5
+    check "a window made elsewhere appears as a tab" is "$(count tabs)" $((tabs_before + 2))
+    x key ctrl+shift+w sleep 1.5
+    check "closing a pane ends it in tmux" is "$(tm list-panes -a | wc -l)" 2
+    tm kill-server; sleep 1.5
+    check "the tabs go when the session ends" is "$(count tabs)" "$tabs_before"
+    x click 300 200 sleep 0.3
 fi
 
 # ---- the layout comes back ----

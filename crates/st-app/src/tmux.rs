@@ -1,0 +1,534 @@
+//! A tmux session shown as tabs and panes of the window (tmux control mode, through `st-tmux`).
+//!
+//! Each tmux window is a tab and each tmux pane a terminal in it, laid out as tmux lays them
+//! out. tmux owns the panes: it decides their sizes, and splitting or closing one is asked of
+//! it and shown when it reports the new layout. Closing a tab or the window only leaves the
+//! session, whose programs run on in tmux.
+//!
+//! A worker thread owns the connection and passes what tmux says to the main loop; what the
+//! user types goes straight to tmux from whichever thread has it.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::io::Write;
+use std::time::Duration;
+
+use adw::prelude::*;
+use gtk::glib;
+
+use st_gtk::{Backend, TerminalOptions, TerminalView};
+use st_settings::Settings;
+use st_tmux::{
+    Attach, Config, Event, Handle, Layout, LayoutKind, Notification, PaneId, Server, Session, Snapshot, WindowId,
+    WindowInfo, commands,
+};
+
+use crate::panes;
+use crate::window;
+
+/// Rows of each pane's history fetched when attaching.
+const HISTORY: u32 = 2000;
+/// The session attached to, or created, when none is named.
+const SESSION: &str = "smarterterm";
+
+thread_local! {
+    /// The tmux session this process shows, if any. One at a time for now.
+    static CLIENT: RefCell<Option<Client>> = const { RefCell::new(None) };
+}
+
+struct Client {
+    handle: Handle,
+    requests: std::sync::mpsc::Sender<Request>,
+    tabs: glib::WeakRef<adw::TabView>,
+    options: TerminalOptions,
+    windows: HashMap<WindowId, adw::Bin>,
+    panes: HashMap<PaneId, TerminalView>,
+    /// The pane tmux has as the current one of each window: where the keyboard belongs.
+    active: HashMap<WindowId, PaneId>,
+    /// The size last told to tmux, in cells.
+    size: (u32, u32),
+}
+
+/// What the main loop asks of the worker, which alone may wait for tmux's answers.
+enum Request {
+    Windows,
+    Detach,
+}
+
+/// What the worker tells the main loop.
+enum Update {
+    Started(Box<Snapshot>),
+    Windows(Vec<WindowInfo>),
+    Said(Notification),
+    Closed(String),
+}
+
+/// What a tmux pane's terminal types into: the pane, through tmux.
+struct PaneInput {
+    handle: Handle,
+    pane: PaneId,
+}
+
+impl Write for PaneInput {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.handle.send_keys(self.pane, bytes).map_err(|err| std::io::Error::other(err.to_string()))?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A tmux pane as the terminal widget sees it. tmux decides its size, and closing the widget
+/// must not end the pane: that is asked for explicitly ([`kill_pane`]).
+struct PaneBackend;
+
+impl Backend for PaneBackend {
+    fn resize(&mut self, _geometry: st_pty::PtyGeometry) {}
+
+    fn kill(&mut self) {}
+}
+
+/// Whether a terminal shows a pane of the tmux session.
+pub fn owns(pane: &TerminalView) -> bool {
+    CLIENT.with_borrow(|client| client.as_ref().is_some_and(|client| client.panes.values().any(|view| view == pane)))
+}
+
+fn pane_id(pane: &TerminalView) -> Option<(Handle, PaneId)> {
+    CLIENT.with_borrow(|client| {
+        let client = client.as_ref()?;
+        let id = client.panes.iter().find(|(_, view)| *view == pane)?.0;
+        Some((client.handle.clone(), *id))
+    })
+}
+
+/// Ask tmux to split a pane; the new pane appears when tmux reports the layout.
+pub fn split(pane: &TerminalView, down: bool) {
+    if let Some((handle, id)) = pane_id(pane) {
+        let how = if down { commands::Split::Below } else { commands::Split::Right };
+        handle.send(&commands::split_window(id, how)).ok();
+    }
+}
+
+/// Ask tmux to end a pane and the program in it.
+pub fn kill_pane(pane: &TerminalView) {
+    if let Some((handle, id)) = pane_id(pane) {
+        handle.send(&commands::kill_pane(id)).ok();
+    }
+}
+
+/// Leave the session: its tabs go, its programs stay in tmux.
+pub fn detach() {
+    let Some(client) = CLIENT.take() else { return };
+    client.requests.send(Request::Detach).ok();
+    close_tabs(&client, None);
+}
+
+/// Attach to the tmux session named `smarterterm`, creating it if there is none, and show it
+/// in tabs of this window. With a session already showing, its first tab is selected instead.
+pub fn attach(tabs: &adw::TabView, settings: &Settings) {
+    let showing = CLIENT.with_borrow(|client| client.as_ref().and_then(|client| client.windows.values().next().cloned()));
+    if let Some(root) = showing {
+        if let Some(page) = window::page_of(tabs, &root) {
+            tabs.set_selected_page(&page);
+        }
+        return;
+    }
+    let options = window::options_for(settings, settings.default_profile());
+    // A test, or someone with several servers, names the socket; otherwise tmux's default.
+    let server = match std::env::var_os("SMARTERTERM_TMUX_SOCKET") {
+        Some(path) if !path.is_empty() => Server::Path(path.into()),
+        _ => Server::Default,
+    };
+    let mut config = Config::new(server, Attach::NewOrExisting { name: SESSION.into() });
+    let size = client_size(tabs, &options);
+    config.size = Some(size);
+    let session = match Session::spawn(&config) {
+        Ok(session) => session,
+        Err(err) => return say(tabs, &format!("tmux could not be started: {err}")),
+    };
+    let handle = session.handle();
+    let (requests, for_worker) = std::sync::mpsc::channel();
+    let (updates, incoming) = async_channel::unbounded();
+    let spawned = std::thread::Builder::new().name("tmux-client".into()).spawn(move || worker(session, for_worker, updates));
+    if spawned.is_err() {
+        return say(tabs, "tmux could not be attached: no thread for it");
+    }
+    CLIENT.set(Some(Client {
+        handle,
+        requests,
+        tabs: tabs.downgrade(),
+        options,
+        windows: HashMap::new(),
+        panes: HashMap::new(),
+        active: HashMap::new(),
+        size,
+    }));
+    glib::spawn_future_local(async move {
+        while let Ok(update) = incoming.recv().await {
+            apply(update);
+        }
+    });
+    // Windows follow the size of the client: keep telling tmux how many cells there are.
+    glib::timeout_add_local(
+        Duration::from_millis(300),
+        glib::clone!(
+            #[weak]
+            tabs,
+            #[upgrade_or]
+            glib::ControlFlow::Break,
+            move || {
+                CLIENT.with_borrow_mut(|client| {
+                    let Some(client) = client.as_mut() else { return glib::ControlFlow::Break };
+                    let size = client_size(&tabs, &client.options);
+                    if size != client.size {
+                        client.size = size;
+                        client.handle.send(&commands::client_size(size.0, size.1)).ok();
+                    }
+                    glib::ControlFlow::Continue
+                })
+            }
+        ),
+    );
+}
+
+/// The connection's own thread: the first picture of the session, then tmux's notifications
+/// as they come, with the main loop's requests answered in between.
+fn worker(mut session: Session, requests: std::sync::mpsc::Receiver<Request>, updates: async_channel::Sender<Update>) {
+    let send = |update: Update| updates.send_blocking(update).is_ok();
+    match session.snapshot(HISTORY) {
+        Ok(snapshot) => {
+            if !send(Update::Started(Box::new(snapshot))) {
+                return;
+            }
+        }
+        Err(err) => {
+            send(Update::Closed(err.to_string()));
+            return;
+        }
+    }
+    loop {
+        match requests.try_recv() {
+            Ok(Request::Windows) => {
+                let windows = session.call(&commands::list_windows()).and_then(|reply| st_tmux::parse_windows(&reply));
+                if let Ok(windows) = windows {
+                    send(Update::Windows(windows));
+                }
+                continue;
+            }
+            // The main loop has gone, or asks to leave: either way the session is left running.
+            Ok(Request::Detach) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                session.detach().ok();
+                return;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+        match session.next_event_timeout(Duration::from_millis(50)) {
+            Ok(Some(Event::Notification(notification))) => {
+                if !send(Update::Said(notification)) {
+                    return;
+                }
+            }
+            Ok(Some(Event::Closed { stderr })) => {
+                send(Update::Closed(stderr));
+                return;
+            }
+            Ok(Some(Event::Reply { .. })) | Ok(None) => {}
+            Err(err) => {
+                send(Update::Closed(err.to_string()));
+                return;
+            }
+        }
+    }
+}
+
+/// Carry out on the main loop what the worker reports.
+fn apply(update: Update) {
+    match update {
+        Update::Started(snapshot) => {
+            for window in &snapshot.windows {
+                show_window(window);
+            }
+            // What each pane had on screen before we came.
+            CLIENT.with_borrow(|client| {
+                let Some(client) = client.as_ref() else { return };
+                for state in &snapshot.panes {
+                    if let Some(view) = client.panes.get(&state.info.id) {
+                        view.feed_output(&state.replay());
+                    }
+                }
+            });
+            select_active(&snapshot.windows);
+        }
+        Update::Windows(windows) => {
+            for window in &windows {
+                show_window(window);
+            }
+        }
+        Update::Said(notification) => said(notification),
+        Update::Closed(reason) => {
+            let Some(client) = CLIENT.take() else { return };
+            let reason = reason.trim();
+            close_tabs(&client, Some(if reason.is_empty() { "the tmux session has ended" } else { reason }));
+        }
+    }
+}
+
+fn said(notification: Notification) {
+    if let Some((pane, data)) = notification.pane_output() {
+        let view = CLIENT.with_borrow(|client| client.as_ref().and_then(|client| client.panes.get(&pane).cloned()));
+        if let Some(view) = view {
+            view.feed_output(data);
+        }
+        return;
+    }
+    match notification {
+        Notification::LayoutChange { window, layout, .. } => {
+            if let Ok(layout) = Layout::parse(&layout) {
+                show_layout(window, &layout);
+            }
+        }
+        // A new window is only named here; its layout has to be asked for.
+        Notification::WindowAdd { .. } => {
+            CLIENT.with_borrow(|client| {
+                if let Some(client) = client.as_ref() {
+                    client.requests.send(Request::Windows).ok();
+                }
+            });
+        }
+        // tmux moved to another pane (after a split, to the new one): the keyboard follows, if
+        // that tab is the one in view.
+        Notification::WindowPaneChanged { window, pane } => {
+            let view = CLIENT.with_borrow_mut(|client| {
+                let client = client.as_mut()?;
+                // Remembered too: the pane's terminal may only come with the next layout.
+                client.active.insert(window, pane);
+                let view = client.panes.get(&pane)?.clone();
+                let tabs = client.tabs.upgrade()?;
+                let page = panes::root_of(&view).and_then(|root| window::page_of(&tabs, &root))?;
+                (tabs.selected_page() == Some(page)).then_some(view)
+            });
+            if let Some(view) = view {
+                panes::focus_later(&view);
+            }
+        }
+        Notification::WindowClose { window } | Notification::UnlinkedWindowClose { window } => close_window(window),
+        Notification::WindowRenamed { window, name } => {
+            CLIENT.with_borrow(|client| {
+                let Some(client) = client.as_ref() else { return };
+                if let (Some(root), Some(tabs)) = (client.windows.get(&window), client.tabs.upgrade()) {
+                    window::name_tab(&tabs, root, Some(&name));
+                }
+            });
+        }
+        _ => {}
+    }
+}
+
+/// A tab for a tmux window, if it has none yet, then its panes as tmux lays them out.
+fn show_window(info: &WindowInfo) {
+    let known = CLIENT.with_borrow(|client| client.as_ref().is_some_and(|client| client.windows.contains_key(&info.id)));
+    if !known {
+        let Some((tabs, first)) = CLIENT.with_borrow_mut(|client| {
+            let client = client.as_mut()?;
+            let tabs = client.tabs.upgrade()?;
+            let first = info.layout.panes().first().map(|geometry| pane_view(client, &tabs, geometry.pane))?;
+            Some((tabs, first))
+        }) else {
+            return;
+        };
+        window::add_page(&tabs, first.upcast_ref(), &first, None, true);
+        let Some(root) = panes::root_of(&first) else { return };
+        window::name_tab(&tabs, &root, Some(&info.name));
+        CLIENT.with_borrow_mut(|client| {
+            if let Some(client) = client.as_mut() {
+                client.windows.insert(info.id, root);
+            }
+        });
+    }
+    CLIENT.with_borrow_mut(|client| {
+        if let Some(client) = client.as_mut() {
+            client.active.insert(info.id, info.active_pane);
+        }
+    });
+    show_layout(info.id, &info.layout);
+}
+
+/// The terminal for a tmux pane: the one already there, or a new one wired to the window.
+fn pane_view(client: &mut Client, tabs: &adw::TabView, pane: PaneId) -> TerminalView {
+    if let Some(view) = client.panes.get(&pane) {
+        return view.clone();
+    }
+    let input = PaneInput { handle: client.handle.clone(), pane };
+    let view = TerminalView::attach(Box::new(input), Box::new(PaneBackend), &client.options);
+    window::wire_terminal(tabs, &view);
+    client.panes.insert(pane, view.clone());
+    view
+}
+
+/// Rebuild a tab's pane tree to match tmux's layout, keeping the terminals of panes that are
+/// still there and dropping those of panes that are gone.
+fn show_layout(window: WindowId, layout: &Layout) {
+    let rebuilt = CLIENT.with_borrow_mut(|client| {
+        let client = client.as_mut()?;
+        let tabs = client.tabs.upgrade()?;
+        let root = client.windows.get(&window)?.clone();
+        let had_focus = panes::terminals(&root).into_iter().find(|pane| pane.has_focus());
+        // Take the old tree apart first: a terminal can only be in one place.
+        if let Some(top) = tabs.root() {
+            top.set_focus(gtk::Widget::NONE);
+        }
+        let old = panes::terminals(&root);
+        take_apart(root.child());
+        root.set_child(gtk::Widget::NONE);
+        let tree = build(client, &tabs, layout);
+        root.set_child(Some(&tree));
+        // Terminals of panes that tmux no longer has.
+        let kept = panes::terminals(&root);
+        for gone in old.iter().filter(|view| !kept.contains(view)) {
+            client.panes.retain(|_, view| view != gone);
+        }
+        // The keyboard goes to the pane tmux has as current, else stays where it was.
+        let current = client.active.get(&window).and_then(|pane| client.panes.get(pane)).cloned();
+        let focus = current.or(had_focus).filter(|pane| kept.contains(pane)).or_else(|| kept.first().cloned());
+        Some((tabs, focus))
+    });
+    if let Some((tabs, Some(pane))) = rebuilt
+        && tabs.selected_page().is_some_and(|page| panes::root_of(&pane).and_then(|root| window::page_of(&tabs, &root)) == Some(page))
+    {
+        panes::focus_later(&pane);
+    }
+}
+
+/// Detach every terminal under a pane tree from the `Paned`s that hold it.
+fn take_apart(widget: Option<gtk::Widget>) {
+    let Some(paned) = widget.and_downcast::<gtk::Paned>() else { return };
+    let (start, end) = (paned.start_child(), paned.end_child());
+    paned.set_start_child(gtk::Widget::NONE);
+    paned.set_end_child(gtk::Widget::NONE);
+    take_apart(start);
+    take_apart(end);
+}
+
+/// The widgets for a layout: a terminal for a pane, nested `Paned`s for a row or a column.
+fn build(client: &mut Client, tabs: &adw::TabView, layout: &Layout) -> gtk::Widget {
+    let (cell_width, cell_height) = cell_size(&client.options);
+    let (children, orientation) = match &layout.kind {
+        LayoutKind::Pane(pane) => {
+            let view = pane_view(client, tabs, *pane);
+            view.set_fixed_grid(Some((layout.height as usize, layout.width as usize)));
+            return view.upcast();
+        }
+        LayoutKind::LeftRight(children) => (children, gtk::Orientation::Horizontal),
+        LayoutKind::TopBottom(children) => (children, gtk::Orientation::Vertical),
+    };
+    // A row of n panes is n-1 nested `Paned`s: the first child beside all the others.
+    let mut rest: Option<gtk::Widget> = None;
+    for child in children.iter().rev() {
+        let widget = build(client, tabs, child);
+        rest = Some(match rest {
+            None => widget,
+            Some(after) => {
+                let cells = if orientation == gtk::Orientation::Horizontal {
+                    child.width as f32 * cell_width
+                } else {
+                    child.height as f32 * cell_height
+                };
+                gtk::Paned::builder()
+                    .orientation(orientation)
+                    .start_child(&widget)
+                    .end_child(&after)
+                    .resize_start_child(false)
+                    .resize_end_child(true)
+                    .shrink_start_child(false)
+                    .shrink_end_child(false)
+                    .position(cells.ceil() as i32)
+                    .build()
+                    .upcast()
+            }
+        });
+    }
+    rest.unwrap_or_else(|| gtk::Box::new(orientation, 0).upcast())
+}
+
+/// The tab of a tmux window that has closed goes; when the last one goes, so does the client.
+fn close_window(window: WindowId) {
+    let left = CLIENT.with_borrow_mut(|client| {
+        let client = client.as_mut()?;
+        let root = client.windows.remove(&window)?;
+        client.active.remove(&window);
+        let gone = panes::terminals(&root);
+        client.panes.retain(|_, view| !gone.contains(view));
+        let tabs = client.tabs.upgrade()?;
+        Some((tabs, root, client.windows.is_empty()))
+    });
+    let Some((tabs, root, last)) = left else { return };
+    if last {
+        // tmux says `%exit` next; nothing of ours is left to close then.
+        CLIENT.take();
+    }
+    if let Some(page) = window::page_of(&tabs, &root) {
+        tabs.close_page(&page);
+    }
+}
+
+/// Close the tabs that showed the session, saying why if there is something to say.
+fn close_tabs(client: &Client, reason: Option<&str>) {
+    let Some(tabs) = client.tabs.upgrade() else { return };
+    if let Some(reason) = reason {
+        say(&tabs, &format!("tmux: {reason}"));
+    }
+    for root in client.windows.values() {
+        if let Some(page) = window::page_of(&tabs, root) {
+            tabs.close_page(&page);
+        }
+    }
+}
+
+/// Select the tab of the window tmux has as its current one.
+fn select_active(windows: &[WindowInfo]) {
+    CLIENT.with_borrow(|client| {
+        let Some(client) = client.as_ref() else { return };
+        let Some(tabs) = client.tabs.upgrade() else { return };
+        let active = windows.iter().find(|window| window.active).or(windows.first());
+        let Some(root) = active.and_then(|window| client.windows.get(&window.id)) else { return };
+        if let Some(page) = window::page_of(&tabs, root) {
+            tabs.set_selected_page(&page);
+        }
+        if let Some(pane) = panes::terminals(root).first() {
+            panes::focus_later(pane);
+        }
+    });
+}
+
+/// One cell of a terminal with these options, in pixels.
+fn cell_size(options: &TerminalOptions) -> (f32, f32) {
+    thread_local! {
+        /// A terminal that is never shown, kept to measure cells with: font description to size.
+        static MEASURED: RefCell<Option<(String, (f32, f32))>> = const { RefCell::new(None) };
+    }
+    MEASURED.with_borrow_mut(|measured| match measured {
+        Some((font, size)) if *font == options.font => *size,
+        _ => {
+            let probe = TerminalView::attach(Box::new(std::io::sink()), Box::new(PaneBackend), options);
+            let size = probe.cell_size();
+            *measured = Some((options.font.clone(), size));
+            size
+        }
+    })
+}
+
+/// How many cells the tab area holds: the size tmux is told its client has.
+fn client_size(tabs: &adw::TabView, options: &TerminalOptions) -> (u32, u32) {
+    let (cell_width, cell_height) = cell_size(options);
+    let (width, height) = (tabs.width().max(1) as f32, tabs.height().max(1) as f32);
+    (((width / cell_width).floor() as u32).max(20), ((height / cell_height).floor() as u32).max(5))
+}
+
+fn say(tabs: &adw::TabView, text: &str) {
+    eprintln!("smarterterm: {text}");
+    if let Some(toasts) = tabs.ancestor(adw::ToastOverlay::static_type()).and_downcast::<adw::ToastOverlay>() {
+        toasts.add_toast(adw::Toast::builder().title(text).timeout(10).build());
+    }
+}
