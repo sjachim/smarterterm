@@ -535,6 +535,7 @@ NOTICE file ship with binaries.
 | rustix-openpty | 0.2.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | unicode-width, unicode-segmentation | 0.2.3 / 1.13.3 | MIT OR Apache-2.0 |
 | regex (search in scrollback, `st-core`) | 1.13.2 | MIT OR Apache-2.0; its engine crates `regex-automata` and `regex-syntax` (same licence) were already in the tree through `fancy-regex` |
+| termwiz as a direct dependency of `st-core` (it names the keyboard encoding type `wezterm-term` returns, for `Emulator::snapshot`) / nix in `st-session` (`setsid` in `sthost`) | 0.24.0 from the same WezTerm commit as `wezterm-term` / 0.29.0 | MIT / MIT. Both were in the tree already: `wezterm-term` builds `termwiz`, `stex` uses `nix`. Spike D (`spike-d-session-host.md`) adds no package to `Cargo.lock` |
 
 ### 13.1 Licence check of the chosen stack (2026-11-23)
 

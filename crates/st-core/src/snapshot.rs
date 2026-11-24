@@ -216,10 +216,7 @@ fn leaves_no_trace(text: &str, attrs: &CellAttributes) -> bool {
 /// A wide character put in the last column leaves the row a cell longer than the screen is
 /// wide. What lies beyond the edge is never shown and is left out.
 fn written_width(line: &Line, cols: usize) -> usize {
-    line.visible_cells()
-        .filter(|cell| cell.cell_index() < cols)
-        .last()
-        .map_or(0, |cell| (cell.cell_index() + cell.width().max(1)).min(cols))
+    line.len().min(cols)
 }
 
 /// Builds the snapshot's bytes, remembering what the emulator reading them has set so far so
@@ -395,7 +392,8 @@ impl Emulator {
                 return;
             }
             let mut end = written_width(line, cols);
-            let mut continues = line.last_cell_was_wrapped() && row + 1 < total;
+            // (A screen of one row has no row to open below; its wrap marks are not kept.)
+            let mut continues = line.last_cell_was_wrapped() && row + 1 < total && rows > 1;
             if row == cursor_row
                 && may_wait
                 && let Some(cell) = line.get_cell(pos.x)

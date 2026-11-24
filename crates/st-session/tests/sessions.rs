@@ -282,11 +282,11 @@ fn an_emulator_fed_the_snapshot_shows_what_the_host_shows() {
     // History in colour, attributes, wide characters, a wrapped line, a cursor moved back up,
     // and a title: printed once the test says go, so that a client can watch it happen.
     let script = r#"read go
-i=1; while [ $i -le 200 ]; do printf 'line %d \033[3%dmcolour\033[0m\n' $i $((i % 8)); i=$((i+1)); done
+i=1; while [ $i -le 3000 ]; do printf 'line %d \033[3%dmcolour\033[0m\n' $i $((i % 8)); i=$((i+1)); done
 printf '\033[1;38;2;10;20;30;48;5;200mbold truecolour\033[0m plain \033[4;31munder red\033[0m\n'
 printf 'wide 日本語 and a line that has to wrap because it is longer than the eighty columns of this terminal\n'
 printf '\033]2;the title\007'
-printf '\033[5;10H\033[7mhere\033[0m'
+printf '\033[5;11H\033[7mhere\033[0m'
 sleep 60"#;
     let host = sandbox.script("picture", script);
 
@@ -307,7 +307,9 @@ sleep 60"#;
     for y in 0..24 {
         assert_eq!(rebuilt.row_text(y), watched.row_text(y), "row {y}");
     }
-    assert_eq!(rebuilt.row_text(4), "line 185 hereur", "written over a row of the history's last screen");
+    assert_eq!(rebuilt.row_text(4), "line 2985 hereur", "written over a row that was there");
+    // Long enough to have come in several frames.
+    assert!(snapshot.bytes.len() > 64 * 1024, "only {} bytes", snapshot.bytes.len());
     assert_eq!(rebuilt.tail_text(100_000), watched.tail_text(100_000));
     assert_eq!(rebuilt.scrollback_len(), watched.scrollback_len());
     assert_eq!(snapshot.history_rows, watched.scrollback_len());
@@ -319,7 +321,8 @@ sleep 60"#;
     let bold = rebuilt.cell(0, row).unwrap();
     assert_eq!((bold.fg, bold.bg), (Color::Rgb(10, 20, 30), Color::Palette(200)));
     assert_eq!(rebuilt.cell(22, row).unwrap().fg, Color::Palette(1), "the underlined red text");
-    assert_eq!(rebuilt.cell(9, 0).unwrap().fg, watched.cell(9, 0).unwrap().fg);
+    assert_eq!(rebuilt.cell(10, 0).unwrap().fg, Color::Palette(5), "the colour of line 2981");
+    assert_eq!(rebuilt.cell(10, 0), watched.cell(10, 0));
     let wide = rebuilt.cell(5, row + 1).unwrap();
     assert_eq!((wide.text.as_str(), wide.width), ("日", 2));
     assert_eq!(rebuilt.frame(0), watched.frame(0));
@@ -329,8 +332,8 @@ sleep 60"#;
     assert_eq!(rebuilt.cursor(), watched.cursor());
     assert_eq!(rebuilt.cursor(), snapshot.cursor);
     let info = host.info();
-    assert_eq!((info.cursor_x as usize, info.cursor_y as usize), (13, 4));
-    assert_eq!((rebuilt.cursor().x, rebuilt.cursor().y), (13, 4));
+    assert_eq!((info.cursor_x as usize, info.cursor_y as usize), (14, 4));
+    assert_eq!((rebuilt.cursor().x, rebuilt.cursor().y), (14, 4));
     assert_eq!((rebuilt.title(), info.title.as_str()), ("the title", "the title"));
 }
 

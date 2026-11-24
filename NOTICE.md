@@ -17,6 +17,7 @@ Add an entry in the same commit that brings the material in.
 
 - Microsoft Intelligent Terminal and Windows Terminal (MIT): feature set, settings schema, behaviour.
 - Pan-Maciek/LaTeRm (no licence): the idea of typesetting LaTeX inside a terminal. No code taken.
+- tmux (ISC), abduco (ISC), dtach and GNU screen (GPL: behaviour only), shpool (Apache-2.0), zmx (MIT): what a detachable session does (a host that owns the PTY, a snapshot on attach, the newest client taking over). Known from using them and from their documentation; none of their source was read for `crates/st-session`, and no code was taken.
 
 ## Bundled into binaries by a dependency
 
