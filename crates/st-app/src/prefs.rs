@@ -295,6 +295,40 @@ pub fn show(parent: &impl IsA<gtk::Widget>, settings: &Settings, open_file: impl
             apply_profile,
             move |row| apply_profile(&name, &["closeOnExit"], Some(json!(ENDINGS[row.selected() as usize % ENDINGS.len()].0)))
         ));
+        // The face sits inside "font", which `text_row` cannot reach.
+        let own_font = {
+            let row = adw::EntryRow::builder().title("Font").text(profile.font.face.as_str()).show_apply_button(true).build();
+            let name = profile.name.clone();
+            row.connect_apply(glib::clone!(
+                #[strong]
+                apply_profile,
+                move |row| {
+                    let face = row.text();
+                    let face = face.trim();
+                    apply_profile(&name, &["font", "face"], (!face.is_empty()).then(|| json!(face)));
+                }
+            ));
+            row
+        };
+        let own_size = adw::SpinRow::builder()
+            .title("Font size")
+            .adjustment(&gtk::Adjustment::new(profile.font.size, 6.0, 72.0, 1.0, 4.0, 0.0))
+            .digits(0)
+            .build();
+        let name = profile.name.clone();
+        own_size.connect_value_notify(glib::clone!(
+            #[strong]
+            apply_profile,
+            move |row| apply_profile(&name, &["font", "size"], Some(json!(row.value().round() as i64)))
+        ));
+        let cursor_now = format!("{:?}", profile.cursor_shape).to_lowercase();
+        let own_cursor = combo("Cursor", &cursor_names, CURSORS.iter().position(|(id, _)| id.to_lowercase() == cursor_now).unwrap_or(0));
+        let name = profile.name.clone();
+        own_cursor.connect_selected_notify(glib::clone!(
+            #[strong]
+            apply_profile,
+            move |row| apply_profile(&name, &["cursorShape"], Some(json!(CURSORS[row.selected() as usize % CURSORS.len()].0)))
+        ));
         let integration = switch("Shell integration", "Prompts, failed commands and the folder are reported to the terminal", profile.shell_integration);
         let name = profile.name.clone();
         integration.connect_active_notify(glib::clone!(
@@ -305,6 +339,9 @@ pub fn show(parent: &impl IsA<gtk::Widget>, settings: &Settings, open_file: impl
         group.add(&command);
         group.add(&directory);
         group.add(&own_scheme);
+        group.add(&own_font);
+        group.add(&own_size);
+        group.add(&own_cursor);
         group.add(&ending);
         group.add(&integration);
         profiles.add(&group);

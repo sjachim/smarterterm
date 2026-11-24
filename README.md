@@ -265,7 +265,8 @@ value at a time, and leaves the rest of the file, your comments included, exactl
 ![The settings window](docs/screenshots/m10-settings-window.png)
 
 Its "Profiles" page has, for every profile, the command line, the starting directory, a colour
-scheme of its own, what happens when the program ends, and shell integration. A profile that
+scheme, font, font size and cursor of its own, what happens when the program ends, and shell
+integration. A profile that
 smarterterm found by itself gets an entry in the file's `profiles.list` the first time you change
 it. The "Keys" page lists every action with the key it is bound to now (the list can be searched);
 the keys themselves are changed under `"keybindings"` in the file.

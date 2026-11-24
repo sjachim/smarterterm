@@ -43,7 +43,7 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 2. Agent pane, what is left: the helper's session view; `stctl agent-hook` and `get-settings`;
    Szymon trying it on the real desktop.
 3. Settings window, what is left: changing keys in the window (they are listed, not edited), a colour
-   scheme editor, a profile's font and cursor, adding and removing profiles.
+   scheme editor, adding and removing profiles.
 4. tmux, beyond the first version: a session picker, `tmux -CC` typed in a pane (and so over SSH), flow
    control is done (`pause-after` 10 s, paused panes resumed with a fresh screen).
 5. Hosted sessions, beyond the first version (`st-app/src/hosted.rs`): a list of background sessions
@@ -319,7 +319,7 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - 2026-11-24 (evening) Ctrl+Shift+T in a tab that shows a tmux session makes a new tmux window (shown and
   focused when tmux reports it); a profile chosen outright still opens a tab of the terminal's own.
 - 2026-11-24 (evening) Settings window: a "Profiles" page (command line, starting directory, colour scheme,
-  closeOnExit, shell integration per profile; `st_settings::edit::set_in_profile` changes or adds the
+  font, size, cursor, closeOnExit, shell integration per profile; `st_settings::edit::set_in_profile` changes or adds the
   profile's entry in `profiles.list` in place) and a "Keys" page listing every action's key.
 - 2026-11-24 (afternoon) `?task` in the command palette starts the agent's own program on the task in a
   background tab (`AgentSettings::delegate`; Claude, Codex, Gemini, Grok). Found by its smoke check: a
