@@ -8,7 +8,7 @@ verified, what failed or is unverified, and what needs him.
 Instructions for this run: agent pane first; real agent CLIs allowed for testing; KaTeX fonts may
 be bundled; keep the machine awake.
 
-Status: ended about 04:05, by choice, with everything committed on `m5-wta-vendor` (60 commits
+Status: ended about 04:05, by choice, with everything committed on `m5-wta-vendor` (61 commits
 since the agent pane; nothing pushed). 361 unit and integration tests pass, `cargo clippy` and
 `cargo deny check` are clean, and `tools/gui-smoke.sh` passes its 41 checks on the debug and the
 release build. Release binaries are built and current.
