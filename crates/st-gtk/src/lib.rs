@@ -16,7 +16,7 @@ use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, gsk, pango};
 
 use st_core::{Emulator, GridSize, Key, Modifiers, MouseAction, MouseButton, Point, Request};
-pub use st_core::{CursorShape, Options as EmulatorOptions, Palette, Rgb, SearchQuery};
+pub use st_core::{CursorShape, Options as EmulatorOptions, Palette, ProgramState, ProgramStatus, Rgb, SearchQuery};
 use st_core::{Match, SEARCH_MATCH_LIMIT};
 use st_pty::{Command, Pty, PtyGeometry, Spawned};
 
@@ -175,6 +175,9 @@ mod imp {
         pub(super) on_menu: RefCell<Option<MenuCallback>>,
         pub(super) on_dismiss: RefCell<Option<FocusCallback>>,
         pub(super) on_attention: RefCell<Option<AttentionCallback>>,
+        pub(super) on_status: RefCell<Option<FocusCallback>>,
+        /// What the program last reported itself to be doing (OSC 7501).
+        pub(super) status: RefCell<Option<ProgramStatus>>,
         pub(super) keep_open: Cell<KeepOpen>,
         /// Someone asked for the program to be stopped: its pane is not kept for its exit code.
         pub(super) killed: Cell<bool>,
@@ -218,6 +221,8 @@ mod imp {
                 on_menu: RefCell::new(None),
                 on_dismiss: RefCell::new(None),
                 on_attention: RefCell::new(None),
+                on_status: RefCell::new(None),
+                status: RefCell::new(None),
                 keep_open: Cell::new(KeepOpen::default()),
                 killed: Cell::new(false),
                 ended: Cell::new(false),
@@ -637,6 +642,29 @@ impl TerminalView {
         self.imp().on_attention.replace(Some(Box::new(f)));
     }
 
+    /// What the program last said it is doing (OSC 7501), if it reports that.
+    pub fn program_status(&self) -> Option<ProgramStatus> {
+        self.imp().status.borrow().clone()
+    }
+
+    /// The user has seen how the program's work ended: a "done" or "error" report is dropped,
+    /// one of work still going on stays. Returns whether anything changed.
+    pub fn acknowledge_status(&self) -> bool {
+        let ended = matches!(
+            self.imp().status.borrow().as_ref().map(|status| status.state),
+            Some(ProgramState::Done | ProgramState::Error)
+        );
+        if ended {
+            self.imp().status.replace(None);
+        }
+        ended
+    }
+
+    /// Call `f` when the program reports a new state; [`program_status`](Self::program_status) has it.
+    pub fn connect_status_changed(&self, f: impl Fn() + 'static) {
+        self.imp().on_status.replace(Some(Box::new(f)));
+    }
+
     /// Call `f` when a terminal whose program has ended is dismissed with Enter or Ctrl+D.
     pub fn connect_dismissed(&self, f: impl Fn() + 'static) {
         self.imp().on_dismiss.replace(Some(Box::new(f)));
@@ -779,6 +807,12 @@ impl TerminalView {
                 Request::Notify { title, body } => {
                     if let Some(f) = imp.on_attention.borrow().as_ref() {
                         f(Some((title.as_deref().unwrap_or_default(), &body)));
+                    }
+                }
+                Request::Status(status) => {
+                    imp.status.replace(Some(status));
+                    if let Some(f) = imp.on_status.borrow().as_ref() {
+                        f();
                     }
                 }
                 Request::Bell => {

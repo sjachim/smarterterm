@@ -410,8 +410,9 @@ enum ScanState {
 }
 
 impl MarkScanner {
-    /// Longest payload worth keeping: "133;D;" and an exit code, with room to spare.
-    const MAX: usize = 64;
+    /// Longest payload worth keeping: a mark with an exit code, or a status report with a
+    /// short message.
+    const MAX: usize = 256;
 
     fn scan(&mut self, bytes: &[u8], found: &mut Vec<String>) {
         let mut i = 0;
@@ -449,10 +450,14 @@ impl MarkScanner {
 
     fn finish(&mut self, found: &mut Vec<String>) {
         if self.payload.len() < Self::MAX
-            && let Some(mark) = self.payload.strip_prefix(b"133;")
-            && let Ok(mark) = std::str::from_utf8(mark)
+            && let Ok(payload) = std::str::from_utf8(&self.payload)
         {
-            found.push(mark.to_string());
+            // Marks are kept without their prefix; a status report (OSC 7501) with it.
+            match payload.strip_prefix("133;") {
+                Some(mark) => found.push(mark.to_string()),
+                None if payload.starts_with("7501;") => found.push(payload.to_string()),
+                None => {}
+            }
         }
         self.payload.clear();
         self.state = ScanState::Text;
@@ -469,6 +474,51 @@ pub enum Request {
     Notify { title: Option<String>, body: String },
     /// Ring the bell.
     Bell,
+    /// The program says what it is doing (OSC 7501, the Program Status Protocol).
+    Status(ProgramStatus),
+}
+
+/// What a program reports itself to be doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgramState {
+    Working,
+    /// Waiting for the user.
+    Blocked,
+    Done,
+    Error,
+}
+
+/// A program's report of its state: `ESC ] 7501 ; state=blocked:kind=question BEL`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramStatus {
+    pub state: ProgramState,
+    /// What it is blocked on, if it said (`kind=question`).
+    pub kind: Option<String>,
+    /// A few words from the program, if it sent any (`message=…`).
+    pub message: Option<String>,
+}
+
+impl ProgramStatus {
+    /// Read the fields of a report (what follows `7501;`): `key=value` pairs separated by
+    /// colons. `None` without a state this terminal knows.
+    fn parse(fields: &str) -> Option<Self> {
+        let field = |name: &str| {
+            fields
+                .split(':')
+                .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+                .filter(|value| !value.is_empty())
+                // What is shown to the user is the program's text: no control characters.
+                .map(|value| value.chars().filter(|c| !c.is_control()).take(80).collect::<String>())
+        };
+        let state = match field("state")?.as_str() {
+            "working" => ProgramState::Working,
+            "blocked" => ProgramState::Blocked,
+            "done" => ProgramState::Done,
+            "error" => ProgramState::Error,
+            _ => return None,
+        };
+        Some(Self { state, kind: field("kind"), message: field("message") })
+    }
 }
 
 /// The most text a program may put on the clipboard in one request.
@@ -561,6 +611,16 @@ impl Emulator {
     /// Feed bytes written by the program. Chunks may split escape sequences anywhere.
     pub fn feed(&mut self, bytes: &[u8]) {
         self.marks.scan(bytes, &mut self.pending_marks);
+        // A program's report of its own state travels with the other requests.
+        self.pending_marks.retain(|mark| match mark.strip_prefix("7501;").map(ProgramStatus::parse) {
+            Some(status) => {
+                if let Some(status) = status {
+                    self.outbox.push(Request::Status(status));
+                }
+                false
+            }
+            None => true,
+        });
         self.term.advance_bytes(bytes);
     }
 
@@ -1449,5 +1509,28 @@ mod tests {
         assert_eq!(at(0, 20).as_deref(), Some("https://example.com/a?b=1"), "an address, without the full stop");
         assert_eq!(at(0, 1), None);
         assert_eq!(at(1, 2), None);
+    }
+
+    #[test]
+    fn a_program_can_report_its_state() {
+        let mut emulator = Emulator::new(GridSize::new(4, 40), Box::new(std::io::sink()));
+        emulator.feed(b"\x1b]7501;state=working\x07text\x1b]7501;state=blocked:kind=question\x07");
+        // A report can arrive in pieces, and end with ST instead of BEL.
+        emulator.feed(b"\x1b]7501;state=er");
+        emulator.feed(b"ror:message=build failed\x1b\\\x1b]7501;state=dancing\x07\x1b]133;D;0\x07");
+        let status = |state, kind: Option<&str>, message: Option<&str>| {
+            Request::Status(ProgramStatus { state, kind: kind.map(String::from), message: message.map(String::from) })
+        };
+        assert_eq!(
+            emulator.take_requests(),
+            [
+                status(ProgramState::Working, None, None),
+                status(ProgramState::Blocked, Some("question"), None),
+                status(ProgramState::Error, None, Some("build failed")),
+            ],
+            "an unknown state is ignored"
+        );
+        assert_eq!(emulator.take_shell_marks(), ["D;0"], "status reports are not shell marks");
+        assert_eq!(emulator.row_text(0), "text");
     }
 }

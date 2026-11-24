@@ -219,6 +219,11 @@ Programs can put text on the clipboard (OSC 52, as vim and tmux do over SSH) but
 and can send notifications (OSC 9, OSC 777): shown in the window if you are looking at that tab,
 on the desktop otherwise, with the tab marked until you return to it. The bell marks the tab too.
 
+A program can also say what it is doing with the Program Status Protocol (OSC 7501:
+`printf '\033]7501;state=working\a'`, then `state=blocked:kind=question`, `state=done` or
+`state=error`), over SSH too. The sidebar shows it as Working, Waiting for input, Completed or
+Failed, and a tab you are not looking at is marked when its program stops to wait or finishes.
+
 Mouse in a terminal:
 
 - Drag selects; double click selects a word, path or URL; triple click a line. Selecting also fills

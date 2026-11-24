@@ -8,7 +8,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use serde_json::json;
 
-use st_gtk::{CursorShape, EmulatorOptions, KeepOpen, Palette, Rgb, TerminalOptions, TerminalView};
+use st_gtk::{CursorShape, EmulatorOptions, KeepOpen, Palette, ProgramState, ProgramStatus, Rgb, TerminalOptions, TerminalView};
 use st_pty::Command;
 use st_settings::{Action, KeyChord, PanePosition, Profile, Settings, Side};
 
@@ -475,6 +475,26 @@ pub(crate) fn new_terminal(tabs: &adw::TabView, command: &Command, options: &Ter
         pane,
         move |notification| attention(&tabs, &pane, notification)
     ));
+    // A program reporting its own state (OSC 7501): the sidebar shows it, and a tab that is not
+    // being looked at is marked when its program stops to wait or finishes.
+    pane.connect_status_changed(glib::clone!(
+        #[weak]
+        tabs,
+        #[weak]
+        pane,
+        move || {
+            let page = panes::root_of(&pane).and_then(|root| page_of(&tabs, &root));
+            let looked_at = tabs.root().and_downcast::<gtk::Window>().is_some_and(|window| window.is_active())
+                && tabs.selected_page() == page;
+            let working = pane.program_status().is_some_and(|status| status.state == ProgramState::Working);
+            if looked_at {
+                pane.acknowledge_status();
+            } else if !working && let Some(page) = &page {
+                page.set_needs_attention(true);
+            }
+            refresh_sidebar(&tabs);
+        }
+    ));
     pane.connect_dismissed(glib::clone!(
         #[weak]
         tabs,
@@ -568,6 +588,21 @@ fn show_context_menu(pane: &TerminalView, x: f64, y: f64) {
     popover.popup();
 }
 
+/// A program's report of its state as the sidebar words it.
+fn status_line(status: &ProgramStatus) -> (String, Tone) {
+    let (text, tone) = match (status.state, status.kind.as_deref()) {
+        (ProgramState::Working, _) => ("Working".to_string(), Tone::Busy),
+        (ProgramState::Blocked, Some("question") | None) => ("Waiting for input".to_string(), Tone::Attention),
+        (ProgramState::Blocked, Some(kind)) => (format!("Waiting: {kind}"), Tone::Attention),
+        (ProgramState::Done, _) => ("Completed".to_string(), Tone::Quiet),
+        (ProgramState::Error, _) => ("Failed".to_string(), Tone::Attention),
+    };
+    match &status.message {
+        Some(message) => (format!("{text}: {message}"), tone),
+        None => (text, tone),
+    }
+}
+
 /// Bring the sidebar's list up to date, if it is showing.
 fn refresh_sidebar(tabs: &adw::TabView) {
     let Some(root) = tabs.root() else { return };
@@ -583,11 +618,14 @@ fn refresh_sidebar(tabs: &adw::TabView) {
             let pane = terminals.iter().find(|pane| pane.has_css_class(ACTIVE)).or(terminals.first());
             let fix = root.as_ref().and_then(|root| FIX_STATES.with_borrow(|states| states.get(&tab_id(root)).cloned()));
             let failed = pane.and_then(|pane| pane.last_command_exit_code()).filter(|code| *code != 0);
-            // What the agent helper says comes first; then what the shell reports.
+            let reported = pane.and_then(|pane| pane.program_status());
+            // What the agent helper says comes first; then what the program in the pane says
+            // of itself; then what the shell reports.
             let (status, tone) = match (fix, failed) {
                 (Some(FixState::Detected { summary, .. }), _) => (summary, Tone::Attention),
                 (Some(FixState::Pending { .. }), _) => ("The agent is looking at a failure".to_string(), Tone::Busy),
                 (Some(FixState::Review), _) => ("The agent has an answer".to_string(), Tone::Attention),
+                _ if reported.is_some() => status_line(reported.as_ref().expect("checked")),
                 (None, Some(code)) => (format!("Command failed (exit {code})"), Tone::Attention),
                 (None, None) if pane.is_some_and(|pane| pane.command_running()) => ("Running".to_string(), Tone::Busy),
                 (None, None) => ("Idle".to_string(), Tone::Quiet),
@@ -1362,6 +1400,11 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
             refresh_status(tabs);
             // A search belongs to the pane it was started in.
             search.close();
+            // Coming back to a tab is seeing how its programs' work ended.
+            let acknowledged = panes::terminals(&page.child()).iter().filter(|pane| pane.acknowledge_status()).count();
+            if acknowledged > 0 {
+                refresh_sidebar(tabs);
+            }
             let terminals = panes::terminals(&page.child());
             if !terminals.iter().any(|pane| pane.has_focus())
                 && let Some(pane) = active_pane(tabs)
