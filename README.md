@@ -21,11 +21,11 @@ failed command. A settings UI, the sidebar and agent session management are stil
 
 ```bash
 sudo apt install libgtk-4-dev libadwaita-1-dev build-essential
-cargo build --release -p stctl && tools/build-wta.sh --release   # for the agent pane
+cargo build --release -p stctl -p st-session && tools/build-wta.sh --release   # agent pane, session host
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 36 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 41 checks
 ```
 
 To have it in the applications menu, `tools/install-local.sh` copies the release programs into
@@ -229,7 +229,14 @@ With `"firstWindowPreference": "persistedWindowLayout"` a window opens the way t
 closed: its tabs and their names, how each is split, and every pane's profile and directory. The
 programs themselves start afresh; their output is not kept (that comes with detach and attach).
 
-Keys read so far: `defaultProfile`, `firstWindowPreference`; per profile `name`, `guid`, `commandline`, `startingDirectory`,
+Experimental: with `"keepSessionsRunning": true` the programs themselves survive. Each pane then
+runs under a small session host (`sthost`), closing the window only lets go of it, and the next
+window is attached to the same programs, with what they printed in the meantime. Closing a pane
+or its tab still ends its program; `sthost list` shows what is running and `sthost kill ID` ends
+one. Inline images are not carried over, and a program that leaves the alternate screen after a
+re-attach gets its normal screen back without the history from before.
+
+Keys read so far: `defaultProfile`, `firstWindowPreference`, `keepSessionsRunning`; per profile `name`, `guid`, `commandline`, `startingDirectory`,
 `colorScheme`, `font.face`, `font.size`, `cursorShape`, `historySize`, `shellIntegration`, `closeOnExit`, `hidden`;
 `schemes`; and
 `keybindings` / `actions`, for example `{ "keys": "ctrl+t", "id": "Terminal.OpenNewTab" }`
@@ -266,7 +273,7 @@ Planned:
 - Agent session management, the sidebar's "agents only" filter and recent sessions
 - Modern terminal features: 24-bit colour, full Unicode, inline images (iTerm2, kitty, sixel),
   hyperlinks, shell integration, clipboard and drag and drop
-- Session persistence: built-in detach/attach, choosing among tmux sessions and tmux over SSH, GNU screen discovery
+- Session persistence: choosing among tmux sessions and tmux over SSH, a list of background sessions, GNU screen discovery
 - Rich output: LaTeX and Markdown rendered inline
 - First-class bash, zsh, fish, nushell and Python REPL profiles
 

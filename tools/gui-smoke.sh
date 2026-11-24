@@ -16,7 +16,7 @@ set -u
 n=${1:-190}
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 bin="$repo/target/${PROFILE:-debug}"
-for program in smarterterm stctl stex stmd; do
+for program in smarterterm stctl stex stmd sthost; do
     [ -x "$bin/$program" ] || { echo "not built: $bin/$program (cargo build --workspace)" >&2; exit 2; }
 done
 for tool in Xvfb import xclip python3; do
@@ -74,6 +74,10 @@ launch() {
 }
 
 cleanup() {
+    # Session hosts of this run: only those under our own runtime directory.
+    for id in $(XDG_RUNTIME_DIR="$runtime" "$bin/sthost" list 2>/dev/null | cut -f1); do
+        XDG_RUNTIME_DIR="$runtime" "$bin/sthost" kill "$id" 2>/dev/null
+    done
     # Only ever the server on our own socket.
     [ -S "$work/tmux.sock" ] && tmux -S "$work/tmux.sock" kill-server 2>/dev/null
     kill "$app" 2>/dev/null; sleep 0.5; kill -9 "$app" 2>/dev/null
@@ -226,6 +230,22 @@ check "no agent helper is left behind" sh -c "! pgrep -f 'wta --(master|connect-
 launch
 check "the next window has the same tabs and panes" is "$(count tabs)/$(shell_panes)" "$before"
 check "and a pane is in the directory it was left in" sh -c "'$bin/stctl' --json list-panes | grep -q '\"cwd\": *\"/tmp\"'"
+
+# ---- programs that outlive the window (experimental) ----
+settings '"keepSessionsRunning": true,'
+sleep 1.5
+x key ctrl+shift+t sleep 2.0 type "MARK=kept; echo hosted-pane" key Return sleep 0.6
+check "with sessions kept running, a new pane runs under a session host" sh -c "'$bin/sthost' list | grep -q attached"
+x key alt+F4 sleep 2.5
+check "closing the window leaves its program running" sh -c "'$bin/sthost' list | grep -q detached"
+launch
+x type "echo mark-is-\$MARK" key Return sleep 0.8
+check "the next window is attached to the same shell" screen_has "mark-is-kept"
+check "and shows what it had printed" screen_has "hosted-pane"
+attached() { "$bin/sthost" list | grep -c attached; }
+before=$(attached)
+x key ctrl+shift+w sleep 1.5
+check "closing the pane ends its program" is "$(attached)" $((before - 1))
 
 echo
 grep -v "libEGL\|session bus" "$work/app.log" | head -5

@@ -235,6 +235,9 @@ pub struct Settings {
     /// `"firstWindowPreference": "persistedWindowLayout"`: a new window opens with the tabs,
     /// panes and directories the last one was closed with.
     pub restore_layout: bool,
+    /// `"keepSessionsRunning": true` (experimental): panes run under a session host, so their
+    /// programs carry on when the window closes and the next window shows them again.
+    pub keep_running: bool,
     /// Problems found while loading, in plain words, for the user to see.
     pub warnings: Vec<String>,
     /// The file could not be read as JSON at all, so none of it is in these settings. While it
@@ -265,6 +268,7 @@ struct RawSettings {
     auto_fix_enabled: Option<bool>,
     agent_session_management: Option<bool>,
     first_window_preference: Option<String>,
+    keep_sessions_running: Option<bool>,
 }
 
 /// `profiles` is an object with `defaults` and `list`; very old files have just the list.
@@ -674,7 +678,11 @@ impl Settings {
             }
         };
 
-        Settings { profiles, default_profile, schemes, key_bindings, agent, restore_layout, warnings, unparsed, file: None }
+        // Programs that outlive the window are only of use if the next window finds them again.
+        let keep_running = raw.keep_sessions_running.unwrap_or(false);
+        let restore_layout = restore_layout || keep_running;
+
+        Settings { profiles, default_profile, schemes, key_bindings, agent, restore_layout, keep_running, warnings, unparsed, file: None }
     }
 
     pub fn default_profile(&self) -> &Profile {
@@ -878,5 +886,9 @@ mod tests {
         assert!(!parse(r#"{ "firstWindowPreference": "defaultProfile" }"#).restore_layout);
         let odd = parse(r#"{ "firstWindowPreference": "everything" }"#);
         assert!(!odd.restore_layout && odd.warnings.iter().any(|w| w.contains("firstWindowPreference")));
+        // Keeping sessions running implies finding them again.
+        let kept = parse(r#"{ "keepSessionsRunning": true }"#);
+        assert!(kept.keep_running && kept.restore_layout);
+        assert!(!parse("").keep_running);
     }
 }

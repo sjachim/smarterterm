@@ -66,6 +66,11 @@ pub trait Backend {
     }
     /// Stop the program, or whatever closing the terminal means for this connection.
     fn kill(&mut self);
+    /// The window is going away without the user having asked for the program to end. What
+    /// can outlive its window is let go here; anything else ends as with [`kill`](Self::kill).
+    fn release(&mut self) {
+        self.kill();
+    }
 }
 
 impl Backend for Pty {
@@ -422,6 +427,54 @@ impl TerminalView {
     pub fn feed_output(&self, bytes: &[u8]) {
         let (_, nothing_waiting) = async_channel::bounded::<Vec<u8>>(1);
         self.feed(bytes, &nothing_waiting);
+    }
+
+    /// Replace everything the terminal shows with a picture taken elsewhere: the state of a
+    /// session this terminal has just been attached to. `bytes` rebuild a grid of `rows` by
+    /// `cols`; the terminal then returns to its own size, telling the backend if that differs.
+    /// Marks and requests in the picture are old news and are dropped.
+    pub fn feed_snapshot(&self, rows: usize, cols: usize, bytes: &[u8]) {
+        let imp = self.imp();
+        let m = self.cell_metrics();
+        let (own_rows, own_cols) = imp.grid.get();
+        if let Some(session) = imp.session.borrow_mut().as_mut() {
+            session.emulator.resize(grid_size(rows, cols, m));
+            session.emulator.feed(bytes);
+            session.emulator.take_shell_marks();
+            session.emulator.take_requests();
+            session.emulator.resize(grid_size(own_rows, own_cols, m));
+            if (rows, cols) != (own_rows, own_cols) {
+                session.backend.resize(pty_geometry(own_rows, own_cols, m));
+            }
+        }
+        imp.selection.set(None);
+        imp.search.take();
+        imp.scrolled_back.set(0);
+        imp.rows.borrow_mut().clear();
+        self.queue_draw();
+    }
+
+    /// The program of an [attached](Self::attach) terminal has ended, with this exit code.
+    pub fn report_exit(&self, code: u32) {
+        let imp = self.imp();
+        imp.exit_code.set(Some(code));
+        if let Some(f) = imp.on_exit.borrow().as_ref() {
+            f(code);
+        }
+    }
+
+    /// Use this id for the pane instead of the one made for it: an attached terminal carries
+    /// the id of what it is attached to.
+    pub fn set_id(&self, id: &str) {
+        self.imp().id.replace(id.to_string());
+    }
+
+    /// The window is closing: end the program, unless it is one that outlives its window.
+    pub fn release(&self) {
+        self.imp().killed.set(true);
+        if let Some(session) = self.imp().session.borrow_mut().as_mut() {
+            session.backend.release();
+        }
     }
 
     /// Fix the grid at a size decided elsewhere (a tmux pane's), or with `None` go back to as

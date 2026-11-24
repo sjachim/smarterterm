@@ -31,6 +31,10 @@ pub enum Node {
     Pane {
         profile: String,
         cwd: Option<PathBuf>,
+        /// The hosted session the pane showed, if it was one: still running, it is attached
+        /// to again instead of starting the profile anew.
+        #[serde(default)]
+        session: Option<String>,
     },
     Split {
         /// The second half is below the first rather than to its right.
@@ -76,7 +80,7 @@ mod tests {
 
     #[test]
     fn a_layout_survives_being_written_and_read() {
-        let pane = |profile: &str, cwd: &str| Node::Pane { profile: profile.into(), cwd: Some(cwd.into()) };
+        let pane = |profile: &str, cwd: &str| Node::Pane { profile: profile.into(), cwd: Some(cwd.into()), session: None };
         let window = SavedWindow {
             width: 1200,
             height: 700,
@@ -94,7 +98,7 @@ mod tests {
                             down: true,
                             fraction: 0.5,
                             first: Box::new(pane("Python", "/src")),
-                            second: Box::new(Node::Pane { profile: "Bash".into(), cwd: None }),
+                            second: Box::new(Node::Pane { profile: "Bash".into(), cwd: None, session: Some("abc-1".into()) }),
                         }),
                     },
                 },
