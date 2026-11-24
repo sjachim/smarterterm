@@ -153,7 +153,7 @@ fn sessions() -> Vec<String> {
         .filter_map(|line| line.split_once('\t'))
         .map(|(activity, name)| (activity.parse().unwrap_or(0), name.to_string()))
         .collect();
-    sessions.sort_by(|a, b| b.0.cmp(&a.0));
+    sessions.sort_by_key(|(activity, _)| std::cmp::Reverse(*activity));
     sessions.into_iter().map(|(_, name)| name).collect()
 }
 
