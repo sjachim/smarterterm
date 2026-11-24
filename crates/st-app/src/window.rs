@@ -532,14 +532,18 @@ fn attention(tabs: &adw::TabView, pane: &TerminalView, notification: Option<(&st
     }
     let Some((title, body)) = notification else { return };
     let title = if title.is_empty() { page.as_ref().map(|page| page.title().to_string()).unwrap_or_default() } else { title.to_string() };
+    // The desktop is told only when the window itself is in the background: a toast in a
+    // window that is being used cannot be missed, a desktop notification can (it needs the
+    // application to be installed with a desktop file to be shown at all).
+    let window_active = window.as_ref().is_some_and(|window| window.is_active());
     let application = window.as_ref().and_then(|window| window.application());
-    match application.filter(|app| !looked_at && app.dbus_connection().is_some()) {
+    match application.filter(|app| !window_active && app.dbus_connection().is_some()) {
         Some(app) => {
             let message = gio::Notification::new(&title);
             message.set_body(Some(body));
             app.send_notification(None, &message);
         }
-        // Being looked at, or no desktop to tell: say it in the window.
+        // The window is in use, or there is no desktop to tell: say it in the window.
         None => {
             let text = if title.is_empty() { body.to_string() } else { format!("{title}: {body}") };
             if let Some(toasts) = tabs.ancestor(adw::ToastOverlay::static_type()).and_downcast::<adw::ToastOverlay>() {

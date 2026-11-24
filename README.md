@@ -221,8 +221,8 @@ the keys, profile menu and palette follow. A mistake in it is reported in the wi
 does not parse at start means the built-in defaults, and later leaves things as they were.
 
 Programs can put text on the clipboard (OSC 52, as vim and tmux do over SSH) but cannot read it,
-and can send notifications (OSC 9, OSC 777): shown in the window if you are looking at that tab,
-on the desktop otherwise, with the tab marked until you return to it. The bell marks the tab too.
+and can send notifications (OSC 9, OSC 777): shown in the window while you are using it, on the
+desktop when it is in the background, with the tab marked until you return to it. The bell marks the tab too.
 
 A program can also say what it is doing with the Program Status Protocol (OSC 7501:
 `printf '\033]7501;state=working\a'`, then `state=blocked:kind=question`, `state=done` or
