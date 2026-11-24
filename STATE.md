@@ -24,7 +24,7 @@ prompt integration, LaTeX formulas (`stex`), Markdown (`stmd`), program status (
 and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-370 tests and the 49 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+371 tests and the 49 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -40,7 +40,7 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 1. More use of the marks, what is left: something to see for a command's exit code (a mark beside failed
    commands, "scroll to the last failed command"); the blocks know the code since 2026-11-24. Not started
    because it changes how the terminal looks: see `docs/OPEN-QUESTIONS.md`.
-2. Agent pane, what is left: the helper's session view; `stctl agent-hook` and `get-settings`; usage figures from `agent_state_changed`;
+2. Agent pane, what is left: the helper's session view; `stctl agent-hook` and `get-settings`;
    Szymon trying it on the real desktop.
 3. Settings window: more rows (per-profile settings, key bindings, colour scheme editor).
 4. tmux, beyond the first version: a session picker, `tmux -CC` typed in a pane (and so over SSH), flow
@@ -305,6 +305,8 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-24 (afternoon) The status bar shows what the agent session has used (context, cost) beside the
+  agent's name, from `agent_state_changed`'s `usage`. Seen with Claude: "context 60k of 1M (6%) · $0.96".
 - 2026-11-24 (afternoon) A selection dragged past the top or bottom edge scrolls the view (faster the further
   out the pointer is).
 - 2026-11-24 (afternoon) fish and nushell tried for the first time. fish 3.7 (Ubuntu 24.04) sends no marks:

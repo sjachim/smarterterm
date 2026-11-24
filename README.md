@@ -98,6 +98,11 @@ appears; smarterterm says so when the agent pane is opened in such a folder.
 
 ![Gemini's suggestion for a mistyped command, ready to run](docs/screenshots/m5-fix-flow-gemini.png)
 
+The right end of the status bar names the tab's agent, its version and model, and, for agents
+that report it, how full the model's context is and what the session has cost so far.
+
+![The agent's name, model, context use and cost in the status bar](docs/screenshots/m5-agent-usage.png)
+
 ## Controlling it from the command line
 
 A running smarterterm listens on a per-user Unix socket, and `stctl` talks to it. Its commands,

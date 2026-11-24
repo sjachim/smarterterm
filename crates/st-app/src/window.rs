@@ -52,6 +52,8 @@ thread_local! {
     static FIX_STATES: RefCell<std::collections::HashMap<u32, FixState>> = RefCell::new(std::collections::HashMap::new());
     /// Which agent each tab's helper is talking to, as it last reported, by tab id.
     static AGENTS: RefCell<std::collections::HashMap<u32, String>> = RefCell::new(std::collections::HashMap::new());
+    /// What each tab's agent session has used so far (context, cost), as last reported, by tab id.
+    static USAGE: RefCell<std::collections::HashMap<u32, String>> = RefCell::new(std::collections::HashMap::new());
     /// Tabs whose agent pane shows its list of sessions rather than the chat, by tab id.
     static SESSION_VIEWS: RefCell<std::collections::HashSet<u32>> = RefCell::new(std::collections::HashSet::new());
 }
@@ -79,6 +81,17 @@ pub(crate) fn on_event(event: &serde_json::Value) {
         Some("agent_state_changed") => {
             let sessions = matches!(params["view"].as_str(), Some("sessions" | "agents"));
             SESSION_VIEWS.with_borrow_mut(|views| if sessions { views.insert(tab) } else { views.remove(&tab) });
+            // The same report says what the session has used; shown beside the agent's name.
+            let usage = usage_label(&params["usage"]);
+            let changed = USAGE.with_borrow_mut(|all| match &usage {
+                Some(usage) => all.insert(tab, usage.clone()).as_ref() != Some(usage),
+                None => all.remove(&tab).is_some(),
+            });
+            if changed {
+                for window in windows() {
+                    refresh_status(&window.tabs);
+                }
+            }
             return;
         }
         // The agent's name, version and model, and whether it is connected: shown at the
@@ -111,10 +124,41 @@ pub(crate) fn on_event(event: &serde_json::Value) {
 /// Forget what the helper said about a tab: the tab or its helper is gone.
 fn clear_fix_state(tabs: &adw::TabView, tab: u32) {
     let had_agent = AGENTS.with_borrow_mut(|agents| agents.remove(&tab)).is_some();
+    USAGE.with_borrow_mut(|all| all.remove(&tab));
     SESSION_VIEWS.with_borrow_mut(|views| views.remove(&tab));
     if FIX_STATES.with_borrow_mut(|states| states.remove(&tab)).is_some() || had_agent {
         refresh_status(tabs);
     }
+}
+
+/// What an agent session has used, from the helper's report (`usage.items`): how full the
+/// model's context is and what the session has cost, for the agents that say. `None` when the
+/// report has neither.
+fn usage_label(usage: &serde_json::Value) -> Option<String> {
+    // 52510 -> "53k", 1000000 -> "1M", 1250000 -> "1.3M".
+    let short = |count: f64| match count {
+        n if n >= 999_500.0 => format!("{}M", (n / 100_000.0).round() / 10.0),
+        n if n >= 1000.0 => format!("{}k", (n / 1000.0).round()),
+        n => format!("{}", n.round()),
+    };
+    let number = |item: &serde_json::Value, key: &str| item[key].as_str().and_then(|text| text.parse::<f64>().ok()).filter(|n| n.is_finite() && *n >= 0.0);
+    let mut parts = Vec::new();
+    for item in usage["items"].as_array()? {
+        let Some(value) = number(item, "value_decimal_text") else { continue };
+        match item["display_kind"].as_str() {
+            Some("context") => match number(item, "limit_decimal_text").filter(|limit| *limit > 0.0) {
+                Some(limit) => parts.push(format!("context {} of {} ({:.0}%)", short(value), short(limit), value / limit * 100.0)),
+                None => parts.push(format!("context {}", short(value))),
+            },
+            Some("billing") => match item["unit_id"].as_str() {
+                Some("USD") => parts.push(format!("${value:.2}")),
+                Some(unit) => parts.push(format!("{value:.2} {unit}")),
+                None => {}
+            },
+            _ => {}
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 /// One line about a tab's agent from what its helper reports: "Gemini CLI v0.68.0 · model",
@@ -708,7 +752,12 @@ fn refresh_status(tabs: &adw::TabView) {
     let tab = tabs.selected_page().and_then(|page| pane_root(&page)).map(|root| tab_id(&root));
     let fix = tab.and_then(|tab| FIX_STATES.with_borrow(|states| states.get(&tab).cloned()));
     if let Some(label) = find_named(&bar, "st-agent-label").and_downcast::<gtk::Label>() {
-        label.set_label(&tab.and_then(|tab| AGENTS.with_borrow(|agents| agents.get(&tab).cloned())).unwrap_or_default());
+        let agent = tab.and_then(|tab| AGENTS.with_borrow(|agents| agents.get(&tab).cloned())).unwrap_or_default();
+        let usage = tab.and_then(|tab| USAGE.with_borrow(|all| all.get(&tab).cloned()));
+        label.set_label(&match usage {
+            Some(usage) if !agent.is_empty() => format!("{agent} · {usage}"),
+            _ => agent,
+        });
     }
     let failure = active_pane(tabs).and_then(|pane| pane.last_command_exit_code()).filter(|code| *code != 0);
     let shown = match (fix, failure) {
@@ -1573,6 +1622,7 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         TAB_NAMES.with_borrow_mut(|names| names.remove(&closed));
         FIX_STATES.with_borrow_mut(|states| states.remove(&closed));
         AGENTS.with_borrow_mut(|agents| agents.remove(&closed));
+        USAGE.with_borrow_mut(|all| all.remove(&closed));
         SESSION_VIEWS.with_borrow_mut(|views| views.remove(&closed));
         // Closing a tab of a tmux session leaves the session: its programs run on in tmux.
         if panes::terminals(&page.child()).iter().any(crate::tmux::owns) {
@@ -1766,7 +1816,25 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
 
 #[cfg(test)]
 mod tests {
-    use super::agent_label;
+    use super::{agent_label, usage_label};
+    use serde_json::json;
+
+    #[test]
+    fn usage_is_said_shortly_and_only_for_what_was_reported() {
+        // As Claude's adapter reported it in a real session.
+        let usage = json!({ "items": [
+            { "display_kind": "context", "limit_decimal_text": "1000000", "metric_id": "acp.context.window", "unit_id": "token", "value_decimal_text": "52510" },
+            { "display_kind": "billing", "metric_id": "acp.billing.cost", "unit_id": "USD", "value_decimal_text": "0.9116879" },
+        ] });
+        assert_eq!(usage_label(&usage).as_deref(), Some("context 53k of 1M (5%) · $0.91"));
+        let no_limit = json!({ "items": [{ "display_kind": "context", "value_decimal_text": "640" }, { "display_kind": "other", "value_decimal_text": "3" }] });
+        assert_eq!(usage_label(&no_limit).as_deref(), Some("context 640"));
+        let euros = json!({ "items": [{ "display_kind": "billing", "unit_id": "EUR", "value_decimal_text": "1.5" }] });
+        assert_eq!(usage_label(&euros).as_deref(), Some("1.50 EUR"));
+        for nothing in [json!(null), json!({ "items": [] }), json!({ "items": [{ "display_kind": "context", "value_decimal_text": "soon" }] })] {
+            assert_eq!(usage_label(&nothing), None, "{nothing}");
+        }
+    }
 
     #[test]
     fn the_agent_label_says_who_and_adds_the_state_only_when_it_matters() {

@@ -51,6 +51,12 @@ only being listened to.
   below the pane and the view scrolls, the selection following; further out is faster. Verified
   on a private display in both directions (`seq 1 300`, 74 and 86 lines selected from a pane of
   26 rows); smoke check added.
+- **Usage figures in the status bar.** Beside the agent's name and model the status bar now
+  shows what the helper reports about the session: "context 60k of 1M (6%) · $0.96" with
+  Claude (`docs/screenshots/m5-agent-usage.png`). Verified with one real prompt to Claude on a
+  private display. Worth knowing: that was a one-word question. With your Claude Code setup
+  (global instructions, tools) a fresh agent session starts at about 60k tokens of context, and
+  the adapter prices that at about a dollar; on a subscription the figure is nominal.
 - **A slip, checked and harmless:** I ran the helper's own test suite once with the real home
   directory instead of a scratch one (its notes ask for a scratch home because some tests install
   hook bundles under the home). Result was the usual 3,026 pass / 90 fail. I then listed every file
