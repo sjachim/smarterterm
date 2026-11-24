@@ -126,17 +126,18 @@ in `CLAUDE.md`, and each later run was followed by a check that the default serv
 - **Gemini does not use the "run this command" tool.** With Gemini the failed-command request is
   diagnosed correctly ("`gti log --oneline -1` failed due to a typo for `git log --oneline -1`") but
   Gemini answers that the action tool `run_command_in_current_shell` "is unavailable", so no card
-  appears and the fix has to be typed. Claude gets the card. What I established, without spending
-  more than three Gemini prompts on it:
+  appears and the fix has to be typed. Claude gets the card. What I established:
   - The helper offers the tool through a small MCP server on 127.0.0.1 named in the session. I
     probed that server by hand: it answers and lists the tool.
   - Gemini CLI 0.68 connects to such a server only when the session's folder is one it trusts
     (`~/.gemini/trustedFolders.json`; yours trusts `/home/szymon`). A probe with a throwaway server
     and no prompt showed `initialize` and `tools/list` from a trusted folder and nothing at all from
     `/tmp`. So an agent pane opened in an untrusted folder never has the tools.
-  - From a trusted folder it still said "unavailable" in the one run I made. Why is open: Gemini
-    may expose the tool under a prefixed name the helper's prompt does not use, or drop the server
-    over something in its answers (Gemini also sends a `GET` for a stream).
+  - From a trusted folder it still said "unavailable", in two runs: once as a custom agent and once
+    under its own profile name (`"acpAgent": "gemini"`). Why is open: Gemini may expose the tool
+    under a prefixed name the helper's prompt does not use, or drop the server over something in
+    its answers (Gemini also sends a `GET` for a stream). About seven short Gemini prompts were
+    used tonight in all.
 - A test-harness trap worth knowing: Gemini CLI reads its login from the keyring over D-Bus. With
   the session bus cut off (as my tests do for the terminal itself) it fails with "API key not
   valid". On your desktop the bus is there.
