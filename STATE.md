@@ -14,9 +14,11 @@ a Windows-Terminal-style title bar, split panes, a command palette, and profiles
 key bindings read from a Windows-Terminal-format `settings.json`, and a control socket with the
 `stctl` command-line tool, including an event stream, shell integration for bash and zsh, and a status bar that shows failed commands.
 The agent pane works (start of M5): upstream's chat helper docked under each tab, talking to a real agent
-(Gemini, Claude and Codex checked) and offering to look at failed commands. Search, prompt jumping, a
-right-click menu, drag and drop, `closeOnExit`, live settings reload, OSC 52/9/777/8 and LaTeX formulas
-(`stex`) were added in the night of 2026-11-24. 157 tests pass, lints and `cargo deny` clean. Szymon ran the
+(Claude, Codex, Gemini and Grok checked) and offering to look at failed commands; with Claude the whole
+loop was run, down to the suggested command executing in the shell. Search, prompt jumping, a right-click
+menu, drag and drop, `closeOnExit`, live settings reload, OSC 52/9/777/8, a sidebar, Python and IPython
+prompt integration, LaTeX formulas (`stex`) and Markdown (`stmd`) were added in the night of 2026-11-24.
+229 tests pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him; the status bar and everything about the agent pane have only been verified on Xvfb. Upstream's agent orchestrator
@@ -26,15 +28,15 @@ all committed; no `main` branch and no remote yet. Unattended runs are logged in
 with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 
 ## In progress
-- Two background branches still out (started 2026-11-24 about 02:04), to be verified and merged when
-  they report: `st-tmux` (a tmux control-mode client crate) and Markdown rendering (`stmd`, in `st-rich`).
+- Two background branches still out, to be verified and merged when they report: `st-tmux` (a tmux
+  control-mode client crate) and `st-session` (spike D: a session host for detach/attach).
 
 ## Next
 1. More use of the marks: select a command's output, exit codes in command blocks (record the marks'
    rows in `Emulator::feed`), a tab title that follows OSC 7.
-2. Agent pane, what is left: Codex not yet tried; the pane on other sides (`agentPanePosition`); the
-   helper's session view and the sidebar; `stctl agent-hook` and `get-settings`; reacting to
-   `agent_state_changed`/`agent_status` events (a busy indicator); Szymon trying it on the real desktop.
+2. Agent pane, what is left: why Gemini does not pick up the helper's action tool (night report); the
+   helper's session view; `stctl agent-hook` and `get-settings`; usage figures from `agent_state_changed`;
+   Szymon trying it on the real desktop.
 3. Rest of M2: a settings UI; more actions (select all, clear buffer, rename tab).
 4. Then M3 leftovers (shell-integration scripts for fish and nushell, kitty keyboard check) and moving
    PTYs into a daemon (detach/attach); then tmux in the UI on top of `st-tmux`.
@@ -117,6 +119,17 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - 2026-11-23 Rust installed with rustup (stable 1.100) at Szymon's approval; apt's newest is 1.89.
 
 ## Gotchas
+- Gemini CLI reads its login from the keyring over D-Bus: in a test that cuts the session bus, give the
+  agent alone the bus back (`env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus gemini --acp`), or
+  it fails with "API key not valid".
+- The helper offers its action tools (`run_command_in_current_shell`, …) through an MCP HTTP server on
+  127.0.0.1 named in `session/new`; an agent that does not advertise `mcpCapabilities.http` is not offered it.
+- `stctl listen --event` takes one event name; a second replaces the first.
+- An agent upstream's registry does not know (Grok) must be given to the helper as `custom:<id>`.
+- Python reads `PYTHONSTARTUP` without setting `__file__`; the script's directory comes in
+  `SMARTERTERM_PYTHON_DIR`. IPython turns formatters on only when `active_types` is assigned, not appended to.
+- The engine reports how much of an image's last row and column is covered as per-cell padding
+  (`ImageCell::padding`); ignoring it stretches the remainder over the whole cell.
 - GUI tests must not reach the real desktop through D-Bus either: the harness sets
   `DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus` (the app then warns once and runs without it).
   Never test notifications or link opening against the real session bus.
@@ -230,6 +243,9 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-24 Markdown merged (`render_markdown`, `stmd`); Grok as a known agent; the failed-command loop run
+  with Claude; Python and IPython prompt integration; sidebar; agent pane on any side; agent label; select all,
+  clear buffer, rename tab; image last-row fix.
 - 2026-11-24 OSC 52 clipboard writes, OSC 9/777 notifications, bell, OSC 8 links with Ctrl+click.
 - 2026-11-24 Settings reload on save; `closeOnExit`; right-click menu; drag and drop; search box and prompt
   jumping; `capture-pane --last-prompt` by marks.

@@ -28,7 +28,27 @@ Status: in progress. This section is rewritten as the run goes on.
   (a build-time option, `tools/build-wta.sh`). A few of upstream's error texts still carry the old name.
 - **Helper state** goes to `~/.local/state/smarterterm/IntelligentTerminal/` (logs, the session list,
   and the prompts it sends, which can be edited there) instead of a shared directory in `/tmp`.
-- **Codex** answered the same one prompt through its npm adapter, so all three real agents work.
+- **Codex** answered the same one prompt through its npm adapter, and so did **Grok**: the Grok
+  CLI you have installed speaks the agent protocol itself (`grok agent stdio`), so it is now a
+  known agent (`"acpAgent": "grok"`). An agent from each of Anthropic, OpenAI, Google and xAI has
+  answered in the pane.
+- **The whole failed-command loop with a real agent (Claude)**: a mistyped `gti log --oneline -1`,
+  the warning in the status bar, Ctrl+Alt+., Claude's suggestion as upstream's card
+  (`[ Run command ]  Insert in Terminal`), Enter, and `git log --oneline -1` ran in the shell pane.
+  `docs/screenshots/m5-fix-flow-claude.png`. Two Claude prompts were used for this.
+- **Sidebar** (Ctrl+Shift+S): the tabs as a list with state, directory and git branch.
+  `docs/screenshots/m6-sidebar.png`.
+- **The agent pane on any side** (`agentPanePosition`), and the agent's name and version at the right
+  of the status bar.
+- **Python and IPython prompts**: prompt marks (so an exception lights the error indicator), inline
+  matplotlib plots and images, sympy typeset through `stex`. `docs/screenshots/m9-python-prompt.png`.
+  Checked with the system Python 3.12 and IPython 8.20; the marks also under your Homebrew Python
+  3.15 in a pseudo-terminal.
+- **Markdown** (`stmd`, a third background branch, merged after I ran it in a smarterterm window):
+  `docs/screenshots/m9-stmd-markdown.png`.
+- Small things: select all, clear buffer, rename tab; a profile whose program cannot start now
+  says so and opens your shell instead of an empty window; an inline image whose height is not a
+  whole number of rows no longer has its last row stretched (found on a plot's axis labels).
 - **Terminal features**, each driven on Xvfb with synthetic keys and mouse and checked by screenshot
   or by reading the pane back with `stctl`:
   - Search (Ctrl+Shift+F): matches highlighted in screen and history, Enter / Shift+Enter step
@@ -47,8 +67,22 @@ Status: in progress. This section is rewritten as the run goes on.
   and search/command blocks in the emulator core.
 - Release binaries were built at about 02:10 (`target/release/smarterterm`, `stctl`, `stex`, and
   the helper), and are rebuilt at the end of the run.
-- Checks at the last commit: 157 tests pass, `cargo clippy` and `cargo deny check` clean. The
+- Checks at the last commit: 229 tests pass, `cargo clippy` and `cargo deny check` clean. The
   vendored crate's own test suite was not re-run after its two small changes.
+
+### Found, not fixed
+
+- **Gemini does not get the "run this command" tool.** With Gemini the same failed-command request
+  was diagnosed correctly ("`gti status --short` appears to be a typo for `git status --short`") but
+  Gemini answered that the action tool `run_command_in_current_shell` "is unavailable in this
+  session", so no card appeared. The helper offers that tool through a small MCP server on
+  127.0.0.1; I probed it by hand and it answers and lists the tool, and Claude uses it. So Gemini
+  CLI 0.68 either does not connect to an MCP server handed over in the session, or your Gemini
+  settings keep it from doing so (folder trust is one candidate). Not investigated further: each
+  try costs a prompt.
+- A test-harness trap worth knowing: Gemini CLI reads its login from the keyring over D-Bus. With
+  the session bus cut off (as my tests do for the terminal itself) it fails with "API key not
+  valid". On your desktop the bus is there.
 
 ### Not verified, and why
 
