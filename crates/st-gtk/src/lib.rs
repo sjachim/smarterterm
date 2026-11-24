@@ -48,7 +48,44 @@ struct CellMetrics {
 
 struct Session {
     emulator: Emulator,
-    pty: Pty,
+    backend: Box<dyn Backend>,
+}
+
+/// What a terminal is connected to, beyond the bytes going each way: usually a program on a
+/// PTY of our own, but it can be a pane of a tmux session or a program kept by another process.
+pub trait Backend {
+    /// The terminal's grid changed size.
+    fn resize(&mut self, geometry: PtyGeometry);
+    /// The program's process, if it is one of ours.
+    fn process_id(&self) -> Option<u32> {
+        None
+    }
+    /// The exit code, asked once the output has ended.
+    fn wait(&mut self) -> u32 {
+        0
+    }
+    /// Stop the program, or whatever closing the terminal means for this connection.
+    fn kill(&mut self);
+}
+
+impl Backend for Pty {
+    fn resize(&mut self, geometry: PtyGeometry) {
+        // A failed resize only means the program has already gone.
+        Pty::resize(self, geometry).ok();
+    }
+
+    fn process_id(&self) -> Option<u32> {
+        Pty::process_id(self)
+    }
+
+    fn wait(&mut self) -> u32 {
+        Pty::wait(self).unwrap_or(1)
+    }
+
+    fn kill(&mut self) {
+        // Fails only if the program has already gone.
+        Pty::kill(self).ok();
+    }
 }
 
 /// How a terminal looks and behaves: what a profile decides.
@@ -146,6 +183,8 @@ mod imp {
         pub(super) base_font_size: Cell<i32>,
         pub(super) metrics: Cell<Option<CellMetrics>>,
         pub(super) grid: Cell<(usize, usize)>,
+        /// The grid size when it is decided elsewhere rather than by the widget's size.
+        pub(super) fixed_grid: Cell<Option<(usize, usize)>>,
         pub(super) scrolled_back: Cell<usize>,
         /// Fraction of a wheel step not yet acted on (touchpads scroll in small amounts).
         pub(super) wheel: Cell<f64>,
@@ -200,6 +239,7 @@ mod imp {
                 base_font_size: Cell::new(0),
                 metrics: Cell::new(None),
                 grid: Cell::new((INITIAL_ROWS, INITIAL_COLS)),
+                fixed_grid: Cell::new(None),
                 scrolled_back: Cell::new(0),
                 wheel: Cell::new(0.0),
                 focused: Cell::new(false),
@@ -354,9 +394,48 @@ impl TerminalView {
         let Spawned { pty, output, input } = st_pty::spawn(&command, pty_geometry(rows, cols, m))?;
         let emulator =
             Emulator::with_options(grid_size(rows, cols, m), input, options.emulator.clone());
-        imp.session.replace(Some(Session { emulator, pty }));
+        imp.session.replace(Some(Session { emulator, backend: Box::new(pty) }));
         view.start_reading(output);
         Ok(view)
+    }
+
+    /// A terminal for something that is not a program of ours: `input` receives what is typed
+    /// and the terminal's replies, `backend` is told of resizes and of closing, and the output
+    /// is handed over with [`feed_output`](Self::feed_output) as it arrives.
+    pub fn attach(input: Box<dyn std::io::Write + Send>, backend: Box<dyn Backend>, options: &TerminalOptions) -> Self {
+        let view: Self = glib::Object::new();
+        let imp = view.imp();
+        let font = font_from(&options.font);
+        imp.base_font_size.set(font.size());
+        imp.font.replace(font);
+        let m = view.cell_metrics();
+        let (rows, cols) = imp.grid.get();
+        imp.id.replace(st_proto::new_session_id());
+        imp.profile.replace(options.profile.clone());
+        imp.keep_open.set(options.keep_open);
+        let emulator = Emulator::with_options(grid_size(rows, cols, m), input, options.emulator.clone());
+        imp.session.replace(Some(Session { emulator, backend }));
+        view
+    }
+
+    /// Output of what an [attached](Self::attach) terminal shows, in the order it was produced.
+    pub fn feed_output(&self, bytes: &[u8]) {
+        let (_, nothing_waiting) = async_channel::bounded::<Vec<u8>>(1);
+        self.feed(bytes, &nothing_waiting);
+    }
+
+    /// Fix the grid at a size decided elsewhere (a tmux pane's), or with `None` go back to as
+    /// many cells as fit the widget.
+    pub fn set_fixed_grid(&self, grid: Option<(usize, usize)>) {
+        self.imp().fixed_grid.set(grid);
+        self.fit_grid(self.width(), self.height());
+        self.queue_draw();
+    }
+
+    /// Width and height of one cell in pixels, for laying terminals out by their cell counts.
+    pub fn cell_size(&self) -> (f32, f32) {
+        let m = self.cell_metrics();
+        (m.width, m.height)
     }
 
     /// Give a running terminal other options: what a changed profile needs. Colours change
@@ -427,7 +506,7 @@ impl TerminalView {
     /// The program's current directory, for opening a new pane in the same place. Read from the
     /// kernel for the process we started; `None` once it has exited.
     pub fn working_directory(&self) -> Option<PathBuf> {
-        let pid = self.imp().session.borrow().as_ref()?.pty.process_id()?;
+        let pid = self.imp().session.borrow().as_ref()?.backend.process_id()?;
         std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
     }
 
@@ -444,7 +523,7 @@ impl TerminalView {
 
     /// Process id of the program that was started in the pane.
     pub fn process_id(&self) -> Option<u32> {
-        self.imp().session.borrow().as_ref()?.pty.process_id()
+        self.imp().session.borrow().as_ref()?.backend.process_id()
     }
 
     /// The program's exit code, once it has ended.
@@ -674,8 +753,7 @@ impl TerminalView {
     pub fn kill(&self) {
         self.imp().killed.set(true);
         if let Some(session) = self.imp().session.borrow_mut().as_mut() {
-            // Fails only if the program has already gone.
-            session.pty.kill().ok();
+            session.backend.kill();
         }
     }
 
@@ -712,8 +790,11 @@ impl TerminalView {
     fn fit_grid(&self, width: i32, height: i32) {
         let imp = self.imp();
         let m = self.cell_metrics();
-        let cols = ((width as f32 / m.width).floor() as usize).max(2);
-        let rows = ((height as f32 / m.height).floor() as usize).max(1);
+        // A terminal whose size is decided elsewhere keeps it whatever room the widget has.
+        let (rows, cols) = imp.fixed_grid.get().unwrap_or((
+            ((height as f32 / m.height).floor() as usize).max(1),
+            ((width as f32 / m.width).floor() as usize).max(2),
+        ));
         if imp.grid.replace((rows, cols)) == (rows, cols) {
             return;
         }
@@ -721,8 +802,7 @@ impl TerminalView {
         imp.selection.set(None);
         if let Some(session) = imp.session.borrow_mut().as_mut() {
             session.emulator.resize(grid_size(rows, cols, m));
-            // A failed resize only means the program has already gone.
-            session.pty.resize(pty_geometry(rows, cols, m)).ok();
+            session.backend.resize(pty_geometry(rows, cols, m));
         }
     }
 
@@ -862,7 +942,7 @@ impl TerminalView {
             .session
             .borrow_mut()
             .as_mut()
-            .and_then(|s| s.pty.wait().ok())
+            .map(|s| s.backend.wait())
             .unwrap_or(1);
         imp.exit_code.set(Some(code));
         if let Some(f) = imp.on_exit.borrow().as_ref() {

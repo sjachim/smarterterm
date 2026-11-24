@@ -22,3 +22,4 @@ st-gtk = { path = "../st-gtk" }
 st-proto = { path = "../st-proto" }
 st-pty = { path = "../st-pty" }
 st-settings = { path = "../st-settings" }
+st-tmux = { path = "../st-tmux" }

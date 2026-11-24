@@ -62,8 +62,8 @@ Rust comes from rustup (`~/.cargo/bin`; run `. ~/.cargo/env` in a shell that pre
 - `cargo run --release -p st-core --example throughput` — emulator speed without rendering.
 - `tools/build-wta.sh [--release]` — the vendored agent helper, with our product name in its texts.
 - `tools/gui-smoke.sh [display]` — the whole app on a private Xvfb display, driven with synthetic
-  keys and mouse (`tools/xtest.py`) and checked through `stctl`: 28 checks from typing to the agent
-  pane (a mock agent) and layout restore. Run it after any change to `st-gtk` or `st-app`
+  keys and mouse (`tools/xtest.py`) and checked through `stctl`: 36 checks from typing to the agent
+  pane (a mock agent), tmux tabs and layout restore. Run it after any change to `st-gtk` or `st-app`
   (`cargo build --workspace` first: `cargo test` does not rebuild the binaries).
 
 `vendor/intelligent-terminal/` is upstream's agent orchestrator, vendored and being ported to Linux.
@@ -78,3 +78,6 @@ re-synced; never reformat or reorganise upstream files.
 
 - Target baseline: Ubuntu 24.04 LTS (GTK 4.14, libadwaita 1.5, GNOME 46, Wayland first, X11 working).
 - GUI tests and screenshots run on a private Xvfb/headless display, never on the real desktop (`DISPLAY=:0`).
+- Anything that starts smarterterm for a test must set `SMARTERTERM_TMUX_SOCKET` to a private path (and
+  `DBUS_SESSION_BUS_ADDRESS` to a path that does not exist): otherwise "Attach to tmux" reaches the user's
+  own tmux server, and notifications and links reach the real desktop. `tools/gui-smoke.sh` does both.

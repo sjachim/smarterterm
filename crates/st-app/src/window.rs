@@ -396,6 +396,21 @@ fn title_for(pane: &TerminalView) -> String {
 }
 
 /// Show `pane`'s title on its tab, and on the window if that tab is the selected one.
+/// Give a tab a name that stays, or with `None` return it to automatic titles.
+pub(crate) fn name_tab(tabs: &adw::TabView, root: &adw::Bin, name: Option<&str>) {
+    let tab = tab_id(root);
+    TAB_NAMES.with_borrow_mut(|names| match name {
+        Some(name) => names.insert(tab, name.to_string()),
+        None => names.remove(&tab),
+    });
+    if let Some(page) = page_of(tabs, root) {
+        if let Some(name) = name {
+            page.set_title(name);
+        }
+        refresh_sidebar(tabs);
+    }
+}
+
 fn show_title(tabs: &adw::TabView, pane: &TerminalView) {
     let Some(page) = panes::root_of(pane).and_then(|root| page_of(tabs, &root)) else { return };
     let title = title_for(pane);
@@ -422,6 +437,13 @@ pub(crate) fn new_terminal(tabs: &adw::TabView, command: &Command, options: &Ter
             return None;
         }
     };
+    wire_terminal(tabs, &pane);
+    Some(pane)
+}
+
+/// Connect a terminal to the window it is in: titles, focus, the menu, notifications, what
+/// happens when its program ends. For any terminal that becomes a pane, whatever it shows.
+pub(crate) fn wire_terminal(tabs: &adw::TabView, pane: &TerminalView) {
     // A tab shows the title of the pane that has the focus.
     pane.connect_title_changed(glib::clone!(
         #[weak]
@@ -520,7 +542,6 @@ pub(crate) fn new_terminal(tabs: &adw::TabView, command: &Command, options: &Ter
             refresh_status(&tabs);
         }
     ));
-    Some(pane)
 }
 
 fn attention(tabs: &adw::TabView, pane: &TerminalView, notification: Option<(&str, &str)>) {
@@ -743,7 +764,7 @@ pub(crate) fn open_tab(
 
 /// Add a tab whose content is `content`: one terminal or a tree of them, `pane` being the one
 /// that gets the keyboard. Returns the tab's id.
-fn add_page(tabs: &adw::TabView, content: &gtk::Widget, pane: &TerminalView, title: Option<&str>, background: bool) -> u32 {
+pub(crate) fn add_page(tabs: &adw::TabView, content: &gtk::Widget, pane: &TerminalView, title: Option<&str>, background: bool) -> u32 {
     let id = NEXT_TAB_ID.replace(NEXT_TAB_ID.get() + 1);
     let root = adw::Bin::builder().child(content).name(format!("tab-{id}")).build();
     if let Some(title) = title {
@@ -1239,6 +1260,15 @@ fn run(ctx: &Ctx, action: Action) -> bool {
             }
             tabs.set_selected_page(&tabs.nth_page(index));
         }
+        // In a tab that shows a tmux session, panes are tmux's to make and to end.
+        Action::ClosePane | Action::SplitPane(_) if pane.as_ref().is_some_and(crate::tmux::owns) => {
+            let pane = pane.as_ref().expect("checked");
+            match action {
+                Action::SplitPane(side) => crate::tmux::split(pane, side == Side::Down),
+                _ => crate::tmux::kill_pane(pane),
+            }
+        }
+        Action::AttachTmux => crate::tmux::attach(tabs, settings),
         Action::ClosePane => match pane {
             Some(pane) => close_pane(tabs, &pane),
             None => return false,
@@ -1483,6 +1513,10 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         FIX_STATES.with_borrow_mut(|states| states.remove(&closed));
         AGENTS.with_borrow_mut(|agents| agents.remove(&closed));
         SESSION_VIEWS.with_borrow_mut(|views| views.remove(&closed));
+        // Closing a tab of a tmux session leaves the session: its programs run on in tmux.
+        if panes::terminals(&page.child()).iter().any(crate::tmux::owns) {
+            crate::tmux::detach();
+        }
         for pane in panes::terminals(&page.child()) {
             pane.kill();
         }

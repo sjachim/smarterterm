@@ -71,6 +71,8 @@ pub enum Action {
     TriggerAutofix,
     /// Switch the agent pane between the chat and its list of agent sessions.
     ToggleAgentSessions,
+    /// Show a tmux session as tabs and panes of this window (tmux control mode).
+    AttachTmux,
     OpenNewTabDropdown,
     OpenSettingsFile,
     /// Show the tabs as a list down the left side, with what each is doing, or go back to
@@ -126,6 +128,7 @@ impl Action {
             Action::FocusAgentPane => "Terminal.FocusAgentPane".into(),
             Action::TriggerAutofix => "Terminal.TriggerAutofix".into(),
             Action::ToggleAgentSessions => "Terminal.ToggleAgentSessions".into(),
+            Action::AttachTmux => "Terminal.AttachTmux".into(),
             Action::OpenNewTabDropdown => "Terminal.OpenNewTabDropdown".into(),
             Action::OpenSettingsFile => "Terminal.OpenSettingsFile".into(),
             Action::ToggleSidebar => "Terminal.ToggleSidebar".into(),
@@ -171,6 +174,7 @@ impl Action {
             "FocusAgentPane" => Action::FocusAgentPane,
             "TriggerAutofix" => Action::TriggerAutofix,
             "ToggleAgentSessions" => Action::ToggleAgentSessions,
+            "AttachTmux" => Action::AttachTmux,
             // Intelligent Terminal's names for the two splits.
             "SplitProfileRight" => Action::SplitPane(Side::Right),
             "SplitProfileDown" => Action::SplitPane(Side::Down),
@@ -243,6 +247,7 @@ impl Action {
             "focusAgentPane" => Action::FocusAgentPane,
             "triggerAutofix" => Action::TriggerAutofix,
             "toggleAgentSessions" => Action::ToggleAgentSessions,
+            "attachTmux" => Action::AttachTmux,
             "openNewTabDropdown" => Action::OpenNewTabDropdown,
             "openSettings" if text("target").is_none_or(|t| t == "settingsFile") => Action::OpenSettingsFile,
             "toggleSidebar" => Action::ToggleSidebar,
@@ -298,6 +303,7 @@ impl Action {
             Action::FocusAgentPane => "Switch between the agent pane and the terminal".into(),
             Action::TriggerAutofix => "Ask the agent about the last failed command".into(),
             Action::ToggleAgentSessions => "Show or hide the agent sessions".into(),
+            Action::AttachTmux => "Attach to tmux: the session as tabs and panes".into(),
             Action::OpenNewTabDropdown => "Show the profile menu".into(),
             Action::OpenSettingsFile => "Open the settings file".into(),
             Action::ToggleSidebar => "Show or hide the sidebar".into(),
@@ -348,6 +354,7 @@ impl Action {
             Action::FocusAgentPane,
             Action::TriggerAutofix,
             Action::ToggleAgentSessions,
+            Action::AttachTmux,
             Action::ToggleFullscreen,
             Action::ToggleSidebar,
             Action::Copy,
