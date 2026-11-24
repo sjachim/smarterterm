@@ -99,11 +99,14 @@ impl Pen<'_> {
         for slice in &row.images {
             let texture = textures.entry(slice.image.id()).or_insert_with(|| texture_for(&slice.image));
             let Some(texture) = texture else { continue };
+            // The part of the cells the slice covers: all of them, except in the last row and
+            // column of an image whose size is not a whole number of cells.
+            let [pad_left, pad_top, pad_right, pad_bottom] = slice.uncovered;
             let cells = graphene::Rect::new(
-                slice.col as f32 * m.width,
-                0.0,
-                slice.cols as f32 * m.width,
-                m.height,
+                (slice.col as f32 + pad_left) * m.width,
+                pad_top * m.height,
+                ((slice.cols as f32 - pad_left - pad_right) * m.width).max(0.0),
+                ((1.0 - pad_top - pad_bottom) * m.height).max(0.0),
             );
             // Place the whole image so that the wanted region lands on these cells, and clip
             // away the rest.

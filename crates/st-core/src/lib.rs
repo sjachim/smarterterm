@@ -178,6 +178,10 @@ pub struct ImageSlice {
     pub top: f32,
     pub right: f32,
     pub bottom: f32,
+    /// How much of the cells the slice leaves uncovered at the left, top, right and bottom, as
+    /// fractions of one cell. An image whose size is not a whole number of cells covers only
+    /// part of its last row and column; left and top are offsets a program asked for.
+    pub uncovered: [f32; 4],
 }
 
 /// One visible row. Cells that would draw nothing (blank, default background) are left out.
@@ -196,7 +200,7 @@ impl RenderRow {
         self.cells.hash(&mut h);
         for slice in &self.images {
             (slice.col, slice.cols, slice.image.id()).hash(&mut h);
-            for edge in [slice.left, slice.top, slice.right, slice.bottom] {
+            for edge in [slice.left, slice.top, slice.right, slice.bottom].into_iter().chain(slice.uncovered) {
                 edge.to_bits().hash(&mut h);
             }
         }
@@ -665,6 +669,12 @@ impl Emulator {
         let range = (live.start - scrolled_back)..(live.end - scrolled_back);
         let top_row = self.top_row(scrolled_back);
 
+        // The pixel size of a cell as programs were told it: image parts are measured in it.
+        let size = self.term.get_size();
+        let cell_px = (
+            (size.pixel_width / size.cols.max(1)).max(1) as f32,
+            (size.pixel_height / size.rows.max(1)).max(1) as f32,
+        );
         let rows = screen
             .lines_in_phys_range(range)
             .iter()
@@ -679,6 +689,13 @@ impl Emulator {
                         let (right, bottom) =
                             (part.bottom_right().x.into_inner(), part.bottom_right().y.into_inner());
                         let image = Image(part.image_data().clone());
+                        let (pad_left, pad_top, pad_right, pad_bottom) = part.padding();
+                        let uncovered = [
+                            pad_left as f32 / cell_px.0,
+                            pad_top as f32 / cell_px.1,
+                            pad_right as f32 / cell_px.0,
+                            pad_bottom as f32 / cell_px.1,
+                        ];
                         // Neighbouring cells showing consecutive parts of one image become one slice.
                         match images.last_mut() {
                             Some(prev)
@@ -686,12 +703,15 @@ impl Emulator {
                                     && prev.image == image
                                     && prev.top == top
                                     && prev.bottom == bottom
+                                    && prev.uncovered[2] == 0.0
+                                    && uncovered[0] == 0.0
                                     && (prev.right - left).abs() < 1e-4 =>
                             {
                                 prev.cols += 1;
                                 prev.right = right;
+                                prev.uncovered[2] = uncovered[2];
                             }
-                            _ => images.push(ImageSlice { col, cols: 1, image, left, top, right, bottom }),
+                            _ => images.push(ImageSlice { col, cols: 1, image, left, top, right, bottom, uncovered }),
                         }
                     }
                     let mut fg: Rgb = palette.resolve_fg(attrs.foreground()).into();
@@ -1188,6 +1208,23 @@ mod tests {
 
         let pixels = frame.rows[0].images[0].image.decode().expect("the PNG decodes");
         assert_eq!((pixels.width, pixels.height, pixels.rgba.len()), (1, 1, 4));
+    }
+
+    #[test]
+    fn an_image_that_ends_inside_a_cell_leaves_the_rest_of_it_uncovered() {
+        let mut e = emu();
+        // Cells are 8x16 pixels here: 20x24 pixels is two and a half columns, one and a half rows.
+        e.feed(format!("\x1b]1337;File=inline=1;width=20px;height=24px;preserveAspectRatio=0:{PNG_1X1}\x07").as_bytes());
+        let frame = e.frame(0);
+        let [first] = frame.rows[0].images.as_slice() else { panic!("one slice in the first row") };
+        let [second] = frame.rows[1].images.as_slice() else { panic!("one slice in the second row") };
+        assert_eq!((first.col, first.cols), (0, 3));
+        assert_eq!(first.uncovered, [0.0, 0.0, 0.5, 0.0], "half of the third column");
+        assert_eq!(second.uncovered, [0.0, 0.0, 0.5, 0.5], "and half of the second row");
+        assert!(frame.rows[2].images.is_empty());
+        // The parts of the image shown match the parts of the cells covered.
+        assert!((first.bottom - first.top - 2.0 / 3.0).abs() < 1e-4);
+        assert!((second.bottom - second.top - 1.0 / 3.0).abs() < 1e-4);
     }
 
     #[test]
