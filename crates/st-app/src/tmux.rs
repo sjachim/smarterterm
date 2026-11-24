@@ -129,8 +129,37 @@ pub fn detach(closing: Option<&adw::TabPage>) {
     close_tabs(&client, None);
 }
 
-/// Attach to the tmux session named `smarterterm`, creating it if there is none, and show it
-/// in tabs of this window. With a session already showing, its first tab is selected instead.
+/// The tmux server to use. A test, or someone with several servers, names the socket in
+/// `SMARTERTERM_TMUX_SOCKET`; otherwise it is tmux's default.
+fn server() -> Server {
+    match std::env::var_os("SMARTERTERM_TMUX_SOCKET") {
+        Some(path) if !path.is_empty() => Server::Path(path.into()),
+        _ => Server::Default,
+    }
+}
+
+/// The names of the sessions the tmux server has, most recently used first. Empty when no
+/// server is running or tmux is not installed.
+fn sessions() -> Vec<String> {
+    let mut command = std::process::Command::new("tmux");
+    if let Server::Path(path) = server() {
+        command.arg("-S").arg(path);
+    }
+    let listed = command.args(["list-sessions", "-F", "#{session_activity}\t#{session_name}"]).stderr(std::process::Stdio::null()).output();
+    let Ok(listed) = listed else { return Vec::new() };
+    let text = String::from_utf8_lossy(&listed.stdout);
+    let mut sessions: Vec<(u64, String)> = text
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(activity, name)| (activity.parse().unwrap_or(0), name.to_string()))
+        .collect();
+    sessions.sort_by(|a, b| b.0.cmp(&a.0));
+    sessions.into_iter().map(|(_, name)| name).collect()
+}
+
+/// Show a tmux session in tabs of this window. With one already showing, its first tab is
+/// selected. If the server has sessions, the user chooses among them (or a new one); if it has
+/// none, a session named `smarterterm` is created.
 pub fn attach(tabs: &adw::TabView, settings: &Settings) {
     let showing = CLIENT.with_borrow(|client| client.as_ref().and_then(|client| client.windows.values().next().cloned()));
     if let Some(root) = showing {
@@ -139,13 +168,45 @@ pub fn attach(tabs: &adw::TabView, settings: &Settings) {
         }
         return;
     }
+    let existing = sessions();
+    if existing.is_empty() || existing == [SESSION] {
+        return attach_to(tabs, settings, SESSION);
+    }
+    // Which one? The existing sessions, most recently used first, then a new one.
+    let mut choices = existing.clone();
+    if !choices.iter().any(|name| name == SESSION) {
+        choices.push(format!("{SESSION} (new)"));
+    }
+    let names: Vec<&str> = choices.iter().map(String::as_str).collect();
+    let list = gtk::DropDown::from_strings(&names);
+    let dialog = adw::AlertDialog::builder()
+        .heading("Attach to tmux")
+        .body("The session is shown as tabs and panes of this window. Closing them leaves it running.")
+        .extra_child(&list)
+        .default_response("attach")
+        .close_response("cancel")
+        .build();
+    dialog.add_responses(&[("cancel", "Cancel"), ("attach", "Attach")]);
+    dialog.set_response_appearance("attach", adw::ResponseAppearance::Suggested);
+    dialog.connect_response(None, glib::clone!(
+        #[weak]
+        tabs,
+        #[weak]
+        list,
+        move |_, response| {
+            if response == "attach" {
+                let name = existing.get(list.selected() as usize).map_or(SESSION, String::as_str);
+                attach_to(&tabs, &window::current_settings(), name);
+            }
+        }
+    ));
+    dialog.present(tabs.root().as_ref());
+}
+
+/// Attach to the session called `name`, creating it if it does not exist.
+fn attach_to(tabs: &adw::TabView, settings: &Settings, name: &str) {
     let options = window::options_for(settings, settings.default_profile());
-    // A test, or someone with several servers, names the socket; otherwise tmux's default.
-    let server = match std::env::var_os("SMARTERTERM_TMUX_SOCKET") {
-        Some(path) if !path.is_empty() => Server::Path(path.into()),
-        _ => Server::Default,
-    };
-    let mut config = Config::new(server, Attach::NewOrExisting { name: SESSION.into() });
+    let mut config = Config::new(server(), Attach::NewOrExisting { name: name.into() });
     let size = client_size(tabs, &options);
     config.size = Some(size);
     let session = match Session::spawn(&config) {

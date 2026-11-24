@@ -174,8 +174,9 @@ line of code is left for the terminal to wrap, so that it can still be copied in
 
 ## tmux
 
-"Attach to tmux" in the command palette (Ctrl+Shift+P) shows the tmux session named `smarterterm`,
-creating it if there is none, as tabs and panes of the window: each tmux window is a tab, each
+"Attach to tmux" in the command palette (Ctrl+Shift+P) shows a tmux session as tabs and panes of
+the window. If tmux has sessions you choose one (or a new one); if it has none, a session named
+`smarterterm` is created. In the window each tmux window is a tab, each
 tmux pane a pane, laid out and sized as tmux has them. Splitting (Alt+Shift+Plus / Minus) and
 closing a pane (Ctrl+Shift+W) are done by tmux; windows made or renamed elsewhere appear and are
 renamed here. Closing such a tab, or the window, only leaves the session: its programs keep
@@ -184,8 +185,8 @@ the same mechanism iTerm2 uses.
 
 ![A tmux session as a tab with two panes](docs/screenshots/m8-tmux-tabs.png)
 
-First version: one session at a time, by that fixed name, on this machine's tmux only; no mouse
-resizing of tmux panes, no copy mode. Inline images and shell-integration marks pass through tmux
+First version: one session at a time, on this machine's tmux only; no mouse resizing of tmux
+panes, no copy mode. Inline images and shell-integration marks pass through tmux
 only as far as tmux lets them.
 
 ## The Python prompt
