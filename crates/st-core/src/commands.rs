@@ -61,6 +61,17 @@ pub struct CommandBlock {
     pub exit_code: Option<i32>,
 }
 
+/// A command that failed, by the rows of its block: see [`Emulator::failed_commands`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FailedCommand {
+    /// The row its prompt starts in.
+    pub first_row: i64,
+    /// The row above the next prompt.
+    pub last_row: i64,
+    /// What the shell reported; never 0.
+    pub exit_code: i32,
+}
+
 /// A block as the zones give it, before any text is read.
 struct RawBlock {
     prompt_row: i64,
@@ -188,13 +199,7 @@ impl Emulator {
             Some(next) => (next - 1).max(block.prompt_row),
             None => output_span.map_or(block.head_end.row, |(_, last)| last.row.max(block.head_end.row)),
         };
-        // The end is reported below the block's first row and no lower than the next prompt;
-        // the lowest such report is the command's (higher ones can be left from a screen that
-        // was cleared without the shell saying so).
-        let exit_code = next_prompt.and_then(|next| {
-            let below = self.command_ends.partition_point(|(row, _)| *row <= next);
-            self.command_ends[..below].last().filter(|(row, _)| *row > block.prompt_row).map(|(_, code)| *code)
-        });
+        let exit_code = self.exit_code(blocks, index);
         CommandBlock {
             prompt_row: block.prompt_row,
             last_row,
@@ -204,6 +209,30 @@ impl Emulator {
             completed: next_prompt.is_some(),
             exit_code,
         }
+    }
+
+    /// The exit code of block `index`, if the shell reported one and a later prompt has started.
+    fn exit_code(&self, blocks: &[RawBlock], index: usize) -> Option<i32> {
+        let prompt_row = blocks[index].prompt_row;
+        let next = blocks.get(index + 1)?.prompt_row;
+        // The end is reported below the block's first row and no lower than the next prompt;
+        // the lowest such report is the command's (higher ones can be left from a screen that
+        // was cleared without the shell saying so).
+        let below = self.command_ends.partition_point(|(row, _)| *row <= next);
+        self.command_ends[..below].last().filter(|(row, _)| *row > prompt_row).map(|(_, code)| *code)
+    }
+
+    /// The commands that ended with a non-zero exit code, oldest first: what the view marks
+    /// beside them. Cheaper than reading every [`CommandBlock`], since no text is read.
+    pub fn failed_commands(&mut self) -> Vec<FailedCommand> {
+        let blocks = self.raw_blocks();
+        (0..blocks.len().saturating_sub(1))
+            .filter_map(|index| {
+                let exit_code = self.exit_code(&blocks, index).filter(|code| *code != 0)?;
+                let first_row = blocks[index].prompt_row;
+                Some(FailedCommand { first_row, last_row: (blocks[index + 1].prompt_row - 1).max(first_row), exit_code })
+            })
+            .collect()
     }
 
     /// The rows where prompts start, oldest first, counted from the start of the session like
@@ -682,6 +711,24 @@ mod tests {
         let expected = [("false", Some(1)), ("printf 'no newline'", Some(0)), ("ls /nope", Some(2)), ("sleep 9", None)];
         assert_eq!(codes, expected.map(|(command, code)| (command.to_string(), code)));
         assert_eq!(e.last_command().unwrap().exit_code, Some(2));
+    }
+
+    #[test]
+    fn failed_commands_are_listed_by_their_rows() {
+        let mut e = shell(10, 40);
+        let run = |e: &mut Emulator, command: &str, output: &str, status: i32| {
+            e.feed(format!("{command}{ENTER}{output}\x1b]133;D;{status}\x07{PROMPT}").as_bytes());
+        };
+        run(&mut e, "true", "", 0);
+        run(&mut e, "ls /nope", "no such file\r\nor folder\r\n", 2);
+        run(&mut e, "echo hi", "hi\r\n", 0);
+        run(&mut e, "false", "", 1);
+        assert_eq!(
+            e.failed_commands(),
+            [FailedCommand { first_row: 1, last_row: 3, exit_code: 2 }, FailedCommand { first_row: 6, last_row: 6, exit_code: 1 }]
+        );
+        // The prompt being typed at is no command yet, whatever came before it.
+        assert!(e.failed_commands().iter().all(|failed| failed.first_row < 7));
     }
 
     #[test]

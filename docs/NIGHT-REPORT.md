@@ -3,6 +3,27 @@
 What happened while Szymon was away. Newest run first. Each entry says what was done, how it was
 verified, what failed or is unverified, and what needs him.
 
+## 2026-11-25: failed commands are marked
+
+Szymon's pick after the key editor, which settles the open question about drawing it.
+
+- **A thin red bar beside every failed command**, along the left edge from its prompt to the end
+  of its output, kept while the command is in the history. Pointing at it gives the exit code
+  ("Failed with exit code 2"). Commands that succeeded, and Enter on an empty prompt, get none.
+- **"Scroll to the previous / next failed command"** in the command palette. They have no keys
+  by default; the Keys page binds them.
+- **Setting:** `"markFailedCommands": false` turns the bars off, per profile or in
+  `profiles.defaults`; there are switches for it on the General and Profiles pages.
+- **Verified:** a unit test for the list of failed commands (rows and codes, successes and the
+  prompt being typed at left out), 391 tests in all. 3 new smoke checks, 69 in all, all pass: no
+  red before anything failed, red pixels after `ls` of a missing file, and the palette's jump
+  finds it in the history. Checked by eye on Xvfb, tooltip included. Screenshot:
+  `docs/screenshots/failed-command-marks.png`.
+- **Needs you:** two rows in `docs/OPEN-QUESTIONS.md`.
+  - The jumps have no default keys.
+  - The bar is drawn over the edge of the first column, touching its characters, because there
+    is no padding. Padding is the proper fix and a larger change.
+
 ## Late evening, 2026-11-24 from 22:30: the key editor
 
 Szymon's pick after tmux -CC.

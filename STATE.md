@@ -1,5 +1,5 @@
 # STATE — smarterterm (Intelligent Terminal for Ubuntu, GTK4 + Rust)
-Updated: 2026-11-24 (late evening) · by Claude Code (Fable 5.2)
+Updated: 2026-11-25 · by Claude Code (Fable 5.2)
 
 ## Goal
 A Linux (Ubuntu first) terminal emulator in Rust + GTK4 that matches Microsoft's Intelligent Terminal
@@ -25,7 +25,7 @@ and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode; also f
 pane, locally or over `ssh -t`) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-390 tests and the 66 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+391 tests and the 69 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -38,9 +38,8 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Nothing half-done; no background branch is out.
 
 ## Next
-1. More use of the marks, what is left: something to see for a command's exit code (a mark beside failed
-   commands, "scroll to the last failed command"); the blocks know the code since 2026-11-24. Not started
-   because it changes how the terminal looks: see `docs/OPEN-QUESTIONS.md`.
+1. Marks, what is left: marks on a scrollbar (Windows Terminal's `showMarksOnScrollbar`), once there is
+   a scrollbar. Done 2026-11-25: a red bar beside failed commands and scrolling between them.
 2. Agent pane, what is left: the helper's session view; `stctl agent-hook` and `get-settings`;
    Szymon trying it on the real desktop.
 3. Settings window, what is left: a colour scheme editor, adding and removing profiles. Done: keys
@@ -323,6 +322,12 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
   A flood of 3 million lines in a tmux pane: 5 s in the release build, window responsive (plain pane: 1.7 s).
 - 2026-11-24 (evening) Dragging the divider between tmux panes resizes them in tmux (`follow_divider` in
   `st-app/src/tmux.rs`: only a press-to-release drag counts, sent as `resize-pane -x/-y` on release).
+- 2026-11-25 Failed-command marks: a red bar along the left edge of every failed command's rows, from its
+  prompt to the row above the next one, with the exit code as its tooltip (`Emulator::failed_commands`, read
+  again in `st-gtk` when a prompt starts, on resize and new options; drawn in `render.rs`). "Scroll to the
+  previous / next failed command" (`Terminal.ScrollToPreviousFailedCommand` / `...NextFailedCommand`, command
+  `scrollToFailedCommand`), no default keys. Profile setting `markFailedCommands` (on by default) and switches
+  in the settings window. Szymon chose this over the earlier default of drawing nothing.
 - 2026-11-24 (late evening) Key editor: the settings window's "Keys" rows open a dialog that takes the next
   key pressed (Set, keep the others or not, No key, Default). `st_settings::edit::bind_key` / `set_keys` /
   `reset_keys` change `keybindings` in place: what the file said about the key goes, an entry is added only

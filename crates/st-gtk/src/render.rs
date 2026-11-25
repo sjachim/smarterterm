@@ -15,6 +15,15 @@ use crate::{CellMetrics, TerminalView};
 
 type Textures = HashMap<[u8; 32], Option<gdk::Texture>>;
 
+/// The colour of the mark beside a failed command: a red that reads on dark and light schemes.
+const FAILED_MARK: gdk::RGBA = gdk::RGBA::new(0.91, 0.30, 0.24, 0.9);
+
+/// How wide the mark is: a quarter of a cell, at least 2 pixels, so that it stays clear of
+/// most of the first column's character.
+pub(crate) fn failed_mark_width(m: CellMetrics) -> f32 {
+    (m.width * 0.25).round().max(2.0)
+}
+
 fn rgba(c: Rgb, alpha: f32) -> gdk::RGBA {
     gdk::RGBA::new(c.0 as f32 / 255.0, c.1 as f32 / 255.0, c.2 as f32 / 255.0, alpha)
 }
@@ -226,6 +235,21 @@ impl TerminalView {
                     }
                 }
             }
+        }
+
+        // Commands that failed: a thin bar along the left edge, from the prompt to the end of
+        // the output.
+        let bottom = frame.top_row + frame.rows.len() as i64 - 1;
+        for failed in imp.failed.borrow().iter() {
+            if failed.last_row < frame.top_row || failed.first_row > bottom {
+                continue;
+            }
+            let first = failed.first_row.max(frame.top_row) - frame.top_row;
+            let last = failed.last_row.min(bottom) - frame.top_row;
+            snapshot.append_color(
+                &FAILED_MARK,
+                &graphene::Rect::new(0.0, first as f32 * m.height, failed_mark_width(m), (last - first + 1) as f32 * m.height),
+            );
         }
 
         // Search matches: every one marked, the current one more strongly.

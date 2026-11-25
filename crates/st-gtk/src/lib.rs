@@ -19,6 +19,7 @@ use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, gsk, pango};
 
 use st_core::{Emulator, GridSize, Key, Modifiers, MouseAction, MouseButton, Point, Request};
+pub use st_core::FailedCommand;
 pub use st_core::{CursorShape, Options as EmulatorOptions, Palette, ProgramState, ProgramStatus, Rgb, SearchQuery};
 use st_core::{Match, SEARCH_MATCH_LIMIT};
 use st_pty::{Command, Pty, PtyGeometry, Spawned};
@@ -113,6 +114,8 @@ pub struct TerminalOptions {
     pub emulator: EmulatorOptions,
     /// Whether the terminal asks to stay on screen after its program has ended.
     pub keep_open: KeepOpen,
+    /// Whether commands that failed get a mark beside them (needs shell integration).
+    pub mark_failed_commands: bool,
 }
 
 /// When a terminal stays on screen, showing the exit code, after its program has ended.
@@ -132,6 +135,7 @@ impl Default for TerminalOptions {
             font: DEFAULT_FONT.into(),
             emulator: EmulatorOptions::default(),
             keep_open: KeepOpen::default(),
+            mark_failed_commands: true,
         }
     }
 }
@@ -201,6 +205,9 @@ mod imp {
         pub(super) last_command: Cell<Option<i32>>,
         /// Between the shell's "command runs" and "command ended" marks.
         pub(super) running: Cell<bool>,
+        /// Commands that failed, marked beside their rows; refreshed when a prompt starts.
+        pub(super) failed: RefCell<Vec<FailedCommand>>,
+        pub(super) mark_failed: Cell<bool>,
         pub(super) font: RefCell<pango::FontDescription>,
         /// The profile's font size in Pango units, which Ctrl+0 returns to.
         pub(super) base_font_size: Cell<i32>,
@@ -302,6 +309,8 @@ mod imp {
                 on_status: RefCell::new(None),
                 status: RefCell::new(None),
                 keep_open: Cell::new(KeepOpen::default()),
+                failed: RefCell::default(),
+                mark_failed: Cell::new(true),
                 killed: Cell::new(false),
                 ended: Cell::new(false),
                 search: RefCell::new(None),
@@ -329,6 +338,19 @@ mod imp {
             obj.set_vexpand(true);
             obj.install_controllers();
             obj.start_blinking();
+            // The mark beside a failed command says how it ended.
+            obj.set_has_tooltip(true);
+            obj.connect_query_tooltip(|view, x, y, _keyboard, tooltip| {
+                let m = view.cell_metrics();
+                if x as f32 > crate::render::failed_mark_width(m) + 2.0 {
+                    return false;
+                }
+                let row = view.point_at(x as f64, y as f64).row;
+                let failed = view.imp().failed.borrow();
+                let Some(found) = failed.iter().find(|f| (f.first_row..=f.last_row).contains(&row)) else { return false };
+                tooltip.set_text(Some(&format!("Failed with exit code {}", found.exit_code)));
+                true
+            });
         }
 
         fn dispose(&self) {
@@ -432,6 +454,7 @@ impl TerminalView {
         imp.id.replace(id);
         imp.profile.replace(options.profile.clone());
         imp.keep_open.set(options.keep_open);
+        imp.mark_failed.set(options.mark_failed_commands);
 
         let Spawned { pty, output, input } = st_pty::spawn(&command, pty_geometry(rows, cols, m))?;
         let input = ProgramInput::new(input);
@@ -457,6 +480,7 @@ impl TerminalView {
         imp.id.replace(st_proto::new_session_id());
         imp.profile.replace(options.profile.clone());
         imp.keep_open.set(options.keep_open);
+        imp.mark_failed.set(options.mark_failed_commands);
         let emulator = Emulator::with_options(grid_size(rows, cols, m), input, options.emulator.clone());
         imp.session.replace(Some(Session { emulator, backend }));
         view
@@ -490,6 +514,7 @@ impl TerminalView {
         imp.search.take();
         imp.scrolled_back.set(0);
         imp.rows.borrow_mut().clear();
+        self.refresh_failed();
         self.queue_draw();
     }
 
@@ -537,8 +562,10 @@ impl TerminalView {
         let imp = self.imp();
         imp.profile.replace(options.profile.clone());
         imp.keep_open.set(options.keep_open);
+        imp.mark_failed.set(options.mark_failed_commands);
         self.with_emulator(|e| e.set_options(options.emulator.clone()));
         imp.rows.borrow_mut().clear();
+        self.refresh_failed();
 
         let font = font_from(&options.font);
         let same_font = imp.font.borrow().family() == font.family() && imp.base_font_size.get() == font.size();
@@ -808,6 +835,39 @@ impl TerminalView {
         true
     }
 
+    /// Scroll so that the failed command above the view's top (or, going forward, the next one
+    /// below it) starts the view. Returns false when there is none that way.
+    pub fn jump_to_failed_command(&self, forward: bool) -> bool {
+        self.refresh_failed();
+        let top = self.view_top();
+        let Some(live_top) = self.with_emulator(|e| e.top_row(0)) else { return false };
+        let failed = self.imp().failed.borrow();
+        let target = if forward {
+            failed.iter().map(|f| f.first_row).find(|row| *row > top)
+        } else {
+            failed.iter().map(|f| f.first_row).rfind(|row| *row < top)
+        };
+        drop(failed);
+        let Some(row) = target else { return false };
+        self.scroll_to_back((live_top - row).max(0) as usize);
+        true
+    }
+
+    /// The commands marked as failed, oldest first, with the rows they cover.
+    pub fn failed_commands(&self) -> Vec<FailedCommand> {
+        self.imp().failed.borrow().clone()
+    }
+
+    /// Read again which commands failed: after a prompt, a resize, new options.
+    fn refresh_failed(&self) {
+        let imp = self.imp();
+        let failed = if imp.mark_failed.get() { self.with_emulator(|e| e.failed_commands()).unwrap_or_default() } else { Vec::new() };
+        if *imp.failed.borrow() != failed {
+            imp.failed.replace(failed);
+            self.queue_draw();
+        }
+    }
+
     /// Scroll the history by lines; positive is towards older output.
     pub fn scroll_lines(&self, lines: isize) {
         self.scroll_by(lines);
@@ -838,6 +898,7 @@ impl TerminalView {
         }
         imp.selection.set(None);
         imp.search.take();
+        imp.failed.take();
         self.text_typed("\x0c");
     }
 
@@ -963,6 +1024,8 @@ impl TerminalView {
             session.emulator.resize(grid_size(rows, cols, m));
             session.backend.resize(pty_geometry(rows, cols, m));
         }
+        // Rewrapped lines move the blocks.
+        self.refresh_failed();
     }
 
     /// Change the font size by `points`; 0 restores the profile's size.
@@ -1201,6 +1264,10 @@ impl TerminalView {
             if let Some(f) = imp.on_mark.borrow().as_ref() {
                 f(mark);
             }
+        }
+        // A new prompt ends the command before it, which is when it is known to have failed.
+        if marks.iter().any(|mark| mark == "A") {
+            self.refresh_failed();
         }
         if let Some(title) = &new_title {
             // Store it first: the callback may ask for `title()`.

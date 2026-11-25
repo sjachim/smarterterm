@@ -10,7 +10,7 @@
 #
 # usage: tools/gui-smoke.sh [display-number]        (default 190)
 # env:   PROFILE=debug|release (default debug)   KEEP=1 keeps the scratch directory and screenshots
-# needs: Xvfb, ImageMagick's `import`, xclip, python3; build first:
+# needs: Xvfb, ImageMagick's `import` and `convert`, xclip, python3; build first:
 #        cargo build --workspace && tools/build-wta.sh
 set -u
 n=${1:-190}
@@ -19,7 +19,7 @@ bin="$repo/target/${PROFILE:-debug}"
 for program in smarterterm stctl stex stmd sthost; do
     [ -x "$bin/$program" ] || { echo "not built: $bin/$program (cargo build --workspace)" >&2; exit 2; }
 done
-for tool in Xvfb import xclip python3; do
+for tool in Xvfb import convert xclip python3; do
     command -v "$tool" >/dev/null || { echo "missing: $tool" >&2; exit 2; }
 done
 
@@ -61,6 +61,17 @@ focused_pane() { # the active pane of the tab in view
 screen_has() { st capture-pane ${2:+-t "$2"} -l 400 | grep -qF -- "$1"; }
 events_have() { grep -qF -- "$1" "$work/events.jsonl"; }
 is() { [ "$1" = "$2" ]; }
+red_pixels() { # red_pixels: how many pixels of the window are the red of a failed command's mark
+    st screenshot -o "$work/red.png" >/dev/null && convert "$work/red.png" -depth 8 txt:- | python3 -I -c "
+import sys, re
+n = 0
+for line in sys.stdin:
+    m = re.search(r'\((\d+),(\d+),(\d+)', line)
+    if m and not line.startswith('#'):
+        r, g, b = map(int, m.groups())
+        n += r > 170 and g < 110 and b < 100
+print(n)"
+}
 
 settings() { # settings EXTRA-JSON-MEMBERS
     cat > "$home/.config/smarterterm/settings.json" <<JSON
@@ -119,10 +130,16 @@ x key ctrl+shift+w sleep 0.8
 check "closing its only pane closes the tab" is "$(count tabs)" 1
 
 # ---- shell integration and the error indicator ----
+check "no command is marked as failed before one has" is "$(red_pixels)" 0
 x type "ls /nonexistent-smoke" key Return sleep 0.8
 check "a failed command is reported with its exit code" events_have '"osc:133;D;2"'
 check "capture of the last command starts at its prompt" sh -c "'$bin/stctl' capture-pane --last-prompt | head -1 | grep -q 'ls /nonexistent-smoke'"
 check "and knows how that command ended" sh -c "'$bin/stctl' --json capture-pane --last-prompt | grep -q '\"exit_code\": *2'"
+check "a failed command gets a red mark beside it" test "$(red_pixels)" -ge 20
+x type "seq 1 60" key Return sleep 0.6
+x key ctrl+shift+p sleep 0.5 type "previous failed" sleep 0.3 key Return sleep 0.8
+check "Scroll to the previous failed command finds it in the history" sh -c "grep -F 'ScrollToPreviousFailedCommand' '$work/events.jsonl' | grep -q '\"applied\":true'"
+x key ctrl+shift+end sleep 0.3
 mkdir -p "$home/smoke-dir"
 x type "cd ~/smoke-dir" key Return sleep 0.6
 check "a tab whose program sets no title is named by its folder, as it changes" sh -c "'$bin/stctl' --json list-tabs | grep -q '\"title\": *\"smoke-dir\"'"

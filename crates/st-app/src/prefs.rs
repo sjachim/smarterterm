@@ -171,10 +171,17 @@ pub fn show(parent: &impl IsA<gtk::Widget>, settings: &Settings, open_file: impl
         apply,
         move |row| apply(&["profiles", "defaults", "cursorShape"], Some(json!(CURSORS[row.selected() as usize % CURSORS.len()].0)))
     ));
+    let marks = switch("Mark failed commands", "A red bar beside a command that failed, from its prompt to the end of its output", profile.mark_failed_commands);
+    marks.connect_active_notify(glib::clone!(
+        #[strong]
+        apply,
+        move |row| apply(&["profiles", "defaults", "markFailedCommands"], Some(json!(row.is_active())))
+    ));
     appearance.add(&scheme);
     appearance.add(&font);
     appearance.add(&size);
     appearance.add(&cursor);
+    appearance.add(&marks);
 
     // ---- Agent ----
     let agent_group = adw::PreferencesGroup::builder().title("Agent").description("The agent pane keeps its agent until it is closed").build();
@@ -346,7 +353,15 @@ pub fn show(parent: &impl IsA<gtk::Widget>, settings: &Settings, open_file: impl
         group.add(&own_size);
         group.add(&own_cursor);
         group.add(&ending);
+        let own_marks = switch("Mark failed commands", "Needs shell integration", profile.mark_failed_commands);
+        let name = profile.name.clone();
+        own_marks.connect_active_notify(glib::clone!(
+            #[strong]
+            apply_profile,
+            move |row| apply_profile(&name, &["markFailedCommands"], Some(json!(row.is_active())))
+        ));
         group.add(&integration);
+        group.add(&own_marks);
         profiles.add(&group);
     }
     dialog.add(&profiles);

@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session && tools/build-wta.sh --release   #
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 66 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 69 checks
 ```
 
 To have it in the applications menu, `tools/install-local.sh` copies the release programs into
@@ -160,6 +160,15 @@ When a command fails, the status bar at the bottom of the window shows a warning
 code, until the next command in that pane starts.
 
 ![A failed command shown in the status bar](docs/screenshots/m3-error-indicator.png)
+
+Every command that failed also keeps a thin red bar along the left edge, from its prompt to the
+end of its output, for as long as it is in the history. Pointing at the bar shows the exit code.
+"Scroll to the previous failed command" and "…next failed command" in the command palette jump
+between them; they have no keys of their own, and the settings window's Keys page gives them
+some. Turn the bars off with `"markFailedCommands": false` in a profile or in
+`profiles.defaults`, or with the switch in the settings window.
+
+![Two failed commands, marked](docs/screenshots/failed-command-marks.png)
 
 Because the terminal knows where each command's output starts and ends, it can select it:
 Ctrl+Shift+O selects what the last command printed, and again the one before it (Ctrl+Shift+L

@@ -102,6 +102,9 @@ pub enum Action {
     /// Scroll to the prompt above the view, or the one below (needs shell integration).
     PrevPrompt,
     NextPrompt,
+    /// Scroll to the command above (below) the view that failed: our own action.
+    PrevFailedCommand,
+    NextFailedCommand,
     /// Select what the command above the selection printed (the last command's output when
     /// nothing is selected), or the one below it (needs shell integration).
     SelectPrevOutput,
@@ -155,6 +158,8 @@ impl Action {
             Action::FindPrev => "Terminal.FindPrev".into(),
             Action::PrevPrompt => "Terminal.ScrollToPreviousMark".into(),
             Action::NextPrompt => "Terminal.ScrollToNextMark".into(),
+            Action::PrevFailedCommand => "Terminal.ScrollToPreviousFailedCommand".into(),
+            Action::NextFailedCommand => "Terminal.ScrollToNextFailedCommand".into(),
             Action::SelectPrevOutput => "Terminal.SelectOutputPrevious".into(),
             Action::SelectNextOutput => "Terminal.SelectOutputNext".into(),
             Action::AdjustFontSize(d) if *d >= 0 => "Terminal.IncreaseFontSize".into(),
@@ -207,6 +212,8 @@ impl Action {
             "FindPrev" => Action::FindPrev,
             "ScrollToPreviousMark" => Action::PrevPrompt,
             "ScrollToNextMark" => Action::NextPrompt,
+            "ScrollToPreviousFailedCommand" => Action::PrevFailedCommand,
+            "ScrollToNextFailedCommand" => Action::NextFailedCommand,
             "SelectOutputPrevious" => Action::SelectPrevOutput,
             "SelectOutputNext" => Action::SelectNextOutput,
             "IncreaseFontSize" => Action::AdjustFontSize(1),
@@ -284,6 +291,10 @@ impl Action {
                 Some("next") => Action::NextPrompt,
                 _ => Action::PrevPrompt,
             },
+            "scrollToFailedCommand" => match text("direction") {
+                Some("next") => Action::NextFailedCommand,
+                _ => Action::PrevFailedCommand,
+            },
             "selectOutput" => match text("direction") {
                 Some("next") => Action::SelectNextOutput,
                 _ => Action::SelectPrevOutput,
@@ -341,6 +352,8 @@ impl Action {
             Action::FindPrev => "Find previous".into(),
             Action::PrevPrompt => "Scroll to the previous prompt".into(),
             Action::NextPrompt => "Scroll to the next prompt".into(),
+            Action::PrevFailedCommand => "Scroll to the previous failed command".into(),
+            Action::NextFailedCommand => "Scroll to the next failed command".into(),
             Action::SelectPrevOutput => "Select the previous command's output".into(),
             Action::SelectNextOutput => "Select the next command's output".into(),
             Action::AdjustFontSize(d) if *d >= 0 => "Increase font size".into(),
@@ -391,6 +404,8 @@ impl Action {
             Action::FindPrev,
             Action::PrevPrompt,
             Action::NextPrompt,
+            Action::PrevFailedCommand,
+            Action::NextFailedCommand,
             Action::SelectPrevOutput,
             Action::SelectNextOutput,
             Action::AdjustFontSize(1),

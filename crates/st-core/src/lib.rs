@@ -21,7 +21,7 @@ mod commands;
 mod search;
 mod snapshot;
 
-pub use commands::CommandBlock;
+pub use commands::{CommandBlock, FailedCommand};
 pub use search::{Match, SEARCH_MATCH_LIMIT, SearchError, SearchQuery};
 pub use snapshot::Snapshot;
 

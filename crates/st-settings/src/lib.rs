@@ -137,6 +137,9 @@ pub struct Profile {
     /// Whether smarterterm loads its shell integration into the profile's shell, so that
     /// prompts, command results and the working directory are reported. On unless turned off.
     pub shell_integration: bool,
+    /// Whether commands that failed get a red mark beside them (`markFailedCommands`, our own
+    /// setting). On unless turned off; needs shell integration.
+    pub mark_failed_commands: bool,
     pub close_on_exit: CloseOnExit,
     /// Where a generated profile came from (for example `smarterterm.shells`); `None` for
     /// profiles written by the user.
@@ -328,6 +331,7 @@ struct RawProfile {
     cursor_shape: Option<CursorShape>,
     history_size: Option<usize>,
     shell_integration: Option<bool>,
+    mark_failed_commands: Option<bool>,
     close_on_exit: Option<CloseOnExit>,
     hidden: Option<bool>,
     source: Option<String>,
@@ -437,6 +441,7 @@ impl RawProfile {
             cursor_shape: self.cursor_shape.or(base.cursor_shape),
             history_size: self.history_size.or(base.history_size),
             shell_integration: self.shell_integration.or(base.shell_integration),
+            mark_failed_commands: self.mark_failed_commands.or(base.mark_failed_commands),
             close_on_exit: self.close_on_exit.or(base.close_on_exit),
             hidden: self.hidden.or(base.hidden),
             source: self.source.or_else(|| base.source.clone()),
@@ -464,6 +469,7 @@ impl RawProfile {
             cursor_shape: self.cursor_shape.unwrap_or(CursorShape::Bar),
             history_size: self.history_size.unwrap_or(DEFAULT_HISTORY),
             shell_integration: self.shell_integration.unwrap_or(true),
+            mark_failed_commands: self.mark_failed_commands.unwrap_or(true),
             close_on_exit: self.close_on_exit.unwrap_or_default(),
             source: self.source,
         }
@@ -758,7 +764,7 @@ mod tests {
             "profiles": {
                 "defaults": { "font": { "face": "JetBrains Mono", "size": 12 }, "colorScheme": "One Half Dark" },
                 "list": [
-                    { "name": "Zsh", "cursorShape": "filledBox", "font": { "size": 14 }, "shellIntegration": false },
+                    { "name": "Zsh", "cursorShape": "filledBox", "font": { "size": 14 }, "shellIntegration": false, "markFailedCommands": false },
                     { "name": "Bash", "hidden": true },
                     {
                         "guid": "{2c4de342-38b7-51cf-b940-2309a097f518}",
@@ -803,6 +809,7 @@ mod tests {
         assert_eq!(build.history_size, 20000);
         assert_eq!(build.font.size, 12.0);
         assert!(build.shell_integration, "on unless turned off");
+        assert!(build.mark_failed_commands && !zsh.mark_failed_commands, "on unless turned off, as Zsh does");
         assert_eq!(settings.scheme(&build.color_scheme).background, Color(0x10, 0x10, 0x10));
         assert_eq!(settings.schemes.len(), 17);
     }

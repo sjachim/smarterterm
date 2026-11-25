@@ -424,6 +424,7 @@ pub(crate) fn options_for(settings: &Settings, profile: &Profile) -> TerminalOpt
             st_settings::CloseOnExit::Always => KeepOpen::Never,
             st_settings::CloseOnExit::Never => KeepOpen::Always,
         },
+        mark_failed_commands: profile.mark_failed_commands,
     }
 }
 
@@ -1477,6 +1478,8 @@ fn carry_out(ctx: &Ctx, action: Action) -> bool {
                 Action::ScrollToBottom => pane.scroll_to_bottom(),
                 Action::SelectAll => pane.select_all(),
                 Action::ClearBuffer => pane.clear_buffer(),
+                Action::PrevFailedCommand => return pane.jump_to_failed_command(false),
+                Action::NextFailedCommand => return pane.jump_to_failed_command(true),
                 Action::PrevPrompt => return pane.jump_to_prompt(false),
                 Action::NextPrompt => return pane.jump_to_prompt(true),
                 Action::SelectPrevOutput => return pane.select_output(false),
