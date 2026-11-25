@@ -306,6 +306,9 @@ const LEAVE_AFTER: Duration = Duration::from_secs(3);
 
 /// Show the session a tmux client is attached to, in tabs of `tabs`.
 fn start(tabs: &adw::TabView, options: TerminalOptions, session: Session, size: (u32, u32), gateway: Option<&TerminalView>) {
+    // tmux lays its panes out cell by cell, with a one-cell divider between them: padding
+    // round each pane would not fit in what it decides.
+    let options = TerminalOptions { padding: st_gtk::Padding::default(), ..options };
     let handle = session.handle();
     let (requests, for_worker) = std::sync::mpsc::channel();
     let (updates, incoming) = async_channel::unbounded();

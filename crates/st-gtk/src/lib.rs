@@ -116,6 +116,17 @@ pub struct TerminalOptions {
     pub keep_open: KeepOpen,
     /// Whether commands that failed get a mark beside them (needs shell integration).
     pub mark_failed_commands: bool,
+    /// Room between the text and the widget's edges.
+    pub padding: Padding,
+}
+
+/// Room round the text, in pixels, on each side of the terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Padding {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
 }
 
 /// When a terminal stays on screen, showing the exit code, after its program has ended.
@@ -136,6 +147,7 @@ impl Default for TerminalOptions {
             emulator: EmulatorOptions::default(),
             keep_open: KeepOpen::default(),
             mark_failed_commands: true,
+            padding: Padding::default(),
         }
     }
 }
@@ -208,6 +220,7 @@ mod imp {
         /// Commands that failed, marked beside their rows; refreshed when a prompt starts.
         pub(super) failed: RefCell<Vec<FailedCommand>>,
         pub(super) mark_failed: Cell<bool>,
+        pub(super) padding: Cell<Padding>,
         pub(super) font: RefCell<pango::FontDescription>,
         /// The profile's font size in Pango units, which Ctrl+0 returns to.
         pub(super) base_font_size: Cell<i32>,
@@ -277,6 +290,7 @@ mod imp {
                 exit_code: Cell::new(None),
                 last_command: Cell::new(None),
                 running: Cell::new(false),
+                padding: Cell::new(Padding::default()),
                 font: RefCell::new(pango::FontDescription::from_string(DEFAULT_FONT)),
                 base_font_size: Cell::new(0),
                 metrics: Cell::new(None),
@@ -342,7 +356,9 @@ mod imp {
             obj.set_has_tooltip(true);
             obj.connect_query_tooltip(|view, x, y, _keyboard, tooltip| {
                 let m = view.cell_metrics();
-                if x as f32 > crate::render::failed_mark_width(m) + 2.0 {
+                let left = view.imp().padding.get().left;
+                let mark_end = left + crate::render::failed_mark_x(m, left) + crate::render::failed_mark_width(m);
+                if x as f32 > mark_end + 2.0 {
                     return false;
                 }
                 let row = view.point_at(x as f64, y as f64).row;
@@ -363,12 +379,13 @@ mod imp {
     impl WidgetImpl for TerminalView {
         fn measure(&self, orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
             let m = self.obj().cell_metrics();
-            let (cell, natural_cells) = match orientation {
-                gtk::Orientation::Horizontal => (m.width, INITIAL_COLS),
-                _ => (m.height, INITIAL_ROWS),
+            let pad = self.padding.get();
+            let (cell, natural_cells, around) = match orientation {
+                gtk::Orientation::Horizontal => (m.width, INITIAL_COLS, pad.left + pad.right),
+                _ => (m.height, INITIAL_ROWS, pad.top + pad.bottom),
             };
             // The window may shrink to a couple of cells; it opens at 80x24.
-            ((cell * 2.0).ceil() as i32, (cell * natural_cells as f32).ceil() as i32, -1, -1)
+            ((cell * 2.0 + around).ceil() as i32, (cell * natural_cells as f32 + around).ceil() as i32, -1, -1)
         }
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
@@ -387,7 +404,9 @@ mod imp {
             let session = self.session.borrow();
             let Some(session) = session.as_ref() else { return };
             let frame = session.emulator.frame(self.scrolled_back.get());
+            snapshot.save();
             self.obj().paint(snapshot, &frame);
+            snapshot.restore();
         }
     }
 }
@@ -455,6 +474,7 @@ impl TerminalView {
         imp.profile.replace(options.profile.clone());
         imp.keep_open.set(options.keep_open);
         imp.mark_failed.set(options.mark_failed_commands);
+        imp.padding.set(options.padding);
 
         let Spawned { pty, output, input } = st_pty::spawn(&command, pty_geometry(rows, cols, m))?;
         let input = ProgramInput::new(input);
@@ -481,6 +501,7 @@ impl TerminalView {
         imp.profile.replace(options.profile.clone());
         imp.keep_open.set(options.keep_open);
         imp.mark_failed.set(options.mark_failed_commands);
+        imp.padding.set(options.padding);
         let emulator = Emulator::with_options(grid_size(rows, cols, m), input, options.emulator.clone());
         imp.session.replace(Some(Session { emulator, backend }));
         view
@@ -549,6 +570,11 @@ impl TerminalView {
         self.queue_draw();
     }
 
+    /// The room round the text, which a terminal laid out by its cell count needs as well.
+    pub fn padding(&self) -> Padding {
+        self.imp().padding.get()
+    }
+
     /// Width and height of one cell in pixels, for laying terminals out by their cell counts.
     pub fn cell_size(&self) -> (f32, f32) {
         let m = self.cell_metrics();
@@ -563,12 +589,17 @@ impl TerminalView {
         imp.profile.replace(options.profile.clone());
         imp.keep_open.set(options.keep_open);
         imp.mark_failed.set(options.mark_failed_commands);
+        let padding_changed = imp.padding.replace(options.padding) != options.padding;
         self.with_emulator(|e| e.set_options(options.emulator.clone()));
         imp.rows.borrow_mut().clear();
         self.refresh_failed();
 
         let font = font_from(&options.font);
         let same_font = imp.font.borrow().family() == font.family() && imp.base_font_size.get() == font.size();
+        if padding_changed {
+            self.queue_resize();
+            self.fit_grid(self.width(), self.height());
+        }
         if !same_font {
             imp.base_font_size.set(font.size());
             imp.font.replace(font);
@@ -1010,10 +1041,12 @@ impl TerminalView {
     fn fit_grid(&self, width: i32, height: i32) {
         let imp = self.imp();
         let m = self.cell_metrics();
+        let pad = imp.padding.get();
+        let (width, height) = (width as f32 - pad.left - pad.right, height as f32 - pad.top - pad.bottom);
         // A terminal whose size is decided elsewhere keeps it whatever room the widget has.
         let (rows, cols) = imp.fixed_grid.get().unwrap_or((
-            ((height as f32 / m.height).floor() as usize).max(1),
-            ((width as f32 / m.width).floor() as usize).max(2),
+            ((height / m.height).floor() as usize).max(1),
+            ((width / m.width).floor() as usize).max(2),
         ));
         if imp.grid.replace((rows, cols)) == (rows, cols) {
             return;
@@ -1484,6 +1517,8 @@ impl TerminalView {
     /// The cell under a position in widget pixels, as (column, row) of the visible grid.
     fn cell_at(&self, x: f64, y: f64) -> (usize, usize) {
         let m = self.cell_metrics();
+        let pad = self.imp().padding.get();
+        let (x, y) = (x - pad.left as f64, y - pad.top as f64);
         let (rows, cols) = self.imp().grid.get();
         let col = ((x / m.width as f64).floor().max(0.0) as usize).min(cols.saturating_sub(1));
         let row = ((y / m.height as f64).floor().max(0.0) as usize).min(rows.saturating_sub(1));

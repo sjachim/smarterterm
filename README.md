@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session && tools/build-wta.sh --release   #
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 69 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 70 checks
 ```
 
 To have it in the applications menu, `tools/install-local.sh` copies the release programs into
@@ -167,6 +167,12 @@ end of its output, for as long as it is in the history. Pointing at the bar show
 between them; they have no keys of their own, and the settings window's Keys page gives them
 some. Turn the bars off with `"markFailedCommands": false` in a profile or in
 `profiles.defaults`, or with the switch in the settings window.
+
+As in Windows Terminal, the text keeps 8 pixels clear of the pane's edges, and the bar sits in
+that margin. `"padding"` changes it per profile or in `profiles.defaults`: `"0"`, one number for
+every side, `"8, 4"` for left and right then top and bottom, or `"left, top, right, bottom"`. The
+settings window has a field for it. Panes of a tmux session have none, since tmux places them cell
+by cell.
 
 ![Two failed commands, marked](docs/screenshots/failed-command-marks.png)
 

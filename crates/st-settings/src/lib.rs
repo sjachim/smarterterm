@@ -24,6 +24,8 @@ pub const DEFAULT_SCHEME: &str = "Campbell";
 const DEFAULT_FONT_FACE: &str = "Monospace";
 const DEFAULT_FONT_SIZE: f64 = 11.0;
 const DEFAULT_HISTORY: usize = 9001;
+/// Pixels between the text and each edge of a pane, as in Windows Terminal.
+const DEFAULT_PADDING: f64 = 8.0;
 
 /// An sRGB colour from a `#RRGGBB` (or `#RGB`) string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +142,8 @@ pub struct Profile {
     /// Whether commands that failed get a red mark beside them (`markFailedCommands`, our own
     /// setting). On unless turned off; needs shell integration.
     pub mark_failed_commands: bool,
+    /// Room between the text and the edges of the pane, in pixels (`padding`).
+    pub padding: Padding,
     pub close_on_exit: CloseOnExit,
     /// Where a generated profile came from (for example `smarterterm.shells`); `None` for
     /// profiles written by the user.
@@ -332,9 +336,77 @@ struct RawProfile {
     history_size: Option<usize>,
     shell_integration: Option<bool>,
     mark_failed_commands: Option<bool>,
+    padding: Option<RawPadding>,
     close_on_exit: Option<CloseOnExit>,
     hidden: Option<bool>,
     source: Option<String>,
+}
+
+/// Room round the text, in pixels, on each side of the pane.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Padding {
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+}
+
+impl Default for Padding {
+    /// What Windows Terminal uses.
+    fn default() -> Self {
+        Self::all(DEFAULT_PADDING)
+    }
+}
+
+impl Padding {
+    pub fn all(px: f64) -> Self {
+        Self { left: px, top: px, right: px, bottom: px }
+    }
+
+    /// The setting as Windows Terminal writes it: one number for every side, or all four.
+    pub fn notation(&self) -> String {
+        let Self { left, top, right, bottom } = *self;
+        if left == top && top == right && right == bottom {
+            format!("{left}")
+        } else if left == right && top == bottom {
+            format!("{left}, {top}")
+        } else {
+            format!("{left}, {top}, {right}, {bottom}")
+        }
+    }
+
+    /// `"8"` for every side, `"8, 4"` for left and right then top and bottom, or
+    /// `"left, top, right, bottom"`, as Windows Terminal reads `padding`. `None` if it is
+    /// none of these or a side is negative.
+    pub fn parse(text: &str) -> Option<Self> {
+        let sides: Vec<f64> = text.split(',').map(|side| side.trim().parse::<f64>()).collect::<Result<_, _>>().ok()?;
+        if sides.iter().any(|side| !side.is_finite() || *side < 0.0) {
+            return None;
+        }
+        match sides[..] {
+            [all] => Some(Self::all(all)),
+            [across, down] => Some(Self { left: across, top: down, right: across, bottom: down }),
+            [left, top, right, bottom] => Some(Self { left, top, right, bottom }),
+            _ => None,
+        }
+    }
+}
+
+/// `padding` as written: Windows Terminal's string, or a plain number.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum RawPadding {
+    Number(f64),
+    Text(String),
+}
+
+impl RawPadding {
+    fn read(self) -> Option<Padding> {
+        match self {
+            Self::Number(px) => Padding::parse(&px.to_string()),
+            Self::Text(text) => Padding::parse(&text),
+        }
+    }
 }
 
 /// A scheme name, or one name each for dark and light themes (smarterterm is dark for now).
@@ -442,6 +514,7 @@ impl RawProfile {
             history_size: self.history_size.or(base.history_size),
             shell_integration: self.shell_integration.or(base.shell_integration),
             mark_failed_commands: self.mark_failed_commands.or(base.mark_failed_commands),
+            padding: self.padding.or_else(|| base.padding.clone()),
             close_on_exit: self.close_on_exit.or(base.close_on_exit),
             hidden: self.hidden.or(base.hidden),
             source: self.source.or_else(|| base.source.clone()),
@@ -470,6 +543,7 @@ impl RawProfile {
             history_size: self.history_size.unwrap_or(DEFAULT_HISTORY),
             shell_integration: self.shell_integration.unwrap_or(true),
             mark_failed_commands: self.mark_failed_commands.unwrap_or(true),
+            padding: self.padding.and_then(|p| p.read()).unwrap_or_default(),
             close_on_exit: self.close_on_exit.unwrap_or_default(),
             source: self.source,
         }
@@ -764,7 +838,7 @@ mod tests {
             "profiles": {
                 "defaults": { "font": { "face": "JetBrains Mono", "size": 12 }, "colorScheme": "One Half Dark" },
                 "list": [
-                    { "name": "Zsh", "cursorShape": "filledBox", "font": { "size": 14 }, "shellIntegration": false, "markFailedCommands": false },
+                    { "name": "Zsh", "cursorShape": "filledBox", "font": { "size": 14 }, "shellIntegration": false, "markFailedCommands": false, "padding": "4, 2" },
                     { "name": "Bash", "hidden": true },
                     {
                         "guid": "{2c4de342-38b7-51cf-b940-2309a097f518}",
@@ -773,6 +847,7 @@ mod tests {
                         "startingDirectory": "~/src",
                         "colorScheme": { "dark": "Mine", "light": "One Half Light" },
                         "historySize": 20000,
+                        "padding": 0,
                     },
                 ]
             },
@@ -810,8 +885,25 @@ mod tests {
         assert_eq!(build.font.size, 12.0);
         assert!(build.shell_integration, "on unless turned off");
         assert!(build.mark_failed_commands && !zsh.mark_failed_commands, "on unless turned off, as Zsh does");
+        assert_eq!(zsh.padding, Padding { left: 4.0, top: 2.0, right: 4.0, bottom: 2.0 });
+        assert_eq!(build.padding, Padding::all(0.0), "a plain number is read too");
         assert_eq!(settings.scheme(&build.color_scheme).background, Color(0x10, 0x10, 0x10));
         assert_eq!(settings.schemes.len(), 17);
+    }
+
+    #[test]
+    fn padding_is_read_as_windows_terminal_writes_it() {
+        assert_eq!(Padding::parse("8"), Some(Padding::all(8.0)));
+        assert_eq!(Padding::parse(" 8 , 4 "), Some(Padding { left: 8.0, top: 4.0, right: 8.0, bottom: 4.0 }));
+        assert_eq!(Padding::parse("1, 2, 3, 4.5"), Some(Padding { left: 1.0, top: 2.0, right: 3.0, bottom: 4.5 }));
+        for bad in ["", "8,", "1, 2, 3", "-1", "a", "1, 2, 3, 4, 5", "inf"] {
+            assert_eq!(Padding::parse(bad), None, "{bad:?}");
+        }
+        for padding in [Padding::all(8.0), Padding::parse("8, 4").unwrap(), Padding::parse("1, 2, 3, 4.5").unwrap()] {
+            assert_eq!(Padding::parse(&padding.notation()), Some(padding));
+        }
+        let unreadable = Settings::parse(r#"{ "profiles": { "defaults": { "padding": "wide" } } }"#, &machine());
+        assert!(unreadable.profiles.iter().all(|p| p.padding == Padding::default()), "an unreadable value is the default");
     }
 
     #[test]

@@ -12,7 +12,7 @@ use adw::prelude::*;
 use gtk::glib;
 use serde_json::{Value, json};
 
-use st_settings::{Action, CloseOnExit, KNOWN_AGENTS, KeyBindings, KeyChord, Machine, PanePosition, Settings};
+use st_settings::{Action, CloseOnExit, KNOWN_AGENTS, KeyBindings, KeyChord, Machine, Padding, PanePosition, Settings};
 
 /// Cursor shapes as the settings file names them, with what to call them.
 const CURSORS: [(&str, &str); 6] = [
@@ -180,7 +180,13 @@ pub fn show(parent: &impl IsA<gtk::Widget>, settings: &Settings, open_file: impl
     appearance.add(&scheme);
     appearance.add(&font);
     appearance.add(&size);
+    let padding = padding_row(profile.padding, glib::clone!(
+        #[strong]
+        apply,
+        move |value| apply(&["profiles", "defaults", "padding"], value)
+    ));
     appearance.add(&cursor);
+    appearance.add(&padding);
     appearance.add(&marks);
 
     // ---- Agent ----
@@ -360,6 +366,13 @@ pub fn show(parent: &impl IsA<gtk::Widget>, settings: &Settings, open_file: impl
             apply_profile,
             move |row| apply_profile(&name, &["markFailedCommands"], Some(json!(row.is_active())))
         ));
+        let name = profile.name.clone();
+        let own_padding = padding_row(profile.padding, glib::clone!(
+            #[strong]
+            apply_profile,
+            move |value| apply_profile(&name, &["padding"], value)
+        ));
+        group.add(&own_padding);
         group.add(&integration);
         group.add(&own_marks);
         profiles.add(&group);
@@ -597,4 +610,32 @@ fn choose_key(over: &adw::PreferencesDialog, action: Action, title: &str, bindin
         _ => {}
     });
     ask.present(Some(over));
+}
+
+/// A field for `padding`, in Windows Terminal's notation: one number for every side, two for
+/// left and right then top and bottom, or four. Emptied, it goes back to what it inherits;
+/// what cannot be read is marked and not written.
+fn padding_row(now: Padding, write: impl Fn(Option<Value>) + 'static) -> adw::EntryRow {
+    let row = adw::EntryRow::builder()
+        .title("Padding (pixels)")
+        .tooltip_text("One number for every side; two for left and right, then top and bottom; or four: left, top, right, bottom")
+        .text(now.notation())
+        .show_apply_button(true)
+        .build();
+    row.connect_apply(move |row| {
+        let text = row.text();
+        let text = text.trim();
+        if text.is_empty() {
+            row.remove_css_class("error");
+            return write(None);
+        }
+        match Padding::parse(text) {
+            Some(padding) => {
+                row.remove_css_class("error");
+                write(Some(json!(padding.notation())));
+            }
+            None => row.add_css_class("error"),
+        }
+    });
+    row
 }

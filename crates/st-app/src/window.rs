@@ -425,6 +425,12 @@ pub(crate) fn options_for(settings: &Settings, profile: &Profile) -> TerminalOpt
             st_settings::CloseOnExit::Never => KeepOpen::Always,
         },
         mark_failed_commands: profile.mark_failed_commands,
+        padding: st_gtk::Padding {
+            left: profile.padding.left as f32,
+            top: profile.padding.top as f32,
+            right: profile.padding.right as f32,
+            bottom: profile.padding.bottom as f32,
+        },
     }
 }
 

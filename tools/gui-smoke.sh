@@ -140,6 +140,20 @@ x type "seq 1 60" key Return sleep 0.6
 x key ctrl+shift+p sleep 0.5 type "previous failed" sleep 0.3 key Return sleep 0.8
 check "Scroll to the previous failed command finds it in the history" sh -c "grep -F 'ScrollToPreviousFailedCommand' '$work/events.jsonl' | grep -q '\"applied\":true'"
 x key ctrl+shift+end sleep 0.3
+
+# ---- padding round the text: taken away by a live settings change, more columns fit ----
+x type "stty size > $work/size-padded" key Return sleep 0.5
+cat > "$home/.config/smarterterm/settings.json" <<JSON
+{ "defaultProfile": "Bash", "acpAgent": "custom:mock",
+  "acpCustomCommand": "python3 -I $repo/docs/research/spike-b/mock_acp_agent.py",
+  "profiles": { "defaults": { "padding": "0" }, "list": [ { "name": "Python", "hidden": true }, { "name": "IPython", "hidden": true } ] } }
+JSON
+sleep 1.5
+x type "stty size > $work/size-bare" key Return sleep 0.5
+check "without padding the same window holds more columns (padding)" \
+    sh -c "[ \$(cut -d' ' -f2 '$work/size-bare') -gt \$(cut -d' ' -f2 '$work/size-padded') ]"
+settings
+sleep 1.5
 mkdir -p "$home/smoke-dir"
 x type "cd ~/smoke-dir" key Return sleep 0.6
 check "a tab whose program sets no title is named by its folder, as it changes" sh -c "'$bin/stctl' --json list-tabs | grep -q '\"title\": *\"smoke-dir\"'"

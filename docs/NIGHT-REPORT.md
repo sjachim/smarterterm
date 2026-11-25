@@ -3,6 +3,26 @@
 What happened while Szymon was away. Newest run first. Each entry says what was done, how it was
 verified, what failed or is unverified, and what needs him.
 
+## 2026-11-25 (afternoon): padding round the text
+
+Taken as the next item when you said to carry on: it was the proper fix for the failed-command
+bar touching the first column.
+
+- **The text keeps 8 px clear of every edge**, as in Windows Terminal. `"padding"` in a profile or
+  `profiles.defaults` changes it, in Windows Terminal's notation (`"0"`, `"8, 4"`, or left, top,
+  right, bottom); a plain number works too. The settings window has a Padding field on the
+  Appearance page and on each profile. Changes apply to open panes at once.
+- **The failed-command bar now sits in that margin**, clear of the text (when the left padding is
+  narrower than the bar plus 2 px it falls back to the edge of the first column).
+- **tmux panes have no padding**: tmux places them cell by cell.
+- **Verified:** a unit test for reading the notation (and its round trip), the settings-file test
+  extended, 392 tests in all; clippy clean. All 70 smoke checks pass, one new: setting padding to
+  0 in the file while the app runs gives the shell more columns (`stty size`). Every older check,
+  clicks and selections included, still passes with the 8 px offset. Checked by eye on Xvfb;
+  `docs/screenshots/failed-command-marks.png` is the new picture.
+- **Needs you:** a row in `docs/OPEN-QUESTIONS.md` (default 8 px, none for tmux panes). The row
+  about the bar touching the text is gone.
+
 ## 2026-11-25: failed commands are marked
 
 Szymon's pick after the key editor, which settles the open question about drawing it.

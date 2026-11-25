@@ -24,6 +24,13 @@ pub(crate) fn failed_mark_width(m: CellMetrics) -> f32 {
     (m.width * 0.25).round().max(2.0)
 }
 
+/// Where the mark starts, from the left edge of the first column: in the middle of the left
+/// padding when it fits there, else over the edge of the first column.
+pub(crate) fn failed_mark_x(m: CellMetrics, left_padding: f32) -> f32 {
+    let width = failed_mark_width(m);
+    if left_padding >= width + 2.0 { ((left_padding - width) / 2.0).floor() - left_padding } else { 0.0 }
+}
+
 fn rgba(c: Rgb, alpha: f32) -> gdk::RGBA {
     gdk::RGBA::new(c.0 as f32 / 255.0, c.1 as f32 / 255.0, c.2 as f32 / 255.0, alpha)
 }
@@ -195,6 +202,9 @@ impl TerminalView {
             &rgba(frame.default_bg, 1.0),
             &graphene::Rect::new(0.0, 0.0, self.width() as f32, self.height() as f32),
         );
+        // Everything else is drawn in grid coordinates, inside the padding.
+        let pad = imp.padding.get();
+        snapshot.translate(&graphene::Point::new(pad.left, pad.top));
 
         let selection = imp.selection.get().map(|(a, b)| if a <= b { (a, b) } else { (b, a) });
         let last_col = imp.grid.get().1.saturating_sub(1);
@@ -248,7 +258,12 @@ impl TerminalView {
             let last = failed.last_row.min(bottom) - frame.top_row;
             snapshot.append_color(
                 &FAILED_MARK,
-                &graphene::Rect::new(0.0, first as f32 * m.height, failed_mark_width(m), (last - first + 1) as f32 * m.height),
+                &graphene::Rect::new(
+                    failed_mark_x(m, pad.left),
+                    first as f32 * m.height,
+                    failed_mark_width(m),
+                    (last - first + 1) as f32 * m.height,
+                ),
             );
         }
 
@@ -292,8 +307,8 @@ impl TerminalView {
         let (x, y) = (cursor.x as f32 * m.width, cursor.y as f32 * m.height);
         // Tell the input method where the text goes, so its candidate window opens there.
         imp.im.set_cursor_location(&gdk::Rectangle::new(
-            x as i32,
-            y as i32,
+            (x + pad.left) as i32,
+            (y + pad.top) as i32,
             m.width as i32,
             m.height as i32,
         ));
