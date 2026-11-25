@@ -215,7 +215,7 @@ settings
 
 # ---- a key chosen in the settings window: Keys page, the first row (New tab) ----
 sleep 1.5
-x key ctrl+comma sleep 1.5 click 572 52 sleep 1 click 450 180 sleep 1
+x key ctrl+comma sleep 1.5 click 634 52 sleep 1 click 450 180 sleep 1
 tabs_then=$(count tabs)
 x key ctrl+shift+y sleep 0.6
 check "a key pressed in the key dialog is taken by it, not by the window" is "$(count tabs)" "$tabs_then"
@@ -228,8 +228,21 @@ x key ctrl+shift+y sleep 1.5
 check "the new one does" is "$(count tabs)" $((tabs_then + 1))
 x key ctrl+shift+w sleep 1
 # "Default" in the same dialog.
-x key ctrl+comma sleep 1.5 click 572 52 sleep 1 click 450 180 sleep 1 click 497 377 sleep 1 key Escape sleep 1
+x key ctrl+comma sleep 1.5 click 634 52 sleep 1 click 450 180 sleep 1 click 497 377 sleep 1 key Escape sleep 1
 check "Default gives the key back and the file no longer mentions it" sh -c "! grep -q 'ctrl+shift+[ty]' '$home/.config/smarterterm/settings.json'"
+settings
+
+# ---- the Colours page: the default scheme duplicated, then the copy deleted ----
+sleep 1.5
+x key ctrl+comma sleep 1.5 click 510 52 sleep 1 click 568 221 sleep 1 key Return sleep 1.2
+check "Duplicate writes a full copy of a built-in scheme to the file" grep -qF '{ "name": "Campbell (copy)", "foreground": "#cccccc"' "$home/.config/smarterterm/settings.json"
+x click 662 221 sleep 1 click 524 346 sleep 1.2
+check "Delete takes the copy out of the file" sh -c "! grep -q 'Campbell (copy)' '$home/.config/smarterterm/settings.json'"
+# The keyboard is still in the settings window: Escape closes it, and the window's keys work again.
+tabs_then=$(count tabs)
+x key Escape sleep 1 key ctrl+shift+t sleep 1.2
+check "after Delete, Escape still closes the settings window" is "$(count tabs)" $((tabs_then + 1))
+x key ctrl+shift+w sleep 1
 settings
 
 # ---- rename a tab through the command palette ----
@@ -378,7 +391,17 @@ before=$(attached)
 x key ctrl+shift+w sleep 1.5
 check "closing the pane ends its program" is "$(attached)" $((before - 1))
 
+# ---- a colour of a scheme chosen in the settings window (last: GTK's own chooser, there being no
+# portal here, leaves the display's keyboard focus on a stray window when it closes) ----
+settings
+sleep 1.5
+x key ctrl+comma sleep 1.5 click 510 52 sleep 1 click 568 221 sleep 1 key Return sleep 1.2
+# The chooser opens at the top left: its first yellow, then Select.
+x click 680 453 sleep 1.5 click 138 25 sleep 0.3 click 440 287 sleep 1.2
+check "a colour chosen for a scheme is written to it" grep -qF '"foreground": "#f9f06b"' "$home/.config/smarterterm/settings.json"
+
 echo
-grep -v "libEGL\|session bus" "$work/app.log" | head -5
+# (dconf: GTK's colour chooser keeps custom colours there, and there is no session bus.)
+grep -v "libEGL\|session bus\|dconf" "$work/app.log" | head -5
 echo "$passed passed, $failed failed"
 [ "$failed" = 0 ]

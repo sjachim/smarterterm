@@ -25,7 +25,7 @@ and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode; also f
 pane, locally or over `ssh -t`) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-392 tests and the 70 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+394 tests and the 74 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -42,8 +42,8 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
    a scrollbar. Done 2026-11-25: a red bar beside failed commands and scrolling between them.
 2. Agent pane, what is left: the helper's session view; `stctl agent-hook` and `get-settings`;
    Szymon trying it on the real desktop.
-3. Settings window, what is left: a colour scheme editor, adding and removing profiles. Done: keys
-   are changed in the window (2026-11-24, late evening).
+3. Settings window, what is left: adding and removing profiles; renaming a scheme. Done: keys
+   are changed in the window (2026-11-24, late evening); the Colours page (2026-11-25).
 4. tmux, what is left: more than one session at a time (a second `tmux -CC` is detached at once), `-CC` in a
    hosted pane (`keepSessionsRunning`: its output does not pass the detector), a setting to turn the
    detection off. Done: session picker, flow control, `tmux -CC` typed in a pane (also over `ssh -t`).
@@ -333,6 +333,13 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
   `measure`, `fit_grid`, `cell_at`, the paint offset and the input method's cursor; changes live. The
   failed-command bar now sits in the left padding. tmux panes get none. A field on the Appearance and
   Profiles pages. Smoke check (70): padding 0 written live, more columns fit.
+- 2026-11-25 Colours page in the settings window: scheme list, preview, the 20 colours as
+  `gtk::ColorDialogButton`s; built-in schemes read-only with "Duplicate" (full copy written to `schemes`),
+  the user's own changed in place and deleted (refused while a profile uses it). `st_settings::edit::{add_scheme,
+  set_scheme_color, remove_scheme}`, `ColorScheme::{SLOTS, get, in_file}`, `Color::hex`. The scheme lists on the
+  General and Profiles pages are refilled after a copy or a deletion. 4 smoke checks (74), the colour-chooser one
+  last because GTK's chooser leaves focus on a stray window without a window manager. Found on the way: a
+  greyed-out focused button leaves the dialog without the keyboard (Escape dead), so focus moves to the list.
 - 2026-11-24 (late evening) Key editor: the settings window's "Keys" rows open a dialog that takes the next
   key pressed (Set, keep the others or not, No key, Default). `st_settings::edit::bind_key` / `set_keys` /
   `reset_keys` change `keybindings` in place: what the file said about the key goes, an entry is added only

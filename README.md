@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session && tools/build-wta.sh --release   #
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 70 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 74 checks
 ```
 
 To have it in the applications menu, `tools/install-local.sh` copies the release programs into
@@ -298,6 +298,14 @@ in the file as `{ "id": ..., "keys": ... }` entries; what the file said about th
 taken out, so a key put back as it was leaves no trace.
 
 ![Choosing a key](docs/screenshots/settings-keys.png)
+
+The Colours page shows every colour scheme with a preview and its 20 colours. As in Windows
+Terminal, the built-in schemes are not changed: "Duplicate" writes a full copy under a name of
+your choice to `"schemes"`, and the copy's colours are then changed with the colour buttons,
+taking effect at once. "Delete" takes one of your schemes out of the file, unless a profile still
+uses it. A copy written under a built-in name stands in for the built-in scheme until deleted.
+
+![The Colours page](docs/screenshots/settings-colours.png)
 
 ![A profile's own settings](docs/screenshots/settings-profiles.png)
 

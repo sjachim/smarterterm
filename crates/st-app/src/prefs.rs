@@ -5,14 +5,14 @@
 //! (`st_settings::edit`); the window then follows the file like any other change to it. What
 //! has no row here is still set in the file, which the last row opens.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::glib;
 use serde_json::{Value, json};
 
-use st_settings::{Action, CloseOnExit, KNOWN_AGENTS, KeyBindings, KeyChord, Machine, Padding, PanePosition, Settings};
+use st_settings::{Action, CloseOnExit, Color, ColorScheme, KNOWN_AGENTS, KeyBindings, KeyChord, Machine, Padding, PanePosition, Settings};
 
 /// Cursor shapes as the settings file names them, with what to call them.
 const CURSORS: [(&str, &str); 6] = [
@@ -133,11 +133,22 @@ pub fn show(parent: &impl IsA<gtk::Widget>, settings: &Settings, open_file: impl
     // ---- Appearance: the defaults of every profile ----
     let appearance = adw::PreferencesGroup::builder().title("Appearance").description("For all profiles, unless a profile says otherwise").build();
     let schemes: Vec<&str> = settings.schemes.iter().map(|s| s.name.as_str()).collect();
+    // The rows that choose a scheme, each with its profile (`None`: the defaults), so that a
+    // scheme added or taken out on the Colours page shows in them; `refilling` is set while
+    // they are, so that refilling writes nothing.
+    let scheme_rows: Rc<RefCell<Vec<SchemeRow>>> = Rc::default();
+    let refilling = Rc::new(Cell::new(false));
     let scheme = combo("Colour scheme", &schemes, schemes.iter().position(|name| *name == profile.color_scheme).unwrap_or(0));
+    scheme_rows.borrow_mut().push((scheme.clone(), None));
     scheme.connect_selected_notify(glib::clone!(
         #[strong]
         apply,
+        #[strong]
+        refilling,
         move |row| {
+            if refilling.get() {
+                return;
+            }
             if let Some(name) = row.selected_item().and_downcast::<gtk::StringObject>() {
                 apply(&["profiles", "defaults", "colorScheme"], Some(json!(name.string().as_str())));
             }
@@ -288,11 +299,17 @@ pub fn show(parent: &impl IsA<gtk::Widget>, settings: &Settings, open_file: impl
         let directory = text_row("Starting directory", &directory, "startingDirectory");
 
         let own_scheme = combo("Colour scheme", &schemes, schemes.iter().position(|name| *name == profile.color_scheme).unwrap_or(0));
+        scheme_rows.borrow_mut().push((own_scheme.clone(), Some(profile.name.clone())));
         let name = profile.name.clone();
         own_scheme.connect_selected_notify(glib::clone!(
             #[strong]
             apply_profile,
+            #[strong]
+            refilling,
             move |row| {
+                if refilling.get() {
+                    return;
+                }
                 if let Some(scheme) = row.selected_item().and_downcast::<gtk::StringObject>() {
                     apply_profile(&name, &["colorScheme"], Some(json!(scheme.string().as_str())));
                 }
@@ -378,6 +395,23 @@ pub fn show(parent: &impl IsA<gtk::Widget>, settings: &Settings, open_file: impl
         profiles.add(&group);
     }
     dialog.add(&profiles);
+
+    // ---- Colours: the schemes, changed in the file ----
+    let refill = move || {
+        let now = Settings::load();
+        let names: Vec<&str> = now.schemes.iter().map(|s| s.name.as_str()).collect();
+        refilling.set(true);
+        for (row, profile) in scheme_rows.borrow().iter() {
+            let using = match profile {
+                Some(name) => now.profiles.iter().find(|p| &p.name == name).map(|p| p.color_scheme.as_str()),
+                None => Some(now.default_profile().color_scheme.as_str()),
+            };
+            row.set_model(Some(&gtk::StringList::new(&names)));
+            row.set_selected(using.and_then(|using| names.iter().position(|name| *name == using)).unwrap_or(0) as u32);
+        }
+        refilling.set(false);
+    };
+    dialog.add(&colours_page(&dialog, settings, said.clone(), refill));
 
     // ---- Keys: what every action is bound to, and a dialog to change it ----
     let keys = adw::PreferencesPage::builder().title("Keys").icon_name("input-keyboard-symbolic").build();
@@ -639,3 +673,351 @@ fn padding_row(now: Padding, write: impl Fn(Option<Value>) + 'static) -> adw::En
     });
     row
 }
+
+/// A row that chooses a scheme, with the profile it is for (`None`: the defaults).
+type SchemeRow = (adw::ComboRow, Option<String>);
+
+fn to_rgba(color: Color) -> gtk::gdk::RGBA {
+    gtk::gdk::RGBA::new(color.0 as f32 / 255.0, color.1 as f32 / 255.0, color.2 as f32 / 255.0, 1.0)
+}
+
+fn from_rgba(rgba: &gtk::gdk::RGBA) -> Color {
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color(byte(rgba.red()), byte(rgba.green()), byte(rgba.blue()))
+}
+
+/// A few lines in the scheme's colours, as Pango markup: a prompt, a listing, and the 16 colours.
+fn preview_markup(scheme: &ColorScheme) -> String {
+    // Each piece is (text, colour); a line is padded to the longest so the background is a box.
+    let swatches = |colors: &[Color]| colors.iter().flat_map(|c| [(" ███".to_string(), Some(*c))]).collect::<Vec<_>>();
+    let ansi = &scheme.ansi;
+    let lines: Vec<Vec<(String, Option<Color>)>> = vec![
+        vec![],
+        vec![(" user@host".into(), Some(ansi[10])), (":".into(), None), ("~/src".into(), Some(ansi[12])), ("$ ls".into(), None)],
+        vec![(" docs".into(), Some(ansi[12])), ("  run.sh".into(), Some(ansi[10])), ("  error.log".into(), Some(ansi[1]))],
+        swatches(&ansi[..8]),
+        swatches(&ansi[8..]),
+        vec![],
+    ];
+    let width = lines.iter().map(|line| line.iter().map(|(text, _)| text.chars().count()).sum::<usize>()).max().unwrap_or(0) + 1;
+    let body: Vec<String> = lines
+        .iter()
+        .map(|line| {
+            let used: usize = line.iter().map(|(text, _)| text.chars().count()).sum();
+            let mut out: String = line
+                .iter()
+                .map(|(text, color)| match color {
+                    Some(c) => format!("<span foreground=\"{}\">{}</span>", c.hex(), glib::markup_escape_text(text)),
+                    None => glib::markup_escape_text(text).to_string(),
+                })
+                .collect();
+            out.push_str(&" ".repeat(width - used));
+            out
+        })
+        .collect();
+    format!(
+        "<span font_family=\"monospace\" foreground=\"{}\" background=\"{}\">{}</span>",
+        scheme.foreground.hex(),
+        scheme.background.hex(),
+        body.join("\n")
+    )
+}
+
+/// A name for a copy of `name` that no scheme has yet: "Name (copy)", "Name (copy 2)", ...
+fn copy_name(name: &str, taken: &[ColorScheme]) -> String {
+    (1..)
+        .map(|n| if n == 1 { format!("{name} (copy)") } else { format!("{name} (copy {n})") })
+        .find(|candidate| !taken.iter().any(|s| &s.name == candidate))
+        .expect("some number is free")
+}
+
+/// The Colours page: every scheme, its colours, and copying, changing and deleting the user's
+/// own. Built-in schemes are shown but not changed, as in Windows Terminal: a copy is.
+/// `schemes_changed` runs after a scheme was added or taken out.
+fn colours_page(
+    over: &adw::PreferencesDialog,
+    settings: &Settings,
+    said: impl Fn(Result<(), String>) + Clone + 'static,
+    schemes_changed: impl Fn() + 'static,
+) -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::builder().title("Colours").icon_name("preferences-desktop-appearance-symbolic").build();
+    let all: Rc<RefCell<Vec<ColorScheme>>> = Rc::new(RefCell::new(settings.schemes.clone()));
+    // Set while the rows are being filled from a scheme, so that filling them writes nothing.
+    let filling = Rc::new(Cell::new(false));
+    let schemes_changed = Rc::new(schemes_changed);
+
+    let group = adw::PreferencesGroup::builder().title("Colour scheme").build();
+    let names: Vec<String> = settings.schemes.iter().map(|s| s.name.clone()).collect();
+    let chooser = adw::ComboRow::builder().title("Scheme").model(&gtk::StringList::new(&names.iter().map(String::as_str).collect::<Vec<_>>())).build();
+    let first = settings.default_profile().color_scheme.clone();
+    let about = adw::ActionRow::builder().title("Built in").build();
+    let duplicate = gtk::Button::builder().label("Duplicate").valign(gtk::Align::Center).build();
+    let delete = gtk::Button::builder().label("Delete").valign(gtk::Align::Center).build();
+    delete.add_css_class("destructive-action");
+    about.add_suffix(&duplicate);
+    about.add_suffix(&delete);
+    let preview = gtk::Label::builder().use_markup(true).halign(gtk::Align::Start).margin_top(12).selectable(false).build();
+    group.add(&chooser);
+    group.add(&about);
+    group.add(&preview);
+    page.add(&group);
+
+    let colours = adw::PreferencesGroup::builder().title("Colours").build();
+    let mut buttons = Vec::new();
+    for (key, title) in ColorScheme::SLOTS {
+        let row = adw::ActionRow::builder().title(title).build();
+        let button = gtk::ColorDialogButton::new(Some(gtk::ColorDialog::builder().title(title).with_alpha(false).build()));
+        button.set_valign(gtk::Align::Center);
+        row.add_suffix(&button);
+        colours.add(&row);
+        buttons.push((key, button));
+    }
+    page.add(&colours);
+    let buttons = Rc::new(buttons);
+
+    let selected = glib::clone!(
+        #[weak]
+        chooser,
+        #[upgrade_or_default]
+        move || chooser.selected_item().and_downcast::<gtk::StringObject>().map(|name| name.string().to_string()).unwrap_or_default()
+    );
+    // Show the scheme called `name` in the rows.
+    let show = glib::clone!(
+        #[strong]
+        all,
+        #[strong]
+        buttons,
+        #[strong]
+        filling,
+        #[weak]
+        about,
+        #[weak]
+        delete,
+        #[weak]
+        preview,
+        move |name: &str| {
+            let all = all.borrow();
+            let Some(scheme) = all.iter().find(|s| s.name == name) else { return };
+            filling.set(true);
+            for (key, button) in buttons.iter() {
+                button.set_rgba(&to_rgba(scheme.get(key).expect("a slot")));
+                button.set_sensitive(scheme.in_file);
+            }
+            filling.set(false);
+            let built_in = st_settings::built_in_schemes().iter().any(|s| s.name == name);
+            about.set_title(if !scheme.in_file { "Built in" } else if built_in { "Yours, in place of the built-in one" } else { "Yours" });
+            about.set_subtitle(if scheme.in_file { "Written in settings.json; changes apply at once" } else { "Duplicate it to change its colours" });
+            delete.set_sensitive(scheme.in_file);
+            preview.set_markup(&preview_markup(scheme));
+        }
+    );
+    // Read the schemes from the file again and show the one called `name`.
+    let reload = glib::clone!(
+        #[strong]
+        all,
+        #[strong]
+        filling,
+        #[strong]
+        show,
+        #[weak]
+        chooser,
+        move |name: &str| {
+            let text = Settings::path().and_then(|file| std::fs::read_to_string(file).ok()).unwrap_or_default();
+            *all.borrow_mut() = Settings::parse(&text, &Machine::default()).schemes;
+            let names: Vec<String> = all.borrow().iter().map(|s| s.name.clone()).collect();
+            filling.set(true);
+            chooser.set_model(Some(&gtk::StringList::new(&names.iter().map(String::as_str).collect::<Vec<_>>())));
+            chooser.set_selected(names.iter().position(|n| n == name).unwrap_or(0) as u32);
+            filling.set(false);
+            show(&names.iter().find(|n| *n == name).cloned().unwrap_or_else(|| names[0].clone()));
+        }
+    );
+
+    chooser.set_selected(names.iter().position(|n| *n == first).unwrap_or(0) as u32);
+    show(&selected());
+    chooser.connect_selected_notify(glib::clone!(
+        #[strong]
+        show,
+        #[strong]
+        filling,
+        #[strong]
+        selected,
+        move |_| {
+            if !filling.get() {
+                show(&selected());
+            }
+        }
+    ));
+
+    for (key, button) in buttons.iter() {
+        let key = *key;
+        button.connect_rgba_notify(glib::clone!(
+            #[strong]
+            filling,
+            #[strong]
+            selected,
+            #[strong]
+            reload,
+            #[strong]
+            said,
+            move |button| {
+                if filling.get() {
+                    return;
+                }
+                let name = selected();
+                let color = from_rgba(&button.rgba());
+                let written = write_with(|text| st_settings::edit::set_scheme_color(text, &name, key, color));
+                let ok = written.is_ok();
+                said(written);
+                if ok {
+                    reload(&name);
+                }
+            }
+        ));
+    }
+
+    duplicate.connect_clicked(glib::clone!(
+        #[weak]
+        over,
+        #[strong]
+        all,
+        #[strong]
+        selected,
+        #[strong]
+        reload,
+        #[strong]
+        said,
+        #[strong]
+        schemes_changed,
+        move |_| {
+            let from = selected();
+            let suggested = copy_name(&from, &all.borrow());
+            let ask = adw::AlertDialog::builder()
+                .heading(format!("Duplicate “{from}”"))
+                .body("The copy is written in settings.json, where its colours can be changed.")
+                .close_response("cancel")
+                .default_response("duplicate")
+                .build();
+            ask.add_response("cancel", "Cancel");
+            ask.add_response("duplicate", "Duplicate");
+            ask.set_response_appearance("duplicate", adw::ResponseAppearance::Suggested);
+            let entry = gtk::Entry::builder().text(suggested.as_str()).activates_default(true).build();
+            ask.set_extra_child(Some(&entry));
+            entry.connect_changed(glib::clone!(
+                #[weak]
+                ask,
+                #[strong]
+                all,
+                move |entry| {
+                    let name = entry.text();
+                    let name = name.trim();
+                    ask.set_response_enabled("duplicate", !name.is_empty() && !all.borrow().iter().any(|s| s.name == name));
+                }
+            ));
+            // Enter in the field is the same as the button (entries only activate a default
+            // widget, which an alert dialog's responses are not).
+            entry.connect_activate(glib::clone!(
+                #[weak]
+                ask,
+                move |_| {
+                    if ask.is_response_enabled("duplicate") {
+                        ask.emit_by_name::<()>("response", &[&"duplicate"]);
+                        ask.close();
+                    }
+                }
+            ));
+            let source = all.borrow().iter().find(|s| s.name == from).cloned();
+            ask.connect_response(
+                None,
+                glib::clone!(
+                    #[strong]
+                    reload,
+                    #[strong]
+                    said,
+                    #[strong]
+                    schemes_changed,
+                    #[weak]
+                    entry,
+                    move |_, response| {
+                        let (Some(source), "duplicate") = (source.as_ref(), response) else { return };
+                        let name = entry.text().trim().to_string();
+                        let copy = ColorScheme { name: name.clone(), in_file: true, ..source.clone() };
+                        let written = write_with(|text| st_settings::edit::add_scheme(text, &copy));
+                        let ok = written.is_ok();
+                        said(written);
+                        if ok {
+                            reload(&name);
+                            schemes_changed();
+                        }
+                    }
+                ),
+            );
+            ask.present(Some(&over));
+            entry.grab_focus();
+        }
+    ));
+
+    delete.connect_clicked(glib::clone!(
+        #[weak]
+        over,
+        #[weak]
+        chooser,
+        #[strong]
+        selected,
+        #[strong]
+        reload,
+        #[strong]
+        said,
+        #[strong]
+        schemes_changed,
+        move |_| {
+            let name = selected();
+            let built_in = st_settings::built_in_schemes().iter().any(|s| s.name == name);
+            // A profile left with a scheme that is gone would fall back to the default one.
+            let using: Vec<String> = Settings::load().profiles.into_iter().filter(|p| p.color_scheme == name).map(|p| p.name).collect();
+            if !built_in && !using.is_empty() {
+                said(Err(format!("“{name}” is used by {}: give them another scheme first", using.join(", "))));
+                return;
+            }
+            let ask = adw::AlertDialog::builder()
+                .heading(format!("Delete “{name}”?"))
+                .body(if built_in { "It is taken out of settings.json, and the built-in scheme of that name is used again." } else { "It is taken out of settings.json." })
+                .close_response("cancel")
+                .build();
+            ask.add_response("cancel", "Cancel");
+            ask.add_response("delete", "Delete");
+            ask.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+            ask.connect_response(
+                None,
+                glib::clone!(
+                    #[weak]
+                    chooser,
+                    #[strong]
+                    reload,
+                    #[strong]
+                    said,
+                    #[strong]
+                    schemes_changed,
+                    move |_, response| {
+                        if response != "delete" {
+                            return;
+                        }
+                        let written = write_with(|text| st_settings::edit::remove_scheme(text, &name));
+                        let ok = written.is_ok();
+                        said(written);
+                        if ok {
+                            // The built-in scheme it stood in for, or else the one in use.
+                            reload(&if built_in { name.clone() } else { Settings::load().default_profile().color_scheme.clone() });
+                            // The Delete button that had the keyboard is now greyed out.
+                            chooser.grab_focus();
+                            schemes_changed();
+                        }
+                    }
+                ),
+            );
+            ask.present(Some(&over));
+        }
+    ));
+    page
+}
+

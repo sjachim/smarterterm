@@ -7,7 +7,7 @@
 
 use serde_json::{Value, json};
 
-use crate::{Action, KeyBindings, KeyChord, Machine, Settings, jsonc};
+use crate::{Action, Color, ColorScheme, KeyBindings, KeyChord, Machine, Settings, jsonc};
 
 /// One member of an object, by where it is in the text.
 struct Member {
@@ -117,14 +117,8 @@ pub fn set_in_profile(text: &str, name: &str, path: &[&str], value: Option<&Valu
     };
 
     // The profile is the object in the list whose "name" is the one asked for.
-    for &(start, _) in &elements(bytes, list)?.0 {
-        if bytes[start] == b'{' {
-            let (inside, _) = members(bytes, start)?;
-            let named = inside.iter().find(|m| m.key == "name").and_then(|m| serde_json::from_slice::<String>(&bytes[m.value_start..m.value_end]).ok());
-            if named.as_deref() == Some(name) {
-                return set_in(text, bytes, start, path, value);
-            }
-        }
+    if let Some((_, (start, _))) = named(bytes, list)?.into_iter().find(|(named, _)| named.as_deref() == Some(name)) {
+        return set_in(text, bytes, start, path, value);
     }
     let Some(value) = value else { return Ok(text.to_string()) };
     append(text, bytes, list, &entry(value))
@@ -141,35 +135,113 @@ pub fn bind_key(text: &str, chord: &KeyChord, action: Option<Action>) -> Result<
     }
     if bound(&text).action_for(chord) != action {
         let entry = json!({ "id": action.map(|action| action.id()), "keys": chord.notation() });
-        let clean = jsonc::to_json(&text);
-        let bytes = clean.as_bytes();
-        let start = skip_space(bytes, 0);
-        let top = match bytes.get(start) {
-            Some(b'{') => members(bytes, start)?.0,
-            _ => Vec::new(),
-        };
-        text = match top.iter().find(|m| m.key == "keybindings") {
-            Some(list) if bytes[list.value_start] == b'[' => append(&text, bytes, list.value_start, &render(&entry))?,
-            Some(_) => return Err("\"keybindings\" is not a list in the settings file".into()),
-            None => {
-                // A new list, one entry per line, indented like the members beside it.
-                let indent = top
-                    .first()
-                    .and_then(|first| {
-                        let line_start = text[..first.key_start].rfind('\n').map_or(0, |n| n + 1);
-                        let lead = &text[line_start..first.key_start];
-                        lead.trim().is_empty().then(|| lead.to_string())
-                    })
-                    .unwrap_or_else(|| "    ".into());
-                set_text(&text, &["keybindings"], Some(&format!("[\n{indent}{indent}{}\n{indent}]", render(&entry))))?
-            }
-        };
+        text = push(&text, "keybindings", &render(&entry))?;
     }
     // A key the file's notation cannot say would be written and then not be found.
     if bound(&text).action_for(chord) != action {
         return Err(format!("{} cannot be written in the settings file", chord.label()));
     }
     Ok(text)
+}
+
+/// Add `entry` (JSON text) at the end of the list `key` at the top of the document. Without
+/// that list, one is made: one entry per line, indented like the members beside it.
+fn push(text: &str, key: &str, entry: &str) -> Result<String, String> {
+    let clean = jsonc::to_json(text);
+    let bytes = clean.as_bytes();
+    let start = skip_space(bytes, 0);
+    let top = match bytes.get(start) {
+        Some(b'{') => members(bytes, start)?.0,
+        _ => Vec::new(),
+    };
+    match top.iter().find(|m| m.key == key) {
+        Some(list) if bytes[list.value_start] == b'[' => append(text, bytes, list.value_start, entry),
+        Some(_) => Err(format!("\"{key}\" is not a list in the settings file")),
+        None => {
+            let indent = top
+                .first()
+                .and_then(|first| {
+                    let line_start = text[..first.key_start].rfind('\n').map_or(0, |n| n + 1);
+                    let lead = &text[line_start..first.key_start];
+                    lead.trim().is_empty().then(|| lead.to_string())
+                })
+                .unwrap_or_else(|| "    ".into());
+            set_text(text, &[key], Some(&format!("[\n{indent}{indent}{entry}\n{indent}]")))
+        }
+    }
+}
+
+/// Where the object called `name` is in the list `key` at the top of the document (`schemes`),
+/// as the byte range of the object. `None` if the file has no such list or no such object.
+fn named_in_top_list(bytes: &[u8], key: &str, name: &str) -> Result<Option<(usize, usize)>, String> {
+    let start = skip_space(bytes, 0);
+    if bytes.get(start) != Some(&b'{') {
+        return if start == bytes.len() { Ok(None) } else { Err("the settings file is not a JSON object".into()) };
+    }
+    let (top, _) = members(bytes, start)?;
+    let list = match top.iter().find(|m| m.key == key) {
+        None => return Ok(None),
+        Some(list) if bytes[list.value_start] == b'[' => list.value_start,
+        Some(_) => return Err(format!("\"{key}\" is not a list in the settings file")),
+    };
+    named(bytes, list)?.into_iter().find(|(named, _)| named.as_deref() == Some(name)).map(|(_, at)| Ok(at)).transpose()
+}
+
+/// An object of a list: its "name", if it has one, and where it is in the text.
+type Named = (Option<String>, (usize, usize));
+
+/// The objects of the list at `open`, each with its "name" if it has one.
+fn named(bytes: &[u8], open: usize) -> Result<Vec<Named>, String> {
+    let mut found = Vec::new();
+    for (start, end) in elements(bytes, open)?.0 {
+        if bytes[start] == b'{' {
+            let (inside, _) = members(bytes, start)?;
+            let name = inside.iter().find(|m| m.key == "name").and_then(|m| serde_json::from_slice::<String>(&bytes[m.value_start..m.value_end]).ok());
+            found.push((name, (start, end)));
+        }
+    }
+    Ok(found)
+}
+
+/// Add a colour scheme to `schemes`, written out in full. A scheme of that name already in the
+/// file is an error; one of the built-in names replaces the built-in scheme.
+pub fn add_scheme(text: &str, scheme: &ColorScheme) -> Result<String, String> {
+    let clean = jsonc::to_json(text);
+    if named_in_top_list(clean.as_bytes(), "schemes", &scheme.name)?.is_some() {
+        return Err(format!("there is already a scheme called \"{}\"", scheme.name));
+    }
+    let mut entry = format!("{{ \"name\": {}", render(&json!(scheme.name)));
+    for (key, _) in ColorScheme::SLOTS {
+        let color = scheme.get(key).expect("every slot has a colour");
+        entry.push_str(&format!(", \"{key}\": \"{}\"", color.hex()));
+    }
+    entry.push_str(" }");
+    push(text, "schemes", &entry)
+}
+
+/// Set one colour (`key` as the file names it, such as `"brightRed"`) of the scheme called
+/// `name` in `schemes`. Only a scheme written in the file can be changed: a built-in one is
+/// first copied under a name of its own with [`add_scheme`].
+pub fn set_scheme_color(text: &str, name: &str, key: &str, color: Color) -> Result<String, String> {
+    if !ColorScheme::SLOTS.iter().any(|(slot, _)| *slot == key) {
+        return Err(format!("\"{key}\" is not a colour of a scheme"));
+    }
+    let clean = jsonc::to_json(text);
+    let bytes = clean.as_bytes();
+    let Some((start, _)) = named_in_top_list(bytes, "schemes", name)? else {
+        return Err(format!("\"{name}\" is not a scheme of the settings file; duplicate it to change it"));
+    };
+    set_in(text, bytes, start, &[key], Some(&render(&json!(color.hex()))))
+}
+
+/// Take the scheme called `name` out of `schemes`. Nothing happens if it is not there.
+pub fn remove_scheme(text: &str, name: &str) -> Result<String, String> {
+    let clean = jsonc::to_json(text);
+    let bytes = clean.as_bytes();
+    Ok(match named_in_top_list(bytes, "schemes", name)? {
+        Some((start, end)) => remove_element(text, bytes, start, end),
+        None => text.to_string(),
+    })
 }
 
 /// Give `action` the keys `chords`, as well as or instead of the ones it has (`keep_others`).
@@ -712,6 +784,53 @@ mod tests {
             assert_eq!(bound(&again).action_for(&chord("f3")), Some(Action::Find));
         }
         assert!(bind_key(r#"{ "keybindings": {} }"#, &chord("f3"), Some(Action::Find)).unwrap_err().contains("not a list"));
+    }
+
+    #[test]
+    fn a_scheme_is_copied_changed_and_removed() {
+        let start = "// mine\n{\n    \"copyOnSelect\": true // the shell\n}\n";
+        let campbell = Settings::parse("", &Machine::default()).scheme("Campbell").clone();
+        let copy = ColorScheme { name: "Campbell (mine)".into(), ..campbell.clone() };
+
+        let added = add_scheme(start, &copy).unwrap();
+        assert!(added.starts_with("// mine\n{\n    \"schemes\": [\n        { \"name\": \"Campbell (mine)\", \"foreground\": \"#cccccc\""), "{added}");
+        assert!(added.contains("// the shell"));
+        let read = Settings::parse(&added, &Machine::default());
+        assert_eq!(read.warnings, Vec::<String>::new());
+        let mine = read.scheme("Campbell (mine)");
+        assert!(mine.in_file);
+        assert_eq!(ColorScheme { in_file: false, name: "Campbell".into(), ..mine.clone() }, campbell, "a full copy");
+        assert!(add_scheme(&added, &copy).unwrap_err().contains("already"));
+
+        let changed = set_scheme_color(&added, "Campbell (mine)", "brightRed", Color(1, 2, 3)).unwrap();
+        let changed = set_scheme_color(&changed, "Campbell (mine)", "cursorColor", Color(4, 5, 6)).unwrap();
+        let read = Settings::parse(&changed, &Machine::default());
+        let mine = read.scheme("Campbell (mine)");
+        assert_eq!((mine.ansi[9], mine.cursor), (Color(1, 2, 3), Color(4, 5, 6)));
+        assert_eq!(read.scheme("Campbell"), &campbell, "the built-in one is untouched");
+
+        assert!(set_scheme_color(&changed, "Campbell", "red", Color(0, 0, 0)).unwrap_err().contains("duplicate it"));
+        assert!(set_scheme_color(&changed, "Campbell (mine)", "pink", Color(0, 0, 0)).is_err());
+
+        // A second scheme joins the list on a line of its own; taking both out leaves the rest.
+        let two = add_scheme(&changed, &ColorScheme { name: "Other".into(), ..campbell.clone() }).unwrap();
+        assert!(two.contains("},\n        { \"name\": \"Other\""), "{two}");
+        let one = remove_scheme(&two, "Campbell (mine)").unwrap();
+        assert!(!one.contains("Campbell (mine)") && one.contains("\"Other\""));
+        let none = remove_scheme(&one, "Other").unwrap();
+        assert_eq!(Settings::parse(&none, &Machine::default()).schemes.len(), Settings::parse("", &Machine::default()).schemes.len());
+        assert!(none.contains("// the shell"));
+        assert_eq!(remove_scheme(&none, "Other").unwrap(), none, "not there: nothing changes");
+    }
+
+    #[test]
+    fn every_colour_of_a_scheme_has_a_slot() {
+        let campbell = Settings::parse("", &Machine::default()).scheme("Campbell").clone();
+        let colours: Vec<Color> = ColorScheme::SLOTS.iter().map(|(key, _)| campbell.get(key).unwrap()).collect();
+        assert_eq!(&colours[4..], &campbell.ansi[..]);
+        assert_eq!(colours[..4], [campbell.foreground, campbell.background, campbell.cursor, campbell.selection_background]);
+        assert_eq!(campbell.get("nothing"), None);
+        assert_eq!(Color(0x0c, 0xab, 0xff).hex(), "#0cabff");
     }
 
     #[test]

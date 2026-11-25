@@ -48,6 +48,11 @@ impl Color {
             _ => None,
         }
     }
+
+    /// `#rrggbb`, as the settings file writes colours.
+    pub fn hex(&self) -> String {
+        format!("#{:02x}{:02x}{:02x}", self.0, self.1, self.2)
+    }
 }
 
 /// A named set of terminal colours.
@@ -61,6 +66,46 @@ pub struct ColorScheme {
     /// The 16 ANSI colours: black, red, green, yellow, blue, purple, cyan, white, then the
     /// bright variants in the same order.
     pub ansi: [Color; 16],
+    /// Whether the scheme is written in the settings file, so that it can be changed there
+    /// (`false` for the built-in ones).
+    pub in_file: bool,
+}
+
+impl ColorScheme {
+    /// Every colour of a scheme: its key in the settings file and what to call it.
+    pub const SLOTS: [(&'static str, &'static str); 20] = [
+        ("foreground", "Foreground"),
+        ("background", "Background"),
+        ("cursorColor", "Cursor"),
+        ("selectionBackground", "Selection"),
+        ("black", "Black"),
+        ("red", "Red"),
+        ("green", "Green"),
+        ("yellow", "Yellow"),
+        ("blue", "Blue"),
+        ("purple", "Purple"),
+        ("cyan", "Cyan"),
+        ("white", "White"),
+        ("brightBlack", "Bright black"),
+        ("brightRed", "Bright red"),
+        ("brightGreen", "Bright green"),
+        ("brightYellow", "Bright yellow"),
+        ("brightBlue", "Bright blue"),
+        ("brightPurple", "Bright purple"),
+        ("brightCyan", "Bright cyan"),
+        ("brightWhite", "Bright white"),
+    ];
+
+    /// The colour the settings file calls `key`; `None` for a key that is not one of [`Self::SLOTS`].
+    pub fn get(&self, key: &str) -> Option<Color> {
+        Some(match key {
+            "foreground" => self.foreground,
+            "background" => self.background,
+            "cursorColor" => self.cursor,
+            "selectionBackground" => self.selection_background,
+            _ => self.ansi[Self::SLOTS[4..].iter().position(|(slot, _)| *slot == key)?],
+        })
+    }
 }
 
 /// How the cursor looks until a program asks for something else. Names are Windows Terminal's.
@@ -488,6 +533,7 @@ impl RawScheme {
             foreground,
             background,
             ansi: resolved,
+            in_file: false,
         })
     }
 }
@@ -672,7 +718,7 @@ impl Settings {
             match scheme {
                 Ok(scheme) => {
                     schemes.retain(|s| s.name != scheme.name);
-                    schemes.push(scheme);
+                    schemes.push(ColorScheme { in_file: true, ..scheme });
                 }
                 Err(err) => warnings.push(format!("colour scheme \"{name}\" is not used: {err}")),
             }
@@ -889,6 +935,7 @@ mod tests {
         assert_eq!(build.padding, Padding::all(0.0), "a plain number is read too");
         assert_eq!(settings.scheme(&build.color_scheme).background, Color(0x10, 0x10, 0x10));
         assert_eq!(settings.schemes.len(), 17);
+        assert!(settings.scheme("Mine").in_file && !settings.scheme("Campbell").in_file);
     }
 
     #[test]

@@ -3,6 +3,29 @@
 What happened while Szymon was away. Newest run first. Each entry says what was done, how it was
 verified, what failed or is unverified, and what needs him.
 
+## 2026-11-25 (late afternoon): colour schemes in the settings window
+
+The next queue item after padding.
+
+- **A Colours page** in the settings window (Ctrl+,). It has a scheme list, a preview (a prompt,
+  a listing and the 16 colours) and a colour button for each of the 20 colours.
+- **Built-in schemes stay as they are**, as in Windows Terminal. "Duplicate" asks for a name and
+  writes a full copy to `"schemes"`. A copy's colours are changed with the buttons, which go
+  through GTK's colour chooser, and take effect at once. "Delete" takes your own scheme out after
+  asking, and refuses while a profile uses it. New and deleted schemes show up straight away in
+  the scheme lists on the General and Profiles pages.
+- **A bug found on the way:** after Delete, the greyed-out Delete button kept the keyboard focus,
+  so Escape no longer closed the settings window. Focus now moves to the scheme list.
+- **Verified:** 2 new unit tests: a copy written, a colour changed and the copy removed, with
+  comments kept and the built-in scheme untouched; and the colour slots. 394 tests in all, clippy
+  clean. 4 new smoke checks, 74 in all, all pass: Duplicate, a colour picked in the chooser,
+  Delete, and Escape working after Delete. The colour check runs last: without a window manager,
+  GTK's chooser leaves the private display's focus on a stray window, which upset the agent-pane
+  checks after it (found by bisecting the smoke run). Checked by eye on Xvfb. Screenshot:
+  `docs/screenshots/settings-colours.png`.
+- **Needs you:** a row in `docs/OPEN-QUESTIONS.md` (built-ins read-only, no renaming yet,
+  deleting refused while in use).
+
 ## 2026-11-25 (afternoon): padding round the text
 
 Taken as the next item when you said to carry on: it was the proper fix for the failed-command
