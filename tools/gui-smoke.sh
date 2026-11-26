@@ -245,6 +245,28 @@ check "after Delete, Escape still closes the settings window" is "$(count tabs)"
 x key ctrl+shift+w sleep 1
 settings
 
+# ---- the Profiles page: a profile added, renamed and deleted; one copied; a hidden one shown ----
+sleep 1.5
+file="$home/.config/smarterterm/settings.json"
+x key ctrl+comma sleep 1.5 click 388 52 sleep 1 click 672 127 sleep 1.2
+check "Add writes a new profile to the file (profiles)" grep -qE '"name": "New profile", "guid": "\{[-0-9a-f]{36}\}"' "$file"
+# The keyboard is in the new profile's name.
+x key ctrl+a type "Smoke" key Return sleep 1.5
+check "and its name is changed where it was typed" grep -qE '"name": "Smoke", "guid"' "$file"
+check "the new profile is in the new-tab menu" sh -c "'$bin/stctl' list-profiles | grep -q Smoke"
+x click 676 120 sleep 1 click 528 332 sleep 1.5
+check "Delete takes it out of the file" sh -c "! grep -q Smoke '$file'"
+tabs_then=$(count tabs)
+x key Escape sleep 1 key ctrl+shift+t sleep 1.2
+check "after deleting a profile, Escape still closes the settings window" is "$(count tabs)" $((tabs_then + 1))
+x key ctrl+shift+w sleep 1
+x key ctrl+comma sleep 1.5 click 388 52 sleep 1 click 596 401 sleep 1.2
+check "Duplicate copies a found profile with its command line" grep -qE '"name": "Bash \(copy\)", "guid": "\{[-0-9a-f]{36}\}", "commandline": "[^"]*bash"' "$file"
+x key Escape sleep 1 key ctrl+comma sleep 1.5 click 388 52 sleep 1 click 667 263 sleep 1.5
+check "Show puts a hidden profile back in the new-tab menu" sh -c "! grep -q '\"Python\", \"hidden\"' '$file' && '$bin/stctl' list-profiles | grep -qx '.*Python.*'"
+x key Escape sleep 1
+settings
+
 # ---- rename a tab through the command palette ----
 x key ctrl+shift+p sleep 0.5 type "rename" sleep 0.3 key Return sleep 0.8 type "smoke-tab" key Return sleep 0.8
 check "a tab can be renamed" sh -c "'$bin/stctl' --json list-tabs | grep -q smoke-tab"

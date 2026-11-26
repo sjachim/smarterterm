@@ -3,6 +3,39 @@
 What happened while Szymon was away. Newest run first. Each entry says what was done, how it was
 verified, what failed or is unverified, and what needs him.
 
+## 2026-11-26: adding and removing profiles in the settings window
+
+Szymon picked this from the queue.
+
+- **"Add"** at the top of the Profiles page makes a new profile. It is called "New profile", gets a
+  new `guid` and no command line, so it runs your login shell. The page scrolls to it and puts the
+  keyboard in its name, so you can type a name at once.
+- **"Duplicate"** on every profile copies it, as "Bash (copy)" and so on. The copy gets what the
+  file says about the original, plus its command line for one smarterterm found.
+- **Your own profiles** have a Name field, and Enter renames the profile; `defaultProfile`
+  follows when it named it. "Delete" asks first, then takes the entry out.
+- **Found profiles** (shells, interpreters, agents) would come back if deleted, so they get "Hide"
+  (`"hidden": true`) instead. Hidden profiles are listed at the top of the page, each with "Show".
+  Showing one that the file says nothing else about also removes its leftover entry.
+- **The default profile** can't be deleted or hidden; its button is greyed out, with a tooltip.
+- The default-profile list on the General page follows straight away, and so does the new-tab menu.
+- **Bugs found on the way:**
+  - After Delete, Escape no longer closed the window: the focused button went with its profile.
+    The page is now refilled after the confirmation has closed, and the keyboard goes to "Add".
+  - The page did not follow the keyboard. My first fix measured the position against the visible
+    part of the page instead of the whole page, which made the page jump between two places.
+  - Removing a setting left a double space or an empty line in the file. A small fix in
+    `st_settings::edit` now cleans that up, keeping comments.
+- **Verified:** 3 new unit tests (adding, copying, renaming and removing a profile; hidden profiles
+  and Show; the guid format) plus file-tidiness asserts, 397 in all, clippy clean. 7 new
+  smoke checks, 81 in all, all pass: Add, typing the name, the new-tab menu, Delete, Escape after
+  Delete, Duplicate and Show.
+  Checked by eye on Xvfb. Screenshot: `docs/screenshots/settings-profiles.png`.
+- **Not done:** Hide has no smoke check, because where the second profile ends up on the page
+  depends on which shells the machine has. I tried it by hand on Xvfb.
+- **Needs you:** a row in `docs/OPEN-QUESTIONS.md` covering what can be deleted or only hidden, what
+  a new profile runs, and why found profiles can't be renamed.
+
 ## 2026-11-25 (late afternoon): colour schemes in the settings window
 
 The next queue item after padding.

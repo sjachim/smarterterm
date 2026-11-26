@@ -278,6 +278,8 @@ const KNOWN_AGENT_PROGRAMS: [(&str, &str); 6] = [
 pub struct Settings {
     /// Profiles for the new-tab menu, in order. Never empty.
     pub profiles: Vec<Profile>,
+    /// The profiles left out of `profiles` with `"hidden": true`.
+    pub hidden_profiles: Vec<Profile>,
     /// Index into `profiles` of the one new tabs use.
     pub default_profile: usize,
     pub schemes: Vec<ColorScheme>,
@@ -605,6 +607,27 @@ fn expand_home(dir: &str, home: Option<&Path>) -> PathBuf {
     }
 }
 
+/// A new profile identity as Windows Terminal writes one: `{xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx}`,
+/// a random (version 4) UUID.
+pub fn new_guid() -> String {
+    use std::io::Read;
+    let mut bytes = [0u8; 16];
+    let random = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes));
+    if random.is_err() {
+        // Without /dev/urandom: the standard library's random hashing keys, stirred with the time.
+        use std::hash::{BuildHasher, Hasher};
+        for half in bytes.chunks_mut(8) {
+            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+            hasher.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+            half.copy_from_slice(&hasher.finish().to_le_bytes());
+        }
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{{{}-{}-{}-{}-{}}}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
+}
+
 /// The colour schemes that ship with smarterterm (Windows Terminal's set).
 pub fn built_in_schemes() -> Vec<ColorScheme> {
     let raw: Vec<RawScheme> = serde_json::from_str(include_str!("default-schemes.json"))
@@ -741,12 +764,10 @@ impl Settings {
         }
         merged.extend(listed);
 
-        let mut profiles: Vec<Profile> = merged
-            .into_iter()
-            .map(|profile| profile.over(&defaults))
-            .filter(|profile| profile.hidden != Some(true))
-            .map(|profile| profile.resolve(machine))
-            .collect();
+        let (hidden, shown): (Vec<RawProfile>, Vec<RawProfile>) =
+            merged.into_iter().map(|profile| profile.over(&defaults)).partition(|profile| profile.hidden == Some(true));
+        let hidden_profiles = hidden.into_iter().map(|profile| profile.resolve(machine)).collect();
+        let mut profiles: Vec<Profile> = shown.into_iter().map(|profile| profile.resolve(machine)).collect();
         if profiles.is_empty() {
             // No known shell on the machine and nothing configured: fall back to the login shell.
             profiles.push(RawProfile { name: Some("Shell".into()), ..Default::default() }.over(&defaults).resolve(machine));
@@ -809,7 +830,7 @@ impl Settings {
         let keep_running = raw.keep_sessions_running.unwrap_or(false);
         let restore_layout = restore_layout || keep_running;
 
-        Settings { profiles, default_profile, schemes, key_bindings, agent, restore_layout, keep_running, warnings, unparsed, file: None }
+        Settings { profiles, hidden_profiles, default_profile, schemes, key_bindings, agent, restore_layout, keep_running, warnings, unparsed, file: None }
     }
 
     pub fn default_profile(&self) -> &Profile {

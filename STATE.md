@@ -1,5 +1,5 @@
 # STATE — smarterterm (Intelligent Terminal for Ubuntu, GTK4 + Rust)
-Updated: 2026-11-25 · by Claude Code (Opus 5.5)
+Updated: 2026-11-26 · by Claude Code (Opus 5.5)
 
 ## Goal
 A Linux (Ubuntu first) terminal emulator in Rust + GTK4 that matches Microsoft's Intelligent Terminal
@@ -25,7 +25,7 @@ and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode; also f
 pane, locally or over `ssh -t`) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-394 tests and the 74 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+397 tests and the 81 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -42,8 +42,9 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
    a scrollbar. Done 2026-11-25: a red bar beside failed commands and scrolling between them.
 2. Agent pane, what is left: the helper's session view; `stctl agent-hook` and `get-settings`;
    Szymon trying it on the real desktop.
-3. Settings window, what is left: adding and removing profiles; renaming a scheme. Done: keys
-   are changed in the window (2026-11-24, late evening); the Colours page (2026-11-25).
+3. Settings window, what is left: renaming a scheme (with the profiles that use it). Done: keys
+   are changed in the window (2026-11-24, late evening); the Colours page (2026-11-25); adding,
+   copying, renaming, deleting and hiding profiles (2026-11-26).
 4. tmux, what is left: more than one session at a time (a second `tmux -CC` is detached at once), `-CC` in a
    hosted pane (`keepSessionsRunning`: its output does not pass the detector), a setting to turn the
    detection off. Done: session picker, flow control, `tmux -CC` typed in a pane (also over `ssh -t`).
@@ -328,6 +329,16 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
   previous / next failed command" (`Terminal.ScrollToPreviousFailedCommand` / `...NextFailedCommand`, command
   `scrollToFailedCommand`), no default keys. Profile setting `markFailedCommands` (on by default) and switches
   in the settings window. Szymon chose this over the earlier default of drawing nothing.
+- 2026-11-26 Profiles added and removed in the settings window: "Add" (a "New profile" with a fresh guid
+  and no command line, keyboard in its Name field), "Duplicate" (the file's entry plus a found profile's
+  command line), rename (own profiles; `defaultProfile` follows) and Delete after asking; found profiles
+  are hidden instead (`"hidden": true`) and listed at the top with "Show"; the default profile can be
+  neither. `st_settings::edit::{add_profile, duplicate_profile, rename_profile, remove_profile,
+  show_profile, profile_entry}`, `st_settings::new_guid`, `Settings::hidden_profiles`. The page is refilled
+  from the file after each change (`profiles_filler` in `prefs.rs`), and scrolls to the profile. Found on the
+  way: refilling after Delete inside the alert's response left the dialog without the keyboard, so it is
+  refilled on `closed`; removing a member left a double space or an empty line. 7 smoke checks (81):
+  add, rename, the new-tab menu, delete, Escape after delete, duplicate, show. Hide is checked by hand only.
 - 2026-11-25 Padding round the text (Windows Terminal's `padding`, default 8 px; `"8"`, `"8, 4"` or four
   values, or a plain number): `st_settings::Padding`, `st_gtk::Padding` in `TerminalOptions`, applied in
   `measure`, `fit_grid`, `cell_at`, the paint offset and the input method's cursor; changes live. The

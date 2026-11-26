@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session && tools/build-wta.sh --release   #
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 74 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 81 checks
 ```
 
 To have it in the applications menu, `tools/install-local.sh` copies the release programs into
@@ -288,7 +288,12 @@ Its "Profiles" page has, for every profile, the command line, the starting direc
 scheme, font, font size and cursor of its own, what happens when the program ends, and shell
 integration. A profile that
 smarterterm found by itself gets an entry in the file's `profiles.list` the first time you change
-it. The "Keys" page lists every action with its keys (the list can be searched). Choosing one
+it. "Add" at the top makes a new profile, which runs your login shell until it is given a command
+line, and puts the keyboard in its name. "Duplicate" copies a profile with what the file says
+about it (and, for one smarterterm found, its command line). Your own profiles can be renamed
+and deleted; the ones smarterterm found would only be found again, so they are hidden instead
+(`"hidden": true`) and listed at the top with a "Show" button. The default profile can be neither
+deleted nor hidden. The "Keys" page lists every action with its keys (the list can be searched). Choosing one
 opens a dialog that takes the next key you press: "Set" makes it the action's key, optionally
 keeping its others, "No key" leaves it without one, and "Default" brings back Windows Terminal's.
 A key that did something else is said so first and then does this instead. Keys without Ctrl or
@@ -307,7 +312,7 @@ uses it. A copy written under a built-in name stands in for the built-in scheme 
 
 ![The Colours page](docs/screenshots/settings-colours.png)
 
-![A profile's own settings](docs/screenshots/settings-profiles.png)
+![The Profiles page](docs/screenshots/settings-profiles.png)
 
 `~/.config/smarterterm/settings.json` uses Windows Terminal's format (JSON with comments). Without
 the file, smarterterm offers a profile for each shell it finds (bash, zsh, fish, nushell, …), for

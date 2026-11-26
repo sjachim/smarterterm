@@ -97,24 +97,7 @@ pub fn set_in_profile(text: &str, name: &str, path: &[&str], value: Option<&Valu
         Some(value) => set_text(text, list_path, Some(&format!("[ {} ]", entry(value)))),
         None => Ok(text.to_string()),
     };
-    let start = skip_space(bytes, 0);
-    if bytes.get(start) != Some(&b'{') {
-        return if start == bytes.len() { fresh(&["profiles", "list"]) } else { Err("the settings file is not a JSON object".into()) };
-    }
-    let (top, _) = members(bytes, start)?;
-    let list = match top.iter().find(|m| m.key == "profiles") {
-        None => return fresh(&["profiles", "list"]),
-        Some(profiles) if bytes[profiles.value_start] == b'[' => profiles.value_start,
-        Some(profiles) if bytes[profiles.value_start] == b'{' => {
-            let (inside, _) = members(bytes, profiles.value_start)?;
-            match inside.iter().find(|m| m.key == "list") {
-                None => return fresh(&["profiles", "list"]),
-                Some(list) if bytes[list.value_start] == b'[' => list.value_start,
-                Some(_) => return Err("\"list\" under \"profiles\" is not a list in the settings file".into()),
-            }
-        }
-        Some(_) => return Err("\"profiles\" is neither an object nor a list in the settings file".into()),
-    };
+    let Some(list) = profile_list(bytes)? else { return fresh(&["profiles", "list"]) };
 
     // The profile is the object in the list whose "name" is the one asked for.
     if let Some((_, (start, _))) = named(bytes, list)?.into_iter().find(|(named, _)| named.as_deref() == Some(name)) {
@@ -122,6 +105,132 @@ pub fn set_in_profile(text: &str, name: &str, path: &[&str], value: Option<&Valu
     }
     let Some(value) = value else { return Ok(text.to_string()) };
     append(text, bytes, list, &entry(value))
+}
+
+/// Where the list of profiles opens: `profiles.list`, or `profiles` where that is written as a
+/// plain list. `None` if the file has neither (an empty file included).
+fn profile_list(bytes: &[u8]) -> Result<Option<usize>, String> {
+    let start = skip_space(bytes, 0);
+    if bytes.get(start) != Some(&b'{') {
+        return if start == bytes.len() { Ok(None) } else { Err("the settings file is not a JSON object".into()) };
+    }
+    let (top, _) = members(bytes, start)?;
+    match top.iter().find(|m| m.key == "profiles") {
+        None => Ok(None),
+        Some(profiles) if bytes[profiles.value_start] == b'[' => Ok(Some(profiles.value_start)),
+        Some(profiles) if bytes[profiles.value_start] == b'{' => {
+            let (inside, _) = members(bytes, profiles.value_start)?;
+            match inside.iter().find(|m| m.key == "list") {
+                None => Ok(None),
+                Some(list) if bytes[list.value_start] == b'[' => Ok(Some(list.value_start)),
+                Some(_) => Err("\"list\" under \"profiles\" is not a list in the settings file".into()),
+            }
+        }
+        Some(_) => Err("\"profiles\" is neither an object nor a list in the settings file".into()),
+    }
+}
+
+/// Where the entry of the profile called `name` is in the list of profiles, if it has one.
+fn profile_at(bytes: &[u8], name: &str) -> Result<Option<(usize, usize)>, String> {
+    let Some(list) = profile_list(bytes)? else { return Ok(None) };
+    Ok(named(bytes, list)?.into_iter().find(|(named, _)| named.as_deref() == Some(name)).map(|(_, at)| at))
+}
+
+/// What the file says about the profile called `name`: its entry in the list of profiles, or
+/// `None` where it has none (a profile smarterterm found and the file never changed).
+pub fn profile_entry(text: &str, name: &str) -> Result<Option<serde_json::Map<String, Value>>, String> {
+    let clean = jsonc::to_json(text);
+    let bytes = clean.as_bytes();
+    let Some((start, end)) = profile_at(bytes, name)? else { return Ok(None) };
+    match serde_json::from_slice(&bytes[start..end]) {
+        Ok(Value::Object(entry)) => Ok(Some(entry)),
+        _ => Err(format!("the entry of \"{name}\" in the settings file cannot be read")),
+    }
+}
+
+/// Add a profile, `entry` being all the file is to say about it (a "name" among it), at the end
+/// of the list of profiles. A profile of that name already in the file is an error.
+pub fn add_profile(text: &str, entry: &serde_json::Map<String, Value>) -> Result<String, String> {
+    let Some(Value::String(name)) = entry.get("name") else { return Err("a profile needs a name".into()) };
+    if name.trim().is_empty() {
+        return Err("a profile needs a name".into());
+    }
+    let clean = jsonc::to_json(text);
+    let bytes = clean.as_bytes();
+    if profile_at(bytes, name)?.is_some() {
+        return Err(format!("there is already a profile called \"{name}\""));
+    }
+    // "name" and "guid" first, as Windows Terminal writes them; the rest in their order.
+    let first = ["name", "guid"];
+    let ordered = first.iter().filter_map(|key| entry.get_key_value(*key)).chain(entry.iter().filter(|(key, _)| !first.contains(&key.as_str())));
+    let inside: Vec<String> = ordered.map(|(key, value)| format!("{}: {}", render(&json!(key)), render(value))).collect();
+    let entry = format!("{{ {} }}", inside.join(", "));
+    match profile_list(bytes)? {
+        Some(list) => append(text, bytes, list, &entry),
+        None => set_text(text, &["profiles", "list"], Some(&format!("[ {entry} ]"))),
+    }
+}
+
+/// Add a copy of `from` called `name`, with the identity `guid`: what the file says about
+/// `from`, and its command line where that came from elsewhere (a profile smarterterm found),
+/// since the copy is not found again.
+pub fn duplicate_profile(text: &str, from: &crate::Profile, name: &str, guid: &str) -> Result<String, String> {
+    let mut entry = profile_entry(text, &from.name)?.unwrap_or_default();
+    for key in ["name", "guid", "source", "hidden"] {
+        entry.remove(key);
+    }
+    entry.insert("name".into(), json!(name));
+    entry.insert("guid".into(), json!(guid));
+    if !entry.contains_key("commandline")
+        && let Some(commandline) = &from.commandline
+    {
+        entry.insert("commandline".into(), json!(commandline));
+    }
+    add_profile(text, &entry)
+}
+
+/// Take the entry of the profile called `name` out of the list of profiles. A profile
+/// smarterterm finds by itself comes back without one: that is hidden instead.
+pub fn remove_profile(text: &str, name: &str) -> Result<String, String> {
+    let clean = jsonc::to_json(text);
+    let bytes = clean.as_bytes();
+    Ok(match profile_at(bytes, name)? {
+        Some((start, end)) => remove_element(text, bytes, start, end),
+        None => text.to_string(),
+    })
+}
+
+/// Put the hidden profile `profile` back in the new-tab menu. A profile smarterterm found, whose
+/// entry then says nothing more, needs no entry at all.
+pub fn show_profile(text: &str, profile: &crate::Profile) -> Result<String, String> {
+    let shown = set_in_profile(text, &profile.name, &["hidden"], None)?;
+    let bare = profile_entry(&shown, &profile.name)?.is_some_and(|entry| entry.len() == 1);
+    if profile.source.is_some() && bare { remove_profile(&shown, &profile.name) } else { Ok(shown) }
+}
+
+/// Call the profile `old` `new` instead, in its entry and in "defaultProfile" where that names
+/// it. Only a profile with an entry in the file can be renamed.
+pub fn rename_profile(text: &str, old: &str, new: &str) -> Result<String, String> {
+    if new.trim().is_empty() {
+        return Err("a profile needs a name".into());
+    }
+    if old == new {
+        return Ok(text.to_string());
+    }
+    let clean = jsonc::to_json(text);
+    let bytes = clean.as_bytes();
+    if profile_at(bytes, new)?.is_some() {
+        return Err(format!("there is already a profile called \"{new}\""));
+    }
+    let Some((start, _)) = profile_at(bytes, old)? else {
+        return Err(format!("\"{old}\" is not a profile of the settings file"));
+    };
+    let renamed = set_in(text, bytes, start, &["name"], Some(&render(&json!(new))))?;
+    let named_default = serde_json::from_str::<Value>(&jsonc::to_json(&renamed))
+        .ok()
+        .and_then(|doc| doc.get("defaultProfile").and_then(Value::as_str).map(|wanted| wanted == old))
+        .unwrap_or(false);
+    if named_default { set(&renamed, &["defaultProfile"], Some(&json!(new))) } else { Ok(renamed) }
 }
 
 /// Make `chord` do `action`, or nothing with `None`. What the file said about the key before,
@@ -453,13 +562,29 @@ fn remove(text: &str, bytes: &[u8], member: &Member) -> String {
     let after = skip_space(bytes, member.value_end);
     if bytes.get(after) == Some(&b',') {
         // The comma after it goes too; a comment between the two is the user's and stays.
-        return format!("{}{}{}", &text[..member.key_start], &text[member.value_end..after], &text[after + 1..]);
+        if !text[member.value_end..after].trim().is_empty() {
+            return format!("{}{}{}", &text[..member.key_start], &text[member.value_end..after], &text[after + 1..]);
+        }
+        // So does the space after the comma, and the member's line where it had one to itself.
+        // (Read in `text`: in `bytes` a comment is blanked out, and it is not space to take.)
+        let mut to = after + 1;
+        while matches!(text.as_bytes().get(to), Some(b' ' | b'\t')) {
+            to += 1;
+        }
+        let line_start = text[..member.key_start].rfind('\n').map_or(0, |n| n + 1);
+        if line_start > 0 && text[line_start..member.key_start].trim().is_empty() && text.as_bytes().get(to) == Some(&b'\n') {
+            return format!("{}{}", &text[..line_start], &text[to + 1..]);
+        }
+        return format!("{}{}", &text[..member.key_start], &text[to..]);
     }
     // The last member: the comma before it goes instead, if there is one.
     let before = bytes[..member.key_start].iter().rposition(|b| !b.is_ascii_whitespace());
     match before {
         Some(comma) if bytes[comma] == b',' => {
-            format!("{}{}{}", &text[..comma], &text[comma + 1..member.key_start], &text[member.value_end..])
+            // Only a comment between the two is kept: the space before the member goes with it.
+            let between = &text[comma + 1..member.key_start];
+            let between = if between.trim().is_empty() { "" } else { between };
+            format!("{}{between}{}", &text[..comma], &text[member.value_end..])
         }
         _ => format!("{}{}", &text[..member.key_start], &text[member.value_end..]),
     }
@@ -622,6 +747,10 @@ mod tests {
 
         // The only member.
         assert_eq!(parsed(&set(r#"{ "a": 1 }"#, &["a"], None).unwrap()), json!({}));
+        // Its line goes with it, and on a shared line its space does.
+        assert_eq!(set("{\n    \"a\": 1,\n    \"b\": 2,\n    \"c\": 3\n}", &["b"], None).unwrap(), "{\n    \"a\": 1,\n    \"c\": 3\n}");
+        assert_eq!(set("{\n    \"a\": 1,\n    \"c\": 3\n}", &["c"], None).unwrap(), "{\n    \"a\": 1\n}");
+        assert_eq!(set(r#"{ "a": 1, "b": 2, "c": 3 }"#, &["b"], None).unwrap(), r#"{ "a": 1, "c": 3 }"#);
         // Removing what is not there changes nothing.
         assert_eq!(set(FILE, &["acpAgent"], None).unwrap(), FILE);
         assert_eq!(set(FILE, &["profiles", "defaults", "padding"], None).unwrap(), FILE);
@@ -645,6 +774,7 @@ mod tests {
         // And taken out again.
         let edited = set_in_profile(FILE, "Bash", &["hidden"], None).unwrap();
         assert_eq!(parsed(&edited)["profiles"]["list"], json!([{ "name": "Bash" }]));
+        assert!(edited.contains(r#"[ { "name": "Bash" }, ]"#), "no space is left behind: {edited}");
         assert_eq!(parsed(&edited)["defaultProfile"], "Bash");
     }
 
@@ -784,6 +914,85 @@ mod tests {
             assert_eq!(bound(&again).action_for(&chord("f3")), Some(Action::Find));
         }
         assert!(bind_key(r#"{ "keybindings": {} }"#, &chord("f3"), Some(Action::Find)).unwrap_err().contains("not a list"));
+    }
+
+    #[test]
+    fn a_profile_is_added_duplicated_renamed_and_removed() {
+        let machine = Machine { etc_shells: "/bin/bash\n".into(), ..Default::default() };
+        let start = "// mine\n{\n    \"defaultProfile\": \"Bash\" // the shell\n}\n";
+        let mut entry = serde_json::Map::new();
+        entry.insert("commandline".into(), json!("htop"));
+        entry.insert("name".into(), json!("Top"));
+        entry.insert("guid".into(), json!("{00000000-0000-4000-8000-000000000001}"));
+
+        let added = add_profile(start, &entry).unwrap();
+        assert!(added.contains(r#"[ { "name": "Top", "guid": "{00000000-0000-4000-8000-000000000001}", "commandline": "htop" } ]"#), "{added}");
+        assert!(added.contains("// the shell") && added.starts_with("// mine\n"));
+        let read = Settings::parse(&added, &machine);
+        assert_eq!(read.warnings, Vec::<String>::new());
+        assert_eq!(read.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Bash", "Top"]);
+        assert!(add_profile(&added, &entry).unwrap_err().contains("already"));
+        assert!(add_profile(&added, &serde_json::Map::new()).unwrap_err().contains("name"));
+
+        // A copy of a found profile carries its command line, which is not found again for it.
+        let bash = read.profiles[0].clone();
+        let copied = duplicate_profile(&added, &bash, "Bash (copy)", "{g}").unwrap();
+        assert_eq!(profile_entry(&copied, "Bash (copy)").unwrap().unwrap(), serde_json::from_value::<serde_json::Map<String, Value>>(json!({ "name": "Bash (copy)", "guid": "{g}", "commandline": "/bin/bash" })).unwrap());
+        // A copy of one in the file has what the file says about it.
+        let with_size = set_in_profile(&copied, "Top", &["font", "size"], Some(&json!(15))).unwrap();
+        let top = Settings::parse(&with_size, &machine).profiles.into_iter().find(|p| p.name == "Top").unwrap();
+        let copied = duplicate_profile(&with_size, &top, "Top 2", "{h}").unwrap();
+        let read = Settings::parse(&copied, &machine);
+        let copy = read.profiles.iter().find(|p| p.name == "Top 2").unwrap();
+        assert_eq!((copy.commandline.as_deref(), copy.font.size, copy.guid.as_deref()), (Some("htop"), 15.0, Some("{h}")));
+
+        // Renaming follows into "defaultProfile" where that names the profile.
+        let default_top = set(&copied, &["defaultProfile"], Some(&json!("Top"))).unwrap();
+        let renamed = rename_profile(&default_top, "Top", "Monitor").unwrap();
+        let read = Settings::parse(&renamed, &machine);
+        assert_eq!(read.default_profile().name, "Monitor");
+        assert_eq!(read.warnings, Vec::<String>::new());
+        assert!(rename_profile(&renamed, "Monitor", "Top 2").unwrap_err().contains("already"));
+        assert!(rename_profile(&renamed, "Bash", "Shell").unwrap_err().contains("not a profile of the settings file"));
+        assert!(rename_profile(&renamed, "Monitor", " ").is_err());
+        assert_eq!(rename_profile(&copied, "Top", "Monitor").unwrap(), copied.replace("\"Top\"", "\"Monitor\""), "another default stays");
+
+        let removed = remove_profile(&renamed, "Monitor").unwrap();
+        let removed = remove_profile(&removed, "Top 2").unwrap();
+        let removed = remove_profile(&removed, "Bash (copy)").unwrap();
+        assert_eq!(parsed(&removed)["profiles"]["list"], json!([]));
+        assert_eq!(remove_profile(&removed, "Nothing").unwrap(), removed);
+        assert!(removed.contains("// the shell"));
+    }
+
+    #[test]
+    fn hidden_profiles_are_listed_apart() {
+        let machine = Machine { etc_shells: "/bin/bash\n/bin/sh\n".into(), ..Default::default() };
+        let text = r#"{ "profiles": { "list": [ { "name": "Bash", "hidden": true }, { "name": "Mine" } ] } }"#;
+        let read = Settings::parse(text, &machine);
+        assert_eq!(read.hidden_profiles.iter().map(|p| (p.name.as_str(), p.source.as_deref())).collect::<Vec<_>>(), [("Bash", Some("smarterterm.shells"))]);
+        assert!(read.profiles.iter().all(|p| p.name != "Bash"));
+
+        // Shown again, a found profile with nothing else said about it leaves no entry behind.
+        let shown = show_profile(text, &read.hidden_profiles[0]).unwrap();
+        assert_eq!(shown, r#"{ "profiles": { "list": [ { "name": "Mine" } ] } }"#);
+        // One of the user's own keeps its entry, which is all there is of it.
+        let mine = r#"{ "profiles": { "list": [ { "name": "Mine", "hidden": true } ] } }"#;
+        let read = Settings::parse(mine, &machine);
+        assert_eq!(show_profile(mine, &read.hidden_profiles[0]).unwrap(), r#"{ "profiles": { "list": [ { "name": "Mine" } ] } }"#);
+        // So does a found one with more to say.
+        let more = r#"{ "profiles": { "list": [ { "name": "Bash", "hidden": true, "cursorShape": "bar" } ] } }"#;
+        let read = Settings::parse(more, &machine);
+        assert_eq!(show_profile(more, &read.hidden_profiles[0]).unwrap(), r#"{ "profiles": { "list": [ { "name": "Bash", "cursorShape": "bar" } ] } }"#);
+    }
+
+    #[test]
+    fn a_new_guid_is_a_version_4_uuid() {
+        let (a, b) = (crate::new_guid(), crate::new_guid());
+        assert_ne!(a, b);
+        assert_eq!(a.len(), 38);
+        assert!(a.starts_with('{') && a.ends_with('}') && a.as_bytes()[15] == b'4', "{a}");
+        assert!(matches!(a.as_bytes()[20], b'8' | b'9' | b'a' | b'b'), "{a}");
     }
 
     #[test]

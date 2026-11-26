@@ -12,7 +12,7 @@ use adw::prelude::*;
 use gtk::glib;
 use serde_json::{Value, json};
 
-use st_settings::{Action, CloseOnExit, Color, ColorScheme, KNOWN_AGENTS, KeyBindings, KeyChord, Machine, Padding, PanePosition, Settings};
+use st_settings::{Action, CloseOnExit, Color, ColorScheme, KNOWN_AGENTS, KeyBindings, KeyChord, Machine, Padding, PanePosition, Profile, Settings};
 
 /// Cursor shapes as the settings file names them, with what to call them.
 const CURSORS: [(&str, &str); 6] = [
@@ -98,6 +98,12 @@ pub fn show(parent: &impl IsA<gtk::Widget>, settings: &Settings, open_file: impl
     let switch = |title: &str, subtitle: &str, on: bool| adw::SwitchRow::builder().title(title).subtitle(subtitle).active(on).build();
     let profile = settings.default_profile();
 
+    // Rows filled again from the file (the scheme lists, when schemes come or go on the Colours
+    // page; the profile lists, when profiles do), each scheme row with its profile (`None`: the
+    // defaults). `refilling` is set while they are, so that refilling writes nothing.
+    let scheme_rows: Rc<RefCell<Vec<SchemeRow>>> = Rc::default();
+    let refilling = Rc::new(Cell::new(false));
+
     // ---- Start-up ----
     let startup = adw::PreferencesGroup::builder().title("Start-up").build();
     let names: Vec<&str> = settings.profiles.iter().map(|p| p.name.as_str()).collect();
@@ -105,7 +111,12 @@ pub fn show(parent: &impl IsA<gtk::Widget>, settings: &Settings, open_file: impl
     default_profile.connect_selected_notify(glib::clone!(
         #[strong]
         apply,
+        #[strong]
+        refilling,
         move |row| {
+            if refilling.get() {
+                return;
+            }
             if let Some(name) = row.selected_item().and_downcast::<gtk::StringObject>() {
                 apply(&["defaultProfile"], Some(json!(name.string().as_str())));
             }
@@ -133,11 +144,6 @@ pub fn show(parent: &impl IsA<gtk::Widget>, settings: &Settings, open_file: impl
     // ---- Appearance: the defaults of every profile ----
     let appearance = adw::PreferencesGroup::builder().title("Appearance").description("For all profiles, unless a profile says otherwise").build();
     let schemes: Vec<&str> = settings.schemes.iter().map(|s| s.name.as_str()).collect();
-    // The rows that choose a scheme, each with its profile (`None`: the defaults), so that a
-    // scheme added or taken out on the Colours page shows in them; `refilling` is set while
-    // they are, so that refilling writes nothing.
-    let scheme_rows: Rc<RefCell<Vec<SchemeRow>>> = Rc::default();
-    let refilling = Rc::new(Cell::new(false));
     let scheme = combo("Colour scheme", &schemes, schemes.iter().position(|name| *name == profile.color_scheme).unwrap_or(0));
     scheme_rows.borrow_mut().push((scheme.clone(), None));
     scheme.connect_selected_notify(glib::clone!(
@@ -273,127 +279,8 @@ pub fn show(parent: &impl IsA<gtk::Widget>, settings: &Settings, open_file: impl
 
     // ---- Profiles: what each one runs and how it differs from the rest ----
     let profiles = adw::PreferencesPage::builder().title("Profiles").icon_name("utilities-terminal-symbolic").build();
-    for profile in &settings.profiles {
-        let found = if profile.source.is_some() { "Found on this machine. " } else { "" };
-        let group = adw::PreferencesGroup::builder()
-            .title(profile.name.as_str())
-            .description(format!("{found}What is set here is the profile's own and wins over Appearance."))
-            .build();
-        // A text setting: applied with Enter or the tick, removed from the file when emptied.
-        let text_row = |title: &str, now: &str, key: &'static str| {
-            let row = adw::EntryRow::builder().title(title).text(now).show_apply_button(true).build();
-            let name = profile.name.clone();
-            row.connect_apply(glib::clone!(
-                #[strong]
-                apply_profile,
-                move |row| {
-                    let text = row.text();
-                    let text = text.trim();
-                    apply_profile(&name, &[key], (!text.is_empty()).then(|| json!(text)));
-                }
-            ));
-            row
-        };
-        let command = text_row("Command line (empty: your login shell)", profile.commandline.as_deref().unwrap_or_default(), "commandline");
-        let directory = profile.starting_directory.as_ref().map(|dir| dir.to_string_lossy().into_owned()).unwrap_or_default();
-        let directory = text_row("Starting directory", &directory, "startingDirectory");
-
-        let own_scheme = combo("Colour scheme", &schemes, schemes.iter().position(|name| *name == profile.color_scheme).unwrap_or(0));
-        scheme_rows.borrow_mut().push((own_scheme.clone(), Some(profile.name.clone())));
-        let name = profile.name.clone();
-        own_scheme.connect_selected_notify(glib::clone!(
-            #[strong]
-            apply_profile,
-            #[strong]
-            refilling,
-            move |row| {
-                if refilling.get() {
-                    return;
-                }
-                if let Some(scheme) = row.selected_item().and_downcast::<gtk::StringObject>() {
-                    apply_profile(&name, &["colorScheme"], Some(json!(scheme.string().as_str())));
-                }
-            }
-        ));
-        let endings: Vec<&str> = ENDINGS.iter().map(|(_, title)| *title).collect();
-        let ending_now = match profile.close_on_exit {
-            CloseOnExit::Automatic => 0,
-            CloseOnExit::Always => 1,
-            CloseOnExit::Never => 2,
-        };
-        let ending = combo("When the program ends", &endings, ending_now);
-        let name = profile.name.clone();
-        ending.connect_selected_notify(glib::clone!(
-            #[strong]
-            apply_profile,
-            move |row| apply_profile(&name, &["closeOnExit"], Some(json!(ENDINGS[row.selected() as usize % ENDINGS.len()].0)))
-        ));
-        // The face sits inside "font", which `text_row` cannot reach.
-        let own_font = {
-            let row = adw::EntryRow::builder().title("Font").text(profile.font.face.as_str()).show_apply_button(true).build();
-            let name = profile.name.clone();
-            row.connect_apply(glib::clone!(
-                #[strong]
-                apply_profile,
-                move |row| {
-                    let face = row.text();
-                    let face = face.trim();
-                    apply_profile(&name, &["font", "face"], (!face.is_empty()).then(|| json!(face)));
-                }
-            ));
-            row
-        };
-        let own_size = adw::SpinRow::builder()
-            .title("Font size")
-            .adjustment(&gtk::Adjustment::new(profile.font.size, 6.0, 72.0, 1.0, 4.0, 0.0))
-            .digits(0)
-            .build();
-        let name = profile.name.clone();
-        own_size.connect_value_notify(glib::clone!(
-            #[strong]
-            apply_profile,
-            move |row| apply_profile(&name, &["font", "size"], Some(json!(row.value().round() as i64)))
-        ));
-        let cursor_now = format!("{:?}", profile.cursor_shape).to_lowercase();
-        let own_cursor = combo("Cursor", &cursor_names, CURSORS.iter().position(|(id, _)| id.to_lowercase() == cursor_now).unwrap_or(0));
-        let name = profile.name.clone();
-        own_cursor.connect_selected_notify(glib::clone!(
-            #[strong]
-            apply_profile,
-            move |row| apply_profile(&name, &["cursorShape"], Some(json!(CURSORS[row.selected() as usize % CURSORS.len()].0)))
-        ));
-        let integration = switch("Shell integration", "Prompts, failed commands and the folder are reported to the terminal", profile.shell_integration);
-        let name = profile.name.clone();
-        integration.connect_active_notify(glib::clone!(
-            #[strong]
-            apply_profile,
-            move |row| apply_profile(&name, &["shellIntegration"], Some(json!(row.is_active())))
-        ));
-        group.add(&command);
-        group.add(&directory);
-        group.add(&own_scheme);
-        group.add(&own_font);
-        group.add(&own_size);
-        group.add(&own_cursor);
-        group.add(&ending);
-        let own_marks = switch("Mark failed commands", "Needs shell integration", profile.mark_failed_commands);
-        let name = profile.name.clone();
-        own_marks.connect_active_notify(glib::clone!(
-            #[strong]
-            apply_profile,
-            move |row| apply_profile(&name, &["markFailedCommands"], Some(json!(row.is_active())))
-        ));
-        let name = profile.name.clone();
-        let own_padding = padding_row(profile.padding, glib::clone!(
-            #[strong]
-            apply_profile,
-            move |value| apply_profile(&name, &["padding"], value)
-        ));
-        group.add(&own_padding);
-        group.add(&integration);
-        group.add(&own_marks);
-        profiles.add(&group);
-    }
+    let fill = profiles_filler(&dialog, &profiles, Rc::new(apply_profile), said.clone(), &default_profile, scheme_rows.clone(), refilling.clone());
+    fill(Then::Nothing);
     dialog.add(&profiles);
 
     // ---- Colours: the schemes, changed in the file ----
@@ -672,6 +559,473 @@ fn padding_row(now: Padding, write: impl Fn(Option<Value>) + 'static) -> adw::En
         }
     });
     row
+}
+
+/// The rows of one profile on the Profiles page, without the buttons that copy or remove it.
+fn profile_group(
+    profile: &Profile,
+    schemes: &[&str],
+    apply_profile: &ApplyProfile,
+    scheme_rows: &Rc<RefCell<Vec<SchemeRow>>>,
+    refilling: &Rc<Cell<bool>>,
+    first: Option<&adw::EntryRow>,
+) -> adw::PreferencesGroup {
+    let combo = |title: &str, choices: &[&str], selected: usize| {
+        let row = adw::ComboRow::builder().title(title).model(&gtk::StringList::new(choices)).build();
+        row.set_selected(selected.min(choices.len().saturating_sub(1)) as u32);
+        row
+    };
+    let switch = |title: &str, subtitle: &str, on: bool| adw::SwitchRow::builder().title(title).subtitle(subtitle).active(on).build();
+    let cursor_names: Vec<&str> = CURSORS.iter().map(|(_, name)| *name).collect();
+    let found = if profile.source.is_some() { "Found on this machine. " } else { "" };
+    let group = adw::PreferencesGroup::builder()
+        .title(profile.name.as_str())
+        .description(format!("{found}What is set here is the profile's own and wins over Appearance."))
+        .build();
+    // A text setting: applied with Enter or the tick, removed from the file when emptied.
+    let text_row = |title: &str, now: &str, key: &'static str| {
+        let row = adw::EntryRow::builder().title(title).text(now).show_apply_button(true).build();
+        let name = profile.name.clone();
+        row.connect_apply(glib::clone!(
+            #[strong]
+            apply_profile,
+            move |row| {
+                let text = row.text();
+                let text = text.trim();
+                apply_profile(&name, &[key], (!text.is_empty()).then(|| json!(text)));
+            }
+        ));
+        row
+    };
+    let command = text_row("Command line (empty: your login shell)", profile.commandline.as_deref().unwrap_or_default(), "commandline");
+    let directory = profile.starting_directory.as_ref().map(|dir| dir.to_string_lossy().into_owned()).unwrap_or_default();
+    let directory = text_row("Starting directory", &directory, "startingDirectory");
+
+    let own_scheme = combo("Colour scheme", schemes, schemes.iter().position(|name| *name == profile.color_scheme).unwrap_or(0));
+    scheme_rows.borrow_mut().push((own_scheme.clone(), Some(profile.name.clone())));
+    let name = profile.name.clone();
+    own_scheme.connect_selected_notify(glib::clone!(
+        #[strong]
+        apply_profile,
+        #[strong]
+        refilling,
+        move |row| {
+            if refilling.get() {
+                return;
+            }
+            if let Some(scheme) = row.selected_item().and_downcast::<gtk::StringObject>() {
+                apply_profile(&name, &["colorScheme"], Some(json!(scheme.string().as_str())));
+            }
+        }
+    ));
+    let endings: Vec<&str> = ENDINGS.iter().map(|(_, title)| *title).collect();
+    let ending_now = match profile.close_on_exit {
+        CloseOnExit::Automatic => 0,
+        CloseOnExit::Always => 1,
+        CloseOnExit::Never => 2,
+    };
+    let ending = combo("When the program ends", &endings, ending_now);
+    let name = profile.name.clone();
+    ending.connect_selected_notify(glib::clone!(
+        #[strong]
+        apply_profile,
+        move |row| apply_profile(&name, &["closeOnExit"], Some(json!(ENDINGS[row.selected() as usize % ENDINGS.len()].0)))
+    ));
+    // The face sits inside "font", which `text_row` cannot reach.
+    let own_font = {
+        let row = adw::EntryRow::builder().title("Font").text(profile.font.face.as_str()).show_apply_button(true).build();
+        let name = profile.name.clone();
+        row.connect_apply(glib::clone!(
+            #[strong]
+            apply_profile,
+            move |row| {
+                let face = row.text();
+                let face = face.trim();
+                apply_profile(&name, &["font", "face"], (!face.is_empty()).then(|| json!(face)));
+            }
+        ));
+        row
+    };
+    let own_size = adw::SpinRow::builder()
+        .title("Font size")
+        .adjustment(&gtk::Adjustment::new(profile.font.size, 6.0, 72.0, 1.0, 4.0, 0.0))
+        .digits(0)
+        .build();
+    let name = profile.name.clone();
+    own_size.connect_value_notify(glib::clone!(
+        #[strong]
+        apply_profile,
+        move |row| apply_profile(&name, &["font", "size"], Some(json!(row.value().round() as i64)))
+    ));
+    let cursor_now = format!("{:?}", profile.cursor_shape).to_lowercase();
+    let own_cursor = combo("Cursor", &cursor_names, CURSORS.iter().position(|(id, _)| id.to_lowercase() == cursor_now).unwrap_or(0));
+    let name = profile.name.clone();
+    own_cursor.connect_selected_notify(glib::clone!(
+        #[strong]
+        apply_profile,
+        move |row| apply_profile(&name, &["cursorShape"], Some(json!(CURSORS[row.selected() as usize % CURSORS.len()].0)))
+    ));
+    let integration = switch("Shell integration", "Prompts, failed commands and the folder are reported to the terminal", profile.shell_integration);
+    let name = profile.name.clone();
+    integration.connect_active_notify(glib::clone!(
+        #[strong]
+        apply_profile,
+        move |row| apply_profile(&name, &["shellIntegration"], Some(json!(row.is_active())))
+    ));
+    if let Some(first) = first {
+        group.add(first);
+    }
+    group.add(&command);
+    group.add(&directory);
+    group.add(&own_scheme);
+    group.add(&own_font);
+    group.add(&own_size);
+    group.add(&own_cursor);
+    group.add(&ending);
+    let own_marks = switch("Mark failed commands", "Needs shell integration", profile.mark_failed_commands);
+    let name = profile.name.clone();
+    own_marks.connect_active_notify(glib::clone!(
+        #[strong]
+        apply_profile,
+        move |row| apply_profile(&name, &["markFailedCommands"], Some(json!(row.is_active())))
+    ));
+    let name = profile.name.clone();
+    let own_padding = padding_row(profile.padding, glib::clone!(
+        #[strong]
+        apply_profile,
+        move |value| apply_profile(&name, &["padding"], value)
+    ));
+    group.add(&own_padding);
+    group.add(&integration);
+    group.add(&own_marks);
+    group
+}
+
+/// What fills the Profiles page, from the settings file as it is now: a row to add a profile,
+/// a group for each profile with buttons to copy, delete or hide it, and the hidden ones. It is
+/// called again whenever a profile comes or goes, with the name of one to put the keyboard in.
+fn profiles_filler(
+    over: &adw::PreferencesDialog,
+    page: &adw::PreferencesPage,
+    apply_profile: ApplyProfile,
+    said: impl Fn(Result<(), String>) + Clone + 'static,
+    default_row: &adw::ComboRow,
+    scheme_rows: Rc<RefCell<Vec<SchemeRow>>>,
+    refilling: Rc<Cell<bool>>,
+) -> Rc<dyn Fn(Then)> {
+    let groups: Rc<RefCell<Vec<adw::PreferencesGroup>>> = Rc::default();
+    // The filler itself, for the buttons it makes; weak, so that the page does not keep itself.
+    let slot: Rc<RefCell<FillerRef>> = Rc::new(RefCell::new(std::rc::Weak::<Box<dyn Fn(Then)>>::new()));
+    let again = {
+        let slot = slot.clone();
+        move |then: Then| {
+            let fill = slot.borrow().upgrade();
+            if let Some(fill) = fill {
+                fill(then);
+            }
+        }
+    };
+    let over = over.downgrade();
+    let owner = page.clone();
+    let page = page.downgrade();
+    let default_row = default_row.downgrade();
+    let fill: Rc<dyn Fn(Then)> = Rc::new(move |then: Then| {
+        let (Some(over), Some(page), Some(default_row)) = (over.upgrade(), page.upgrade(), default_row.upgrade()) else { return };
+        let now = Settings::load();
+        for group in groups.borrow_mut().drain(..) {
+            page.remove(&group);
+        }
+        scheme_rows.borrow_mut().retain(|(_, profile)| profile.is_none());
+        let taken: Vec<String> = now.profiles.iter().chain(&now.hidden_profiles).map(|p| p.name.clone()).collect();
+        let schemes: Vec<&str> = now.schemes.iter().map(|s| s.name.as_str()).collect();
+        let mut focus_row: Option<gtk::Widget> = None;
+
+        // A new profile runs the login shell until it is given a command line.
+        let top = adw::PreferencesGroup::new();
+        let add = adw::ActionRow::builder().title("New profile").subtitle("Runs your login shell until you give it a command line").build();
+        let add_button = gtk::Button::builder().label("Add").valign(gtk::Align::Center).build();
+        add.add_suffix(&add_button);
+        add.set_activatable_widget(Some(&add_button));
+        top.add(&add);
+        add_button.connect_clicked(glib::clone!(
+            #[strong]
+            said,
+            #[strong]
+            again,
+            #[strong]
+            taken,
+            move |_| {
+                let name = free_name("New profile", &taken, |n| if n == 1 { "New profile".into() } else { format!("New profile {n}") });
+                let mut entry = serde_json::Map::new();
+                entry.insert("name".into(), json!(name));
+                entry.insert("guid".into(), json!(st_settings::new_guid()));
+                let written = write_with(|text| st_settings::edit::add_profile(text, &entry));
+                let ok = written.is_ok();
+                said(written);
+                if ok {
+                    again(Then::Profile(name));
+                }
+            }
+        ));
+        page.add(&top);
+        groups.borrow_mut().push(top);
+
+        // Hidden profiles, to show again: few, and near the top, where they are seen.
+        if !now.hidden_profiles.is_empty() {
+            let hidden = adw::PreferencesGroup::builder().title("Hidden profiles").description("Not in the new-tab menu").build();
+            for profile in &now.hidden_profiles {
+                let row = adw::ActionRow::builder().title(profile.name.as_str()).build();
+                let show = gtk::Button::builder().label("Show").valign(gtk::Align::Center).build();
+                row.add_suffix(&show);
+                let profile = profile.clone();
+                show.connect_clicked(glib::clone!(
+                    #[strong]
+                    said,
+                    #[strong]
+                    again,
+                    move |_| {
+                        let written = write_with(|text| st_settings::edit::show_profile(text, &profile));
+                        let ok = written.is_ok();
+                        said(written);
+                        if ok {
+                            again(Then::Top);
+                        }
+                    }
+                ));
+                hidden.add(&row);
+            }
+            page.add(&hidden);
+            groups.borrow_mut().push(hidden);
+        }
+
+        for (index, profile) in now.profiles.iter().enumerate() {
+            let own = profile.source.is_none();
+            // A profile of the user's own can be renamed; a found one is known by its name.
+            let rename = own.then(|| adw::EntryRow::builder().title("Name").text(profile.name.as_str()).show_apply_button(true).build());
+            let group = profile_group(profile, &schemes, &apply_profile, &scheme_rows, &refilling, rename.as_ref());
+            let is_default = index == now.default_profile;
+            let buttons = gtk::Box::builder().spacing(6).valign(gtk::Align::Center).build();
+            let duplicate = gtk::Button::builder().label("Duplicate").build();
+            buttons.append(&duplicate);
+            let name = profile.name.clone();
+            duplicate.connect_clicked(glib::clone!(
+                #[strong]
+                said,
+                #[strong]
+                again,
+                #[strong]
+                taken,
+                move |_| {
+                    let copy = free_name(&name, &taken, |n| if n == 1 { format!("{name} (copy)") } else { format!("{name} (copy {n})") });
+                    // The profile as it is now, should the file have changed since the page was filled.
+                    let Some(from) = Settings::load().profiles.into_iter().find(|p| p.name == name) else { return };
+                    let written = write_with(|text| st_settings::edit::duplicate_profile(text, &from, &copy, &st_settings::new_guid()));
+                    let ok = written.is_ok();
+                    said(written);
+                    if ok {
+                        again(Then::Profile(copy));
+                    }
+                }
+            ));
+            // A profile found on this machine would be found again: it is hidden instead.
+            let remove = gtk::Button::builder().label(if own { "Delete" } else { "Hide" }).build();
+            if own {
+                remove.add_css_class("destructive-action");
+            }
+            if is_default {
+                remove.set_sensitive(false);
+                buttons.set_tooltip_text(Some("New tabs use this profile: choose another default profile first"));
+            }
+            buttons.append(&remove);
+            group.set_header_suffix(Some(&buttons));
+            let name = profile.name.clone();
+            remove.connect_clicked(glib::clone!(
+                #[weak]
+                over,
+                #[strong]
+                said,
+                #[strong]
+                again,
+                move |_| {
+                    if !own {
+                        let written = write_with(|text| st_settings::edit::set_in_profile(text, &name, &["hidden"], Some(&json!(true))));
+                        let ok = written.is_ok();
+                        said(written);
+                        if ok {
+                            again(Then::Top);
+                        }
+                        return;
+                    }
+                    let ask = adw::AlertDialog::builder()
+                        .heading(format!("Delete “{name}”?"))
+                        .body("Its settings are taken out of settings.json.")
+                        .close_response("cancel")
+                        .build();
+                    ask.add_response("cancel", "Cancel");
+                    ask.add_response("delete", "Delete");
+                    ask.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+                    let deleted = Rc::new(Cell::new(false));
+                    ask.connect_response(
+                        None,
+                        glib::clone!(
+                            #[strong]
+                            name,
+                            #[strong]
+                            said,
+                            #[strong]
+                            deleted,
+                            move |_, response| {
+                                if response != "delete" {
+                                    return;
+                                }
+                                let written = write_with(|text| st_settings::edit::remove_profile(text, &name));
+                                deleted.set(written.is_ok());
+                                said(written);
+                            }
+                        ),
+                    );
+                    // Filled again once the question has gone: it gives the keyboard back to the
+                    // button that asked it, which goes with its profile, leaving none.
+                    ask.connect_closed(glib::clone!(
+                        #[strong]
+                        again,
+                        move |_| {
+                            if deleted.get() {
+                                again(Then::Top);
+                            }
+                        }
+                    ));
+                    ask.present(Some(&over));
+                }
+            ));
+
+            if let Some(rename) = rename {
+                let name = profile.name.clone();
+                rename.connect_apply(glib::clone!(
+                    #[strong]
+                    said,
+                    #[strong]
+                    again,
+                    #[strong]
+                    taken,
+                    move |row| {
+                        let new = row.text().trim().to_string();
+                        if new == name {
+                            return;
+                        }
+                        if taken.contains(&new) {
+                            said(Err(format!("there is already a profile called “{new}”")));
+                            return;
+                        }
+                        let written = write_with(|text| st_settings::edit::rename_profile(text, &name, &new));
+                        let ok = written.is_ok();
+                        said(written);
+                        if ok {
+                            again(Then::Profile(new));
+                        }
+                    }
+                ));
+                if matches!(&then, Then::Profile(name) if *name == profile.name) {
+                    focus_row = Some(rename.upcast());
+                }
+            }
+            page.add(&group);
+            groups.borrow_mut().push(group);
+        }
+
+
+        // The default profile's list on the General page has the same profiles.
+        let names: Vec<&str> = now.profiles.iter().map(|p| p.name.as_str()).collect();
+        refilling.set(true);
+        default_row.set_model(Some(&gtk::StringList::new(&names)));
+        default_row.set_selected(now.default_profile as u32);
+        refilling.set(false);
+
+        // The keyboard goes to the profile just made or renamed, which brings it into view.
+        match (then, focus_row) {
+            // A row that is not on the screen yet cannot take the keyboard: it does once it is.
+            (Then::Profile(_), Some(row)) if row.is_mapped() => {
+                row.grab_focus();
+                scroll_to(&row);
+            }
+            (Then::Profile(_), Some(row)) => {
+                let handler: Rc<Cell<Option<glib::SignalHandlerId>>> = Rc::default();
+                let id = row.connect_map(glib::clone!(
+                    #[strong]
+                    handler,
+                    move |row| {
+                        row.grab_focus();
+                        scroll_to(row);
+                        if let Some(id) = handler.take() {
+                            row.disconnect(id);
+                        }
+                    }
+                ));
+                handler.set(Some(id));
+            }
+            // The button that had the keyboard is gone with its group.
+            (Then::Top | Then::Profile(_), _) => {
+                add_button.grab_focus();
+                scroll_to(&add_button);
+            }
+            (Then::Nothing, _) => {}
+        }
+    });
+    *slot.borrow_mut() = Rc::downgrade(&fill);
+    // The page keeps it for as long as it lives.
+    let keep = fill.clone();
+    owner.connect_destroy(move |_| {
+        let _ = &keep;
+    });
+    fill
+}
+
+/// Write one setting of the profile of that name.
+type ApplyProfile = Rc<dyn Fn(&str, &[&str], Option<Value>)>;
+/// The filler of the Profiles page, as the buttons it makes hold it.
+type FillerRef = std::rc::Weak<dyn Fn(Then)>;
+
+/// What to do once the Profiles page is filled again.
+enum Then {
+    Nothing,
+    /// Put the keyboard in this profile's name, bringing it into view.
+    Profile(String),
+    /// Put the keyboard on the row that adds a profile.
+    Top,
+}
+
+/// Scroll the page `widget` is on so that its group, title and buttons included, shows at the
+/// top (the page does not follow the keyboard by itself). A page just filled takes a few frames
+/// to settle, the rows finding their heights, so this is done on each frame until where the
+/// group is stops changing (or for half a second at most).
+fn scroll_to(widget: &impl IsA<gtk::Widget>) {
+    let widget = widget.as_ref().clone();
+    let widget = widget.ancestor(adw::PreferencesGroup::static_type()).unwrap_or(widget);
+    let frames = Cell::new(0);
+    let last = Cell::new(f64::NAN);
+    widget.add_tick_callback(move |widget, _| {
+        frames.set(frames.get() + 1);
+        let Some(scrolled) = widget.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>() else {
+            return glib::ControlFlow::Break;
+        };
+        let at = scrolled.child().and_then(|content| widget.compute_point(&content, &gtk::graphene::Point::zero()));
+        let (Some(at), true) = (at, widget.height() > 0) else {
+            // Not laid out yet: it has no place on the page to scroll to.
+            return if frames.get() < 30 { glib::ControlFlow::Continue } else { glib::ControlFlow::Break };
+        };
+        let adjustment = scrolled.vadjustment();
+        // Where it is in the scrolled view, which shows the page from `value` down.
+        let wanted = (adjustment.value() + f64::from(at.y()) - 12.0).max(0.0);
+        adjustment.set_value(wanted);
+        let settled = wanted == last.get() && wanted <= adjustment.upper() - adjustment.page_size();
+        last.set(wanted);
+        if settled || frames.get() >= 30 { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
+    });
+}
+
+/// The first of `candidates` (1, 2, ...) not among `taken`.
+fn free_name(_base: &str, taken: &[String], candidate: impl Fn(usize) -> String) -> String {
+    (1..).map(candidate).find(|name| !taken.contains(name)).expect("some number is free")
 }
 
 /// A row that chooses a scheme, with the profile it is for (`None`: the defaults).
