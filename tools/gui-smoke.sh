@@ -179,6 +179,21 @@ x type "cd ~/smoke-dir" key Return sleep 0.6
 check "a tab whose program sets no title is named by its folder, as it changes" sh -c "'$bin/stctl' --json list-tabs | grep -q '\"title\": *\"smoke-dir\"'"
 x type "cd" key Return sleep 0.4
 
+# ---- the kitty keyboard protocol: every key as an escape code, with releases ----
+cat > "$work/keys.py" <<'PY'
+import os, select, sys, termios, time, tty
+fd = sys.stdin.fileno(); before = termios.tcgetattr(fd); tty.setraw(fd)
+os.write(1, b"\x1b[>11u")  # disambiguate (1), event types (2), all keys as escape codes (8)
+got, end = b"", time.time() + 4
+while time.time() < end:
+    if select.select([fd], [], [], 0.1)[0]:
+        got += os.read(fd, 256)
+os.write(1, b"\x1b[<u"); termios.tcsetattr(fd, termios.TCSADRAIN, before)
+open(sys.argv[1], "w").write(repr(got))
+PY
+x type "python3 -I $work/keys.py $work/keys.out" key Return sleep 1 key a sleep 0.2 key shift+a sleep 0.2 key ctrl+a sleep 4.5
+check "kitty keyboard: keys as escape codes, presses and releases, Shift and Ctrl" sh -c "for want in '[97u' '[97;1:3u' '[97;2u' '[97;2:3u' '[97;5u' '[97;5:3u'; do grep -qF \"\$want\" '$work/keys.out' || exit 1; done"
+
 # ---- selection, clipboard, clearing ----
 x type "echo out-one; echo out-two" key Return sleep 0.5 key ctrl+shift+o sleep 0.3 key ctrl+shift+c sleep 0.3
 check "Ctrl+Shift+O selects the last command's output" is "$(DISPLAY=:$n xclip -o -selection clipboard)" "$(printf 'out-one\nout-two')"

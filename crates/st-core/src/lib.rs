@@ -243,6 +243,42 @@ pub struct Frame {
     pub cursor_color: Rgb,
 }
 
+/// `CSI key[:shifted] ; modifiers[:event] [; text] u` for a printable key, as the kitty
+/// keyboard protocol's specification describes it. The key is its unshifted form; without the
+/// keyboard layout at hand, that is the lower case of a letter and the character itself
+/// otherwise.
+fn kitty_char_sequence(c: char, mods: Modifiers, action: KeyAction, flags: wezterm_input_types::KittyKeyboardFlags) -> String {
+    use wezterm_input_types::KittyKeyboardFlags as Flags;
+    let mut lower = c.to_lowercase();
+    let base = match (lower.next(), lower.next()) {
+        (Some(single), None) if mods.shift => single,
+        _ => c,
+    };
+    let mut out = format!("\x1b[{}", base as u32);
+    if flags.contains(Flags::REPORT_ALTERNATE_KEYS) && mods.shift && base != c {
+        out.push_str(&format!(":{}", c as u32));
+    }
+    let modifiers = 1 + u32::from(mods.shift) + 2 * u32::from(mods.alt) + 4 * u32::from(mods.ctrl);
+    let event = match action {
+        KeyAction::Press => None,
+        KeyAction::Repeat => Some(2),
+        KeyAction::Release => Some(3),
+    };
+    let text = (flags.contains(Flags::REPORT_ASSOCIATED_TEXT) && action != KeyAction::Release && !mods.ctrl && !mods.alt)
+        .then_some(c as u32);
+    if modifiers > 1 || event.is_some() || text.is_some() {
+        out.push_str(&format!(";{modifiers}"));
+        if let Some(event) = event {
+            out.push_str(&format!(":{event}"));
+        }
+    }
+    if let Some(text) = text {
+        out.push_str(&format!(";{text}"));
+    }
+    out.push('u');
+    out
+}
+
 /// A key, independent of any GUI toolkit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
@@ -263,6 +299,16 @@ pub enum Key {
     PageDown,
     /// F1 is `Function(1)`.
     Function(u8),
+}
+
+/// What happened to a key: only presses reach a program unless it asked for more (the kitty
+/// keyboard protocol's "report event types").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyAction {
+    Press,
+    /// Held down, so the keyboard repeats it.
+    Repeat,
+    Release,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1041,8 +1087,70 @@ impl Emulator {
         Some((Point { row: at.row, col: cells[first].0 }, Point { row: at.row, col: end_col }))
     }
 
-    /// Send a key press to the program, encoded for the modes it has enabled.
+    /// Send a key press to the program, encoded for the modes it has enabled. For a printable
+    /// key, `key` is the character it typed (shifted already) and `mods.shift` says whether Shift
+    /// was held, which only the kitty keyboard protocol reports.
     pub fn key_down(&mut self, key: Key, mods: Modifiers) {
+        self.key_event(key, mods, KeyAction::Press);
+    }
+
+    /// A key pressed, repeated or released. Repeats and releases reach only a program that asked
+    /// for them (kitty keyboard protocol, flag 2); elsewhere a repeat is a press and a release
+    /// is nothing.
+    pub fn key_event(&mut self, key: Key, mods: Modifiers, action: KeyAction) {
+        use wezterm_input_types::KittyKeyboardFlags as Flags;
+        let kitty = match self.term.get_keyboard_encoding() {
+            termwiz::input::KeyboardEncoding::Kitty(flags) => Some(flags),
+            _ => None,
+        };
+        let events = kitty.is_some_and(|flags| flags.contains(Flags::REPORT_EVENT_TYPES));
+        let action = match action {
+            KeyAction::Repeat if !events => KeyAction::Press,
+            KeyAction::Release if !events => return,
+            action => action,
+        };
+        if let (Some(flags), Key::Char(c)) = (kitty, key) {
+            return self.kitty_char(c, mods, action, flags);
+        }
+        if action == KeyAction::Release {
+            // Enter, Tab and Backspace stay as they always were unless every key is to be
+            // reported as an escape code; then their releases are reported too.
+            let all = kitty.is_some_and(|flags| flags.contains(Flags::REPORT_ALL_KEYS_AS_ESCAPE_CODES));
+            if !all && matches!(key, Key::Enter | Key::Tab | Key::Backspace) {
+                return;
+            }
+        }
+        // Shift is part of a printable key's character already.
+        let mods = match key {
+            Key::Char(_) => Modifiers { shift: false, ..mods },
+            _ => mods,
+        };
+        self.key_code(key, mods, action);
+    }
+
+    /// A printable key in the kitty keyboard protocol, written from its specification: text as
+    /// it is while it can be told apart (no Ctrl or Alt) and the program did not ask for every
+    /// key as an escape code; otherwise `CSI key[:shifted] ; modifiers[:event] [; text] u`,
+    /// with the key's unshifted form.
+    fn kitty_char(&mut self, c: char, mods: Modifiers, action: KeyAction, flags: wezterm_input_types::KittyKeyboardFlags) {
+        use wezterm_input_types::KittyKeyboardFlags as Flags;
+        let plain = !mods.ctrl && !mods.alt;
+        if plain && !flags.contains(Flags::REPORT_ALL_KEYS_AS_ESCAPE_CODES) {
+            // Text has no release to report.
+            if action != KeyAction::Release {
+                let mut buf = [0; 4];
+                self.to_program.write_all(c.encode_utf8(&mut buf).as_bytes()).ok();
+                self.to_program.flush().ok();
+            }
+            return;
+        }
+        let sequence = kitty_char_sequence(c, mods, action, flags);
+        self.to_program.write_all(sequence.as_bytes()).ok();
+        self.to_program.flush().ok();
+    }
+
+    /// Any key but a printable one, in the encoding the program asked for.
+    fn key_code(&mut self, key: Key, mods: Modifiers, action: KeyAction) {
         let code = match key {
             Key::Char(c) => KeyCode::Char(c),
             Key::Enter => KeyCode::Char('\r'),
@@ -1092,8 +1200,8 @@ impl Emulator {
                 key,
                 modifiers,
                 leds: input::KeyboardLedStatus::empty(),
-                repeat_count: 1,
-                key_is_down: true,
+                repeat_count: if action == KeyAction::Repeat { 2 } else { 1 },
+                key_is_down: action != KeyAction::Release,
                 raw: None,
             };
             let encoded = event.encode_kitty(flags);
@@ -1109,6 +1217,19 @@ impl Emulator {
 
     /// Send text that was typed through an input method or compose sequence.
     pub fn type_text(&mut self, text: &str) {
+        use wezterm_input_types::KittyKeyboardFlags as Flags;
+        if let termwiz::input::KeyboardEncoding::Kitty(flags) = self.term.get_keyboard_encoding()
+            && flags.contains(Flags::REPORT_ALL_KEYS_AS_ESCAPE_CODES)
+        {
+            // A program that wants every key as an escape code gets typed text as keys: each
+            // character pressed (with Shift if it is a capital) and, if it asked, released.
+            for c in text.chars() {
+                let mods = Modifiers { shift: c.is_uppercase(), ..Modifiers::default() };
+                self.key_event(Key::Char(c), mods, KeyAction::Press);
+                self.key_event(Key::Char(c), mods, KeyAction::Release);
+            }
+            return;
+        }
         for c in text.chars() {
             self.term.key_down(KeyCode::Char(c), KeyModifiers::NONE).ok();
         }
@@ -1384,6 +1505,58 @@ mod tests {
         e.feed(b"\x1b[<u");
         e.key_down(Key::Char('i'), ctrl);
         assert_eq!(sent(&rx), b"\t");
+    }
+
+    #[test]
+    fn kitty_releases_repeats_and_every_key_as_an_escape_code() {
+        let (mut e, rx) = emu_with_replies();
+        let nothing_sent = |rx: &std::sync::mpsc::Receiver<Vec<u8>>| rx.recv_timeout(std::time::Duration::from_millis(100)).is_err();
+        let shift = Modifiers { shift: true, ..Default::default() };
+        let ctrl_shift = Modifiers { shift: true, ctrl: true, ..Default::default() };
+        // Without the protocol a release is nothing and a repeat is a press.
+        e.key_event(Key::Char('a'), Modifiers::default(), KeyAction::Release);
+        e.key_event(Key::Char('a'), Modifiers::default(), KeyAction::Repeat);
+        assert_eq!(sent(&rx), b"a");
+        // Shift is in a printable key's character already; the classic encoding adds nothing.
+        e.key_down(Key::Char('A'), shift);
+        assert_eq!(sent(&rx), b"A");
+
+        // Disambiguate: text stays text; Ctrl+Shift+I is the key i with both modifiers.
+        e.feed(b"\x1b[>1u");
+        e.key_down(Key::Char('A'), shift);
+        assert_eq!(sent(&rx), b"A");
+        e.key_down(Key::Char('I'), ctrl_shift);
+        assert_eq!(sent(&rx), b"\x1b[105;6u");
+        e.key_event(Key::Up, Modifiers::default(), KeyAction::Release);
+        assert!(nothing_sent(&rx), "no releases without flag 2");
+
+        // Disambiguate and event types: a release of a text key is still nothing (it is text),
+        // but other keys' repeats and releases are reported.
+        e.feed(b"\x1b[=3u");
+        e.key_event(Key::Char('a'), Modifiers::default(), KeyAction::Release);
+        assert!(nothing_sent(&rx));
+        e.key_event(Key::Up, Modifiers::default(), KeyAction::Release);
+        assert_eq!(sent(&rx), b"\x1b[1;1:3A");
+        e.key_event(Key::Enter, Modifiers::default(), KeyAction::Release);
+        assert!(nothing_sent(&rx), "Enter keeps its legacy form without flag 8");
+        e.key_event(Key::Char('i'), Modifiers { ctrl: true, ..Default::default() }, KeyAction::Repeat);
+        assert_eq!(sent(&rx), b"\x1b[105;5:2u");
+
+        // Every key as an escape code (8), with event types (2), alternate keys (4) and text (16).
+        e.feed(b"\x1b[=31u");
+        e.key_down(Key::Char('a'), Modifiers::default());
+        assert_eq!(sent(&rx), b"\x1b[97;1;97u");
+        e.key_down(Key::Char('A'), shift);
+        assert_eq!(sent(&rx), b"\x1b[97:65;2;65u");
+        e.key_event(Key::Char('A'), shift, KeyAction::Release);
+        assert_eq!(sent(&rx), b"\x1b[97:65;2:3u");
+        // Typed through an input method, a capital is a press and a release of Shift+a.
+        e.type_text("B");
+        assert_eq!(sent(&rx), b"\x1b[98:66;2;66u\x1b[98:66;2:3u");
+        // Only flag 8: the plainest form.
+        e.feed(b"\x1b[=8u");
+        e.key_down(Key::Char('a'), Modifiers::default());
+        assert_eq!(sent(&rx), b"\x1b[97u");
     }
 
     #[test]
@@ -1730,3 +1903,4 @@ mod tests {
         assert_eq!(emulator.row_text(0), "text");
     }
 }
+

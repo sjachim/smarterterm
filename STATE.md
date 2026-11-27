@@ -25,7 +25,7 @@ and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode; also f
 pane, locally or over `ssh -t`) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-429 tests and the 109 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+430 tests and the 110 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -62,8 +62,7 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
    (sidebar), per-tab "keep running" as upstream has it, what to show for a session another window took,
    images in snapshots (spike D's open questions). Done 2026-11-27: signal handling and a peer check in
    `sthost`.
-   Then M3 leftovers (kitty keyboard: key releases and Shift with letters; not known to break any
-   program) and what `?task` in the palette lacks against upstream: the pane's contents as context
+   Then what `?task` in the palette lacks against upstream: the pane's contents as context
    (see `docs/OPEN-QUESTIONS.md`), Copilot and OpenCode (their way of taking a first prompt was not checked).
 6. M1 leftovers, none blocking: animated images. Done 2026-11-27: box-drawing and block characters
    drawn as shapes (`st-gtk/src/boxdraw.rs`); a character laid out alone is centred in its cells.
@@ -154,8 +153,11 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Speed is only meaningful in the release build: `seq 1 3000000` takes 86 s in a debug build and 1.7 s in
   release (the emulator is some 50 times slower unoptimised). The scratch harness and `gui-smoke.sh` use
   debug by default; `PROFILE=release tools/gui-smoke.sh` for anything about speed.
-- The engine keeps the kitty keyboard flags a program sets but does not encode keys for them: `Emulator::key_down`
-  does, with `wezterm_input_types::KeyEvent::encode_kitty`, writing through the same shared writer as the engine.
+- The engine keeps the kitty keyboard flags a program sets but does not encode keys for them: `Emulator::key_event`
+  does, with `wezterm_input_types::KeyEvent::encode_kitty` for keys other than printable ones, and with our own
+  `kitty_char_sequence` (written from the spec) for printable keys, because `encode_kitty` sends letters as text even
+  with flag 8 and reports releases of text keys without it. The widget keeps keys held by hardware keycode (a
+  release's keyval depends on the modifiers still held) and forgets them when the focus leaves.
 - A hosted pane's backend must go inert once its session has ended or been taken over (`ours` flag in
   `hosted.rs`): the pane's normal close path calls `kill`, which would otherwise end a session that another
   window now shows. Window close calls `release`, not `kill`.
@@ -354,6 +356,9 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
   `--read-only` drops the last three. Checked with `gemma4:26b` in the app: a file question answered by
   reading the file, a git question by one allowed `git status`. `stctl` no longer panics when its reader
   goes away (SIGPIPE back to the default). Smoke: 4 checks (95).
+- 2026-11-27 The kitty keyboard protocol complete for our keys: repeats and releases (flag 2), every key as an
+  escape code (8, typed text included), alternate keys (4) and associated text (16) for printable keys; Shift
+  reported with letters. Not reported: modifier keys on their own (kitty's 57441 and on). Test and smoke check.
 - 2026-11-27 `sthost`: SIGTERM, SIGINT and SIGHUP end the program (as Kill does) and remove the socket
   (handlers write to a CLOEXEC self-pipe, so the program keeps default handling after exec); a
   connection from another user is dropped (`SO_PEERCRED`). 3 tests.

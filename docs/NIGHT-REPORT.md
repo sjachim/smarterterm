@@ -33,6 +33,12 @@ You said to carry on without you.
   program and removes its socket; before, the socket was left behind. It also drops a connection
   from another user (`SO_PEERCRED`), on top of the socket's file modes. These were open points from
   spike D. 3 new tests, including one that the program under the host still ends on SIGTERM as usual.
+- **The kitty keyboard protocol is complete for our keys** (an M3 leftover): programs that ask get key
+  repeats and releases, every key as an escape code (typed text included), the shifted key and the
+  text with it, and Shift with letters. Written from the protocol's specification, because WezTerm's
+  encoder, which we use for the other keys, sends letters as plain text even when asked for escape
+  codes. Not reported: modifier keys pressed on their own. Checked by a unit test and a smoke check,
+  in which a small program reads `a`, Shift+A and Ctrl+A in raw mode with flags 1+2+8.
 - **Known, cosmetic**: the local model's command card shows the command's reason twice (the
   helper draws it both as the command's output preview and as its text). Left for now.
 - **The smoke test's permission-card check** failed twice in a row and then passed. The card was

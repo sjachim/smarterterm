@@ -19,7 +19,7 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, gsk, pango};
 
-use st_core::{Emulator, GridSize, Key, Modifiers, MouseAction, MouseButton, Point, Request};
+use st_core::{Emulator, GridSize, Key, KeyAction, Modifiers, MouseAction, MouseButton, Point, Request};
 pub use st_core::FailedCommand;
 pub use st_core::{CursorShape, Options as EmulatorOptions, Palette, ProgramState, ProgramStatus, Rgb, SearchQuery};
 use st_core::{Match, SEARCH_MATCH_LIMIT};
@@ -300,6 +300,11 @@ mod imp {
         /// For a terminal whose output is handed over ([`super::TerminalView::feed_output`]):
         /// what finds control-mode clients in it, and where their protocol goes. A terminal of
         /// its own program does this on its reading thread instead.
+        /// Keys whose press went to the program and that are still down: a press of one of
+        /// them again is the keyboard repeating it, and only their releases are passed on.
+        /// By hardware keycode, with the key the press was: the keyval of a release depends
+        /// on the modifiers still held (Shift let go first turns `A` into `a`).
+        pub(super) keys_down: RefCell<HashMap<u32, Key>>,
         pub(super) fed_gate: RefCell<Gate>,
         pub(super) fed_client: RefCell<Option<std::io::PipeWriter>>,
     }
@@ -360,6 +365,7 @@ mod imp {
                 switch: Arc::new(Switch::default()),
                 control: Cell::new(false),
                 on_control: RefCell::new(None),
+                keys_down: RefCell::default(),
                 fed_gate: RefCell::new(Gate::new()),
                 fed_client: RefCell::new(None),
             }
@@ -489,6 +495,44 @@ fn pty_geometry(rows: usize, cols: usize, m: CellMetrics) -> PtyGeometry {
         pixel_width: clamp(cols as f32 * m.width),
         pixel_height: clamp(rows as f32 * m.height),
     }
+}
+
+/// The key a keyval stands for, if it is one a program is sent: not a modifier on its own, a
+/// dead key or a media key.
+fn key_for(keyval: gdk::Key) -> Option<Key> {
+    Some(match keyval {
+        gdk::Key::Return | gdk::Key::KP_Enter => Key::Enter,
+        gdk::Key::Tab | gdk::Key::ISO_Left_Tab | gdk::Key::KP_Tab => Key::Tab,
+        gdk::Key::BackSpace => Key::Backspace,
+        gdk::Key::Escape => Key::Escape,
+        gdk::Key::Delete | gdk::Key::KP_Delete => Key::Delete,
+        gdk::Key::Insert | gdk::Key::KP_Insert => Key::Insert,
+        gdk::Key::Up | gdk::Key::KP_Up => Key::Up,
+        gdk::Key::Down | gdk::Key::KP_Down => Key::Down,
+        gdk::Key::Left | gdk::Key::KP_Left => Key::Left,
+        gdk::Key::Right | gdk::Key::KP_Right => Key::Right,
+        gdk::Key::Home | gdk::Key::KP_Home => Key::Home,
+        gdk::Key::End | gdk::Key::KP_End => Key::End,
+        gdk::Key::Page_Up | gdk::Key::KP_Page_Up => Key::PageUp,
+        gdk::Key::Page_Down | gdk::Key::KP_Page_Down => Key::PageDown,
+        gdk::Key::F1 => Key::Function(1),
+        gdk::Key::F2 => Key::Function(2),
+        gdk::Key::F3 => Key::Function(3),
+        gdk::Key::F4 => Key::Function(4),
+        gdk::Key::F5 => Key::Function(5),
+        gdk::Key::F6 => Key::Function(6),
+        gdk::Key::F7 => Key::Function(7),
+        gdk::Key::F8 => Key::Function(8),
+        gdk::Key::F9 => Key::Function(9),
+        gdk::Key::F10 => Key::Function(10),
+        gdk::Key::F11 => Key::Function(11),
+        gdk::Key::F12 => Key::Function(12),
+        other => match other.to_unicode() {
+            Some(c) if !c.is_control() => Key::Char(c),
+            // Modifier keys on their own, dead keys, media keys.
+            _ => return None,
+        },
+    })
 }
 
 fn modifiers(state: gdk::ModifierType) -> Modifiers {
@@ -1499,7 +1543,12 @@ impl TerminalView {
             self,
             #[upgrade_or]
             glib::Propagation::Proceed,
-            move |_, keyval, _, state| view.key_pressed(keyval, state)
+            move |_, keyval, keycode, state| view.key_pressed(keyval, keycode, state)
+        ));
+        keys.connect_key_released(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_, _, keycode, state| view.key_released(keycode, state)
         ));
         self.add_controller(keys);
 
@@ -1621,6 +1670,8 @@ impl TerminalView {
         let imp = self.imp();
         imp.focused.set(focused);
         imp.blink_visible.set(true);
+        // Keys held while the focus goes elsewhere are let go there, out of our sight.
+        imp.keys_down.borrow_mut().clear();
         if focused {
             imp.im.focus_in();
             if let Some(f) = imp.on_focus.borrow().as_ref() {
@@ -1996,7 +2047,7 @@ impl TerminalView {
     /// Keys the input method did not turn into text: editing and function keys, and anything
     /// with Ctrl or Alt. Everything goes to the program: shortcuts such as copy and paste are
     /// the application's business, which sees keys first and calls the methods above.
-    fn key_pressed(&self, keyval: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {
+    fn key_pressed(&self, keyval: gdk::Key, keycode: u32, state: gdk::ModifierType) -> glib::Propagation {
         let mods = modifiers(state);
         // Nothing is listening any more: the only keys that mean something dismiss the pane.
         if self.imp().ended.get() {
@@ -2016,48 +2067,24 @@ impl TerminalView {
             return glib::Propagation::Stop;
         }
 
-        let key = match keyval {
-            gdk::Key::Return | gdk::Key::KP_Enter => Key::Enter,
-            gdk::Key::Tab | gdk::Key::ISO_Left_Tab | gdk::Key::KP_Tab => Key::Tab,
-            gdk::Key::BackSpace => Key::Backspace,
-            gdk::Key::Escape => Key::Escape,
-            gdk::Key::Delete | gdk::Key::KP_Delete => Key::Delete,
-            gdk::Key::Insert | gdk::Key::KP_Insert => Key::Insert,
-            gdk::Key::Up | gdk::Key::KP_Up => Key::Up,
-            gdk::Key::Down | gdk::Key::KP_Down => Key::Down,
-            gdk::Key::Left | gdk::Key::KP_Left => Key::Left,
-            gdk::Key::Right | gdk::Key::KP_Right => Key::Right,
-            gdk::Key::Home | gdk::Key::KP_Home => Key::Home,
-            gdk::Key::End | gdk::Key::KP_End => Key::End,
-            gdk::Key::Page_Up | gdk::Key::KP_Page_Up => Key::PageUp,
-            gdk::Key::Page_Down | gdk::Key::KP_Page_Down => Key::PageDown,
-            gdk::Key::F1 => Key::Function(1),
-            gdk::Key::F2 => Key::Function(2),
-            gdk::Key::F3 => Key::Function(3),
-            gdk::Key::F4 => Key::Function(4),
-            gdk::Key::F5 => Key::Function(5),
-            gdk::Key::F6 => Key::Function(6),
-            gdk::Key::F7 => Key::Function(7),
-            gdk::Key::F8 => Key::Function(8),
-            gdk::Key::F9 => Key::Function(9),
-            gdk::Key::F10 => Key::Function(10),
-            gdk::Key::F11 => Key::Function(11),
-            gdk::Key::F12 => Key::Function(12),
-            other => match other.to_unicode() {
-                Some(c) if !c.is_control() => Key::Char(c),
-                // Modifier keys on their own, dead keys, media keys.
-                _ => return glib::Propagation::Proceed,
-            },
-        };
-        // For printable keys the keyval already is the shifted character.
-        let mods = match key {
-            Key::Char(_) => Modifiers { shift: false, ..mods },
-            _ => mods,
-        };
-
-        self.with_emulator(|e| e.key_down(key, mods));
+        let Some(key) = key_for(keyval) else { return glib::Propagation::Proceed };
+        // Shift goes along: the character is the shifted one already, but the kitty keyboard
+        // protocol reports Shift too. Held down, a key arrives again and again: a repeat.
+        let repeat = self.imp().keys_down.borrow_mut().insert(keycode, key).is_some();
+        let action = if repeat { KeyAction::Repeat } else { KeyAction::Press };
+        self.with_emulator(|e| e.key_event(key, mods, action));
         self.input_started();
         glib::Propagation::Stop
+    }
+
+    /// A key let go: the program hears of it only if it heard of the press and asked for
+    /// releases (the kitty keyboard protocol).
+    fn key_released(&self, keycode: u32, state: gdk::ModifierType) {
+        let Some(key) = self.imp().keys_down.borrow_mut().remove(&keycode) else { return };
+        if self.imp().ended.get() || self.imp().control.get() {
+            return;
+        }
+        self.with_emulator(|e| e.key_event(key, modifiers(state), KeyAction::Release));
     }
 
     /// Open a link with the desktop's program for it. Only web, mail and file links: a
