@@ -2575,6 +2575,7 @@ dependencies = [
 name = "stctl"
 version = "0.0.1"
 dependencies = [
+ "libc",
  "serde_json",
  "st-proto",
 ]

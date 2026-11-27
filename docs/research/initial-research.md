@@ -961,6 +961,14 @@ Upstream's chat helper runs docked under each tab's panes.
   `exec_command` instead; `non_prefixed_mcp_tool_names` did not change that). With only the
   helper's four tools Gemma called the right one 3 times in 3, in about 1.5 s, and the whole
   failed-command loop ran in the app. Ollama 0.21 gave `gemma4:26b` a 32k context on a 24 GB card.
+  Later the same day stlocal got six tools of its own, plain and few on purpose: reading a file
+  (numbered lines, 400 at a time), listing a folder, searching (`grep -rnIE`, skipping `.git`,
+  `target`, `node_modules`), and, after ACP `session/request_permission`, running a command for its
+  output, writing a file and editing one (one exact replacement). The helper (client side) offers
+  only `terminal` among the client capabilities, not `fs`, so stlocal does the work itself; the
+  permission request is shown by the helper's generic card, which uses the call's `kind`,
+  `locations` and `rawInput.command`. With "you can look up files for free, commands need
+  permission" in the system prompt, Gemma read files directly instead of asking to run `ls`.
 - **Not done**: `agent-hook` in `stctl` (needed only for the hooks of `agentSessionManagement`). `acpModel` is passed
   to the agent as `--model` but has not been tried with a real agent.
 

@@ -3,6 +3,29 @@
 What happened while Szymon was away. Newest run first. Each entry says what was done, how it was
 verified, what failed or is unverified, and what needs him.
 
+## 2026-11-27: the local model can look around, and asks before it acts
+
+You picked "Tools for local model".
+
+- **What it can do now**: read a file, list a folder and search files, all without asking. It runs on
+  your machine and nothing leaves it. It can also run a command for its output (`git status`, a build)
+  and create or edit a file, but only after the agent pane's permission card: `y` allows, `n` refuses,
+  and a command can be allowed for the rest of the session. Commands run in the pane's folder, out of
+  sight of your shell, for at most a minute.
+- **Verified with your `gemma4:26b`**, in the app on a private display:
+  - "What does tools/fake-ollama.py do?": it read the file and answered correctly.
+  - "Which files in crates/stlocal/src have uncommitted changes? Use git.": it asked on the card to run
+    `git status --porcelain crates/stlocal/src/`; after `y` it named the two files correctly.
+  - Outside the app, a search for a constant took 2 s. Gemma's first try ran `ls` (with a permission
+    question) just to check a file existed; one line in its instructions fixed that.
+- **Also fixed**: `stctl` printed a Rust panic when its output went to something that stopped reading
+  (`stctl capture-pane | grep -q`); it now ends quietly like other command-line tools.
+- **Checks**: 414 unit tests (6 new, including the permission round trip, allowed and refused);
+  smoke 95/95, the 4 new checks with the stand-in Ollama.
+- **Your call** (recorded in OPEN-QUESTIONS): reading is allowed anywhere you can read, as with the
+  cloud agents. `--read-only` in a custom command turns off commands and edits.
+- **Not done**: no resuming of its sessions, no model choice in the settings window.
+
 ## 2026-11-27: a model on your own GPU in the agent pane
 
 You asked for this in passing ("locally hosted agent LLM, e.g. Gemma").

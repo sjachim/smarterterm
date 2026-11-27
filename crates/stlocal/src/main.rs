@@ -1,22 +1,27 @@
 //! stlocal: an agent for smarterterm's agent pane that runs a model on this machine.
 //!
 //! It speaks the Agent Client Protocol (ACP) on standard input and output, as the agent pane's
-//! helper expects of an agent, and asks Ollama's chat API for each answer. The model gets only
-//! the tools of the MCP servers the helper offers the session (putting a command into the
-//! terminal, opening a tab, asking the user), which keeps what a local model must follow small.
+//! helper expects of an agent, and asks Ollama's chat API for each answer. The model gets the
+//! tools of the MCP servers the helper offers the session (putting a command into the terminal,
+//! opening a tab, asking the user) and a few of stlocal's own (`tools.rs`): reading, listing and
+//! searching files, and, once the user allows it on the pane's permission card, running a command
+//! for its output or changing a file. Few and plain, so that a local model can follow them.
 //!
-//! Usage: `stlocal --model NAME [--num-ctx N] [--think]`; `OLLAMA_HOST` says where Ollama is.
+//! Usage: `stlocal --model NAME [--num-ctx N] [--think] [--read-only]`; `OLLAMA_HOST` says where
+//! Ollama is. `--read-only` leaves out the tools that run commands or change files.
 
 mod http;
 mod mcp;
 mod ollama;
+mod tools;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -25,14 +30,21 @@ const MAX_ROUNDS: usize = 12;
 
 const SYSTEM_PROMPT: &str = "You are the assistant in the agent pane of smarterterm, a terminal for Linux. \
 You run on a model on the user's own machine. Answer briefly and plainly. \
+To find something out, look for yourself; do not ask the user for what you can look up. \
+Use read_file, list_directory and search_files for files and folders: they need no permission. \
+Use run_command_for_output only for what they cannot tell you (git, a build, a test run): the user must allow each command. \
 When the instructions in the user's message say to act in the terminal, do it by calling one of the tools offered; \
 never write a tool call as text.";
+
+const READ_ONLY_PROMPT: &str = " You can read and search files, but not run commands or change files.";
 
 #[derive(Debug, Clone)]
 struct Options {
     model: String,
     num_ctx: Option<u64>,
     think: bool,
+    /// Leave out the tools that run commands or change files.
+    read_only: bool,
     endpoint: http::Url,
 }
 
@@ -41,17 +53,19 @@ impl Options {
         let mut model = None;
         let mut num_ctx = None;
         let mut think = false;
+        let mut read_only = false;
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--model" | "-m" => model = args.next().cloned(),
                 "--num-ctx" => num_ctx = Some(args.next().and_then(|n| n.parse().ok()).ok_or("--num-ctx takes a number")?),
                 "--think" => think = true,
-                other => return Err(format!("unknown argument {other:?}; usage: stlocal --model NAME [--num-ctx N] [--think]")),
+                "--read-only" => read_only = true,
+                other => return Err(format!("unknown argument {other:?}; usage: stlocal --model NAME [--num-ctx N] [--think] [--read-only]")),
             }
         }
         let model = model.filter(|m| !m.trim().is_empty()).ok_or("stlocal needs --model NAME (an Ollama model, see `ollama list`)")?;
-        Ok(Options { model, num_ctx, think, endpoint: ollama::endpoint(ollama_host)? })
+        Ok(Options { model, num_ctx, think, read_only, endpoint: ollama::endpoint(ollama_host)? })
     }
 }
 
@@ -76,13 +90,51 @@ impl Out {
     }
 }
 
+/// Requests stlocal sends the helper (a permission), waiting for their answers.
+#[derive(Default)]
+struct Requests {
+    next: AtomicU64,
+    waiting: Mutex<HashMap<u64, mpsc::Sender<Value>>>,
+}
+
+impl Requests {
+    /// Send a request; its answer (the whole message) arrives on the receiver.
+    fn send(&self, out: &Out, method: &str, params: Value) -> mpsc::Receiver<Value> {
+        let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        let (tx, rx) = mpsc::channel();
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
+        out.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        rx
+    }
+
+    fn answered(&self, message: Value) {
+        let Some(id) = message["id"].as_u64() else { return };
+        if let Some(tx) = self.waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) {
+            let _ = tx.send(message);
+        }
+    }
+}
+
+/// What the user said to a permission card.
+#[derive(Debug, PartialEq)]
+enum Answer {
+    Allowed,
+    AllowedAlways,
+    Refused,
+    /// The turn was cancelled, or the card went away.
+    Cancelled,
+}
+
 /// A conversation: what was said, the tool servers, and what stops its turn.
 struct Session {
+    cwd: PathBuf,
     messages: Vec<Value>,
     servers: Vec<mcp::Server>,
     /// Tool name as the model sees it -> (server index, the server's name for it).
     tools: HashMap<String, (usize, String)>,
     tool_specs: Vec<Value>,
+    /// Commands the user allowed for the rest of the session.
+    allowed_commands: HashSet<String>,
 }
 
 /// What a running turn can be stopped by.
@@ -107,6 +159,7 @@ struct Agent {
     sessions: Mutex<HashMap<String, Arc<Mutex<Session>>>>,
     turns: Mutex<HashMap<String, Arc<TurnControl>>>,
     next_session: AtomicU64,
+    requests: Requests,
 }
 
 fn main() {
@@ -124,6 +177,7 @@ fn main() {
         sessions: Mutex::new(HashMap::new()),
         turns: Mutex::new(HashMap::new()),
         next_session: AtomicU64::new(1),
+        requests: Requests::default(),
     });
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
@@ -135,7 +189,9 @@ fn main() {
 
 impl Agent {
     fn handle(self: &Arc<Self>, message: Value) {
-        let Some(method) = message["method"].as_str() else { return }; // an answer: we ask nothing
+        let Some(method) = message["method"].as_str() else {
+            return self.requests.answered(message);
+        };
         let id = message.get("id").cloned();
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         match (method, id) {
@@ -195,8 +251,22 @@ impl Agent {
                 Err(err) => eprintln!("stlocal: {err}"),
             }
         }
-        let (tools, tool_specs) = tool_table(&servers);
-        let session = Session { messages: vec![json!({ "role": "system", "content": SYSTEM_PROMPT })], servers, tools, tool_specs };
+        let (tools, mut tool_specs) = tool_table(&servers);
+        // stlocal's own tools, unless a server offers one of the same name.
+        let read_only = self.options.read_only;
+        tool_specs.extend(tools::specs().into_iter().filter(|spec| {
+            let name = spec["function"]["name"].as_str().unwrap_or_default();
+            !tools.contains_key(name) && !(read_only && tools::changes_things(name))
+        }));
+        let prompt = if read_only { format!("{SYSTEM_PROMPT}{READ_ONLY_PROMPT}") } else { SYSTEM_PROMPT.to_string() };
+        let session = Session {
+            cwd,
+            messages: vec![json!({ "role": "system", "content": prompt })],
+            servers,
+            tools,
+            tool_specs,
+            allowed_commands: HashSet::new(),
+        };
         let id = format!("stlocal-{}-{}", std::process::id(), self.next_session.fetch_add(1, Ordering::SeqCst));
         self.sessions.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), Arc::new(Mutex::new(session)));
         Ok(id)
@@ -281,13 +351,27 @@ impl Agent {
                     other => other.clone(),
                 };
                 let call_id = call["id"].as_str().map(str::to_string).unwrap_or_else(|| format!("call-{}-{n}", session.messages.len()));
-                self.out.update(
-                    session_id,
-                    json!({ "sessionUpdate": "tool_call", "toolCallId": call_id, "title": name, "kind": "other", "status": "in_progress", "rawInput": arguments }),
-                );
+                let offered = session.tool_specs.iter().any(|spec| spec["function"]["name"] == name.as_str());
                 let (text, failed) = match session.tools.get(&name).cloned() {
-                    Some((server, tool)) => session.servers[server].call(&tool, arguments).unwrap_or_else(|err| (err, true)),
-                    None => (format!("There is no tool named {name:?}. The tools are: {}.", session.tools.keys().cloned().collect::<Vec<_>>().join(", ")), true),
+                    Some((server, tool)) => {
+                        self.out.update(
+                            session_id,
+                            json!({ "sessionUpdate": "tool_call", "toolCallId": call_id, "title": name, "kind": "other", "status": "in_progress", "rawInput": arguments }),
+                        );
+                        session.servers[server].call(&tool, arguments).unwrap_or_else(|err| (err, true))
+                    }
+                    None if offered && tools::is_own(&name) => match self.own_tool(session_id, session, control, &call_id, &name, &arguments) {
+                        Some(result) => result,
+                        None => return Ok(Value::Null), // cancelled
+                    },
+                    None => {
+                        self.out.update(
+                            session_id,
+                            json!({ "sessionUpdate": "tool_call", "toolCallId": call_id, "title": name, "kind": "other", "status": "in_progress", "rawInput": arguments }),
+                        );
+                        let names: Vec<&str> = session.tool_specs.iter().filter_map(|spec| spec["function"]["name"].as_str()).collect();
+                        (format!("There is no tool named {name:?}. The tools are: {}.", names.join(", ")), true)
+                    }
                 };
                 self.out.update(
                     session_id,
@@ -302,6 +386,88 @@ impl Agent {
             }
         }
         Err(format!("the model kept calling tools for {MAX_ROUNDS} rounds; stopped"))
+    }
+
+    /// Call one of stlocal's own tools, asking the user first where it must. None when the turn
+    /// was cancelled meanwhile.
+    fn own_tool(&self, session_id: &str, session: &mut Session, control: &TurnControl, call_id: &str, name: &str, args: &Value) -> Option<(String, bool)> {
+        let plan = match tools::plan(name, args, &session.cwd) {
+            Ok(plan) => plan,
+            Err(err) => {
+                self.out.update(
+                    session_id,
+                    json!({ "sessionUpdate": "tool_call", "toolCallId": call_id, "title": name, "kind": "other", "status": "in_progress", "rawInput": args }),
+                );
+                return Some((err, true));
+            }
+        };
+        let call = tool_call_fields(call_id, &plan, args);
+        let mut update = call.clone();
+        update["sessionUpdate"] = json!("tool_call");
+        update["status"] = json!(if plan.needs_permission { "pending" } else { "in_progress" });
+        self.out.update(session_id, update);
+        let command = plan.command.clone().unwrap_or_default();
+        if plan.needs_permission && !(plan.kind == "execute" && session.allowed_commands.contains(&command)) {
+            match self.ask(session_id, control, call, plan.kind == "execute") {
+                Answer::Allowed => {}
+                Answer::AllowedAlways => {
+                    session.allowed_commands.insert(command);
+                }
+                Answer::Refused => return Some(("The user did not allow this. Do not try it again; say what you wanted to do, or ask.".into(), true)),
+                Answer::Cancelled => return None,
+            }
+            self.out.update(session_id, json!({ "sessionUpdate": "tool_call_update", "toolCallId": call_id, "status": "in_progress" }));
+        }
+        Some(tools::run(name, args, &plan, &session.cwd))
+    }
+
+    /// Put a tool call to the user on the pane's permission card and wait for the answer.
+    fn ask(&self, session_id: &str, control: &TurnControl, tool_call: Value, is_command: bool) -> Answer {
+        let mut options = vec![json!({ "optionId": "allow", "name": "Allow", "kind": "allow_once" })];
+        if is_command {
+            options.push(json!({ "optionId": "always", "name": "Allow this command for the session", "kind": "allow_always" }));
+        }
+        options.push(json!({ "optionId": "reject", "name": "Don't allow", "kind": "reject_once" }));
+        let answer = self.requests.send(&self.out, "session/request_permission", json!({ "sessionId": session_id, "toolCall": tool_call, "options": options }));
+        loop {
+            if control.cancelled.load(Ordering::SeqCst) {
+                return Answer::Cancelled;
+            }
+            match answer.recv_timeout(Duration::from_millis(100)) {
+                Ok(message) => return permission_answer(&message),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Answer::Cancelled,
+            }
+        }
+    }
+}
+
+/// The fields ACP gives a tool call: title, kind, the file concerned, and the change to it.
+fn tool_call_fields(call_id: &str, plan: &tools::Plan, args: &Value) -> Value {
+    let mut call = json!({ "toolCallId": call_id, "title": plan.title, "kind": plan.kind, "rawInput": args });
+    if let Some(path) = &plan.path {
+        call["locations"] = json!([{ "path": path }]);
+    }
+    if let (Some(path), Some((old, new))) = (&plan.path, &plan.diff) {
+        call["content"] = json!([{ "type": "diff", "path": path, "oldText": old, "newText": new }]);
+    }
+    if let Some(command) = &plan.command {
+        // Where the card looks for a command to show.
+        call["rawInput"]["command"] = json!(command);
+    }
+    if let Some(reason) = &plan.reason {
+        call["content"] = json!([{ "type": "content", "content": { "type": "text", "text": reason } }]);
+    }
+    call
+}
+
+fn permission_answer(message: &Value) -> Answer {
+    let outcome = &message["result"]["outcome"];
+    match (outcome["outcome"].as_str(), outcome["optionId"].as_str()) {
+        (Some("selected"), Some("allow")) => Answer::Allowed,
+        (Some("selected"), Some("always")) => Answer::AllowedAlways,
+        (Some("selected"), _) => Answer::Refused,
+        _ => Answer::Cancelled,
     }
 }
 
@@ -355,6 +521,121 @@ mod tests {
         let options = Options::parse(&["--model".into(), "gemma4:26b".into(), "--num-ctx".into(), "16384".into()], Some("box:1234")).unwrap();
         assert_eq!((options.model.as_str(), options.num_ctx, options.think), ("gemma4:26b", Some(16384), false));
         assert_eq!((options.endpoint.host.as_str(), options.endpoint.port), ("box", 1234));
+    }
+
+    /// Sends each line written to it, parsed, to a channel.
+    struct Lines(mpsc::Sender<Value>, Vec<u8>);
+
+    impl Write for Lines {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.1.extend_from_slice(buf);
+            while let Some(end) = self.1.iter().position(|&b| b == b'\n') {
+                let line: Vec<u8> = self.1.drain(..=end).collect();
+                let _ = self.0.send(serde_json::from_slice(&line).unwrap());
+            }
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// An Ollama that gives `answers` in turn, one per request, and returns the requests' bodies.
+    fn scripted_ollama(answers: Vec<Vec<Value>>) -> (http::Url, std::thread::JoinHandle<Vec<Value>>) {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let mut bodies = Vec::new();
+            for lines in answers {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut request = Vec::new();
+                let mut buf = [0; 8192];
+                let body = loop {
+                    let n = socket.read(&mut buf).unwrap();
+                    request.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&request).into_owned();
+                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                        let length = head.lines().find_map(|l| l.strip_prefix("Content-Length: ")).and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
+                        if body.len() >= length {
+                            break body.to_string();
+                        }
+                    }
+                };
+                bodies.push(serde_json::from_str(&body).unwrap());
+                let data: String = lines.iter().map(|line| format!("{line}\n")).collect();
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\n\r\n{data}", data.len()).unwrap();
+            }
+            bodies
+        });
+        (http::Url { host: "127.0.0.1".into(), port, path: "/api/chat".into() }, handle)
+    }
+
+    /// One prompt through the agent, with the model asking to run `command` and the user giving
+    /// `answer` to the card. Returns what the agent sent, what Ollama was sent, and the folder.
+    fn run_with_permission(name: &str, command: &str, answer: &str) -> (Vec<Value>, Vec<Value>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("stlocal-agent-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let call = json!({ "function": { "name": tools::RUN_COMMAND, "arguments": { "command": command, "reason": "to try" } } });
+        let (endpoint, ollama) = scripted_ollama(vec![
+            vec![json!({ "message": { "role": "assistant", "content": "", "tool_calls": [call] }, "done": true })],
+            vec![json!({ "message": { "role": "assistant", "content": "Finished." }, "done": true })],
+        ]);
+        let (tx, rx) = mpsc::channel();
+        let options = Options { model: "m".into(), num_ctx: None, think: false, read_only: false, endpoint };
+        let agent = Arc::new(Agent {
+            options,
+            out: Out(Arc::new(Mutex::new(Box::new(Lines(tx, Vec::new()))))),
+            sessions: Mutex::new(HashMap::new()),
+            turns: Mutex::new(HashMap::new()),
+            next_session: AtomicU64::new(1),
+            requests: Requests::default(),
+        });
+        agent.handle(json!({ "jsonrpc": "2.0", "id": 1, "method": "session/new", "params": { "cwd": dir, "mcpServers": [] } }));
+        let session = rx.recv().unwrap()["result"]["sessionId"].as_str().unwrap().to_string();
+        agent.handle(json!({ "jsonrpc": "2.0", "id": 2, "method": "session/prompt", "params": { "sessionId": session, "prompt": [{ "type": "text", "text": "go" }] } }));
+        let mut sent = Vec::new();
+        loop {
+            let message = rx.recv_timeout(Duration::from_secs(10)).expect("the agent went quiet");
+            sent.push(message.clone());
+            if message["method"] == "session/request_permission" {
+                let outcome = json!({ "outcome": "selected", "optionId": answer });
+                agent.handle(json!({ "jsonrpc": "2.0", "id": message["id"], "result": { "outcome": outcome } }));
+            }
+            if message["id"] == 2 {
+                break;
+            }
+        }
+        (sent, ollama.join().unwrap(), dir)
+    }
+
+    #[test]
+    fn a_command_runs_once_the_user_allows_it() {
+        let (sent, bodies, dir) = run_with_permission("allow", "echo made > made.txt; echo it is made", "allow");
+        let asked = sent.iter().find(|m| m["method"] == "session/request_permission").expect("the user was asked");
+        let call = &asked["params"]["toolCall"];
+        assert_eq!((call["kind"].as_str(), call["title"].as_str()), (Some("execute"), Some("echo made > made.txt; echo it is made")));
+        assert_eq!(call["rawInput"]["command"], "echo made > made.txt; echo it is made");
+        let options: Vec<&str> = asked["params"]["options"].as_array().unwrap().iter().filter_map(|o| o["kind"].as_str()).collect();
+        assert_eq!(options, ["allow_once", "allow_always", "reject_once"]);
+        assert!(dir.join("made.txt").exists());
+        // Ollama saw the tool's output, and stlocal's own tools on offer.
+        let tool_message = bodies[1]["messages"].as_array().unwrap().iter().find(|m| m["role"] == "tool").unwrap();
+        assert_eq!(tool_message["content"].as_str().unwrap().trim(), "it is made");
+        let offered: Vec<&str> = bodies[0]["tools"].as_array().unwrap().iter().filter_map(|t| t["function"]["name"].as_str()).collect();
+        assert!(offered.contains(&tools::READ_FILE) && offered.contains(&tools::RUN_COMMAND));
+        assert_eq!(sent.last().unwrap()["result"]["stopReason"], "end_turn");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_command_the_user_refuses_does_not_run() {
+        let (_, bodies, dir) = run_with_permission("refuse", "echo made > made.txt", "reject");
+        assert!(!dir.join("made.txt").exists());
+        let tool_message = bodies[1]["messages"].as_array().unwrap().iter().find(|m| m["role"] == "tool").unwrap();
+        assert!(tool_message["content"].as_str().unwrap().contains("did not allow"));
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

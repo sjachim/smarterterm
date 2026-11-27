@@ -25,7 +25,7 @@ and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode; also f
 pane, locally or over `ssh -t`) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-408 tests and the 91 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+414 tests and the 95 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -38,9 +38,10 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Nothing half-done; no background branch is out.
 
 ## Next
-0. Local models, what is left: `stlocal` has no tools of its own (reading files, running read-only
-   commands) and keeps no sessions (no resume); a choice of model in the settings window; Szymon
-   trying it on his desktop. Done 2026-11-27: `"acpAgent": "ollama"` + `"acpModel"` (stlocal).
+0. Local models, what is left: `stlocal` keeps no sessions (no resume); a choice of model in the
+   settings window; Szymon trying it on his desktop. Done 2026-11-27: `"acpAgent": "ollama"` +
+   `"acpModel"` (stlocal); its own tools (read, list, search; commands and changes to files after
+   the permission card).
 1. Marks, what is left: marks on a scrollbar (Windows Terminal's `showMarksOnScrollbar`), once there is
    a scrollbar. Done 2026-11-25: a red bar beside failed commands and scrolling between them.
 2. Agent pane, what is left: `stctl agent-hook` (only for `agentSessionManagement`); a custom agent's (Grok's) sessions cannot be
@@ -341,6 +342,13 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
   adapter with Ollama was tried first and dropped (research doc §19). Checked with `gemma4:26b` on the
   RTX 3090: chat in 1.3 s, the failed-command card, Enter, the command ran. Smoke: a stand-in Ollama
   (`tools/fake-ollama.py`) and a stand-in `ollama` program; 3 checks (91).
+- 2026-11-27 Tools of stlocal's own (`crates/stlocal/src/tools.rs`): `read_file`, `list_directory`,
+  `search_files` (grep -E) without asking; `run_command_for_output`, `write_file`, `edit_file` only after
+  ACP `session/request_permission`, which the helper shows as its card (`y`/`n`, a command can be allowed
+  for the session). Commands: `bash -c` in the session's folder, stdin closed, 60 s, 24 KB of output.
+  `--read-only` drops the last three. Checked with `gemma4:26b` in the app: a file question answered by
+  reading the file, a git question by one allowed `git status`. `stctl` no longer panics when its reader
+  goes away (SIGPIPE back to the default). Smoke: 4 checks (95).
 - 2026-11-27 The helper's prompts are smarterterm's own (`prompts/smarterterm/`, chosen at build time with
   `WTA_PRODUCT_NAME` through `cfg(smarterterm_prompts)`): no Windows Terminal, `"$WT_WTCLI_PATH"` for `wtcli`,
   and the user's words before the instructions in a session's first message, so agents title the session by

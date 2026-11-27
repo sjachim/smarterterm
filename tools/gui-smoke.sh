@@ -426,7 +426,8 @@ check "and a pane is in the directory it was left in" sh -c "'$bin/stctl' --json
 
 # ---- a model on this machine: smarterterm's own agent (stlocal), with a stand-in for Ollama ----
 # (In this run of the app no agent helper has started yet, so the agent chosen here is the one used.)
-python3 -I "$repo/tools/fake-ollama.py" "$ollama_port" "$work/ollama.log" & fake_ollama=$!
+echo marker-content > "$work/marker.txt"
+python3 -I "$repo/tools/fake-ollama.py" "$ollama_port" "$work/ollama.log" "$work" & fake_ollama=$!
 cat > "$home/.config/smarterterm/settings.json" <<JSON
 { "defaultProfile": "Bash", "acpAgent": "ollama", "acpModel": "smoke-model",
   "profiles": { "list": [ { "name": "Python", "hidden": true }, { "name": "IPython", "hidden": true } ] } }
@@ -437,6 +438,14 @@ check "the local model's command is offered in the agent pane (stlocal)" screen_
 check "the model was offered the agent helper's tools" grep -q '"run_command_in_current_shell"' "$work/ollama.log"
 x key Return sleep 1.5
 check "and chosen, it runs in the shell" screen_has "local-42" "$(focused_pane)"
+# stlocal's own tools: a file is read freely; a command waits for the permission card. (The keyboard
+# went to the shell with the command; Ctrl+Shift+. twice hides the pane and brings it back to it.)
+x key ctrl+shift+period sleep 0.5 key ctrl+shift+period sleep 1 type "look around" key Return sleep 3
+check "the local model reads a file with its own tool" sh -c "tail -1 '$work/ollama.log' | grep -q marker-content"
+check "a command it wants to run waits for the permission card" sh -c "'$bin/stctl' capture-pane -t '$(pane_id agent)' | grep -q 'echo ran-it' && [ ! -e '$work/ran.txt' ]"
+x type "y" sleep 2.5
+check "allowed there, it runs and its output goes back to the model" sh -c "[ -e '$work/ran.txt' ] && tail -1 '$work/ollama.log' | grep -q ran-it"
+check "and the model's answer is shown" screen_has "It printed ran-it." "$(pane_id agent)"
 x key ctrl+shift+period sleep 0.5
 
 # ---- programs that outlive the window (experimental) ----

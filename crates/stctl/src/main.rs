@@ -569,6 +569,12 @@ fn run(session: &Session, command: &str, args: &[String]) -> Result<(), String> 
 }
 
 fn main() -> ExitCode {
+    // Like other command-line tools, end quietly when the reader goes away (`stctl ... | grep -q`)
+    // instead of panicking on the closed pipe: Rust ignores SIGPIPE by default.
+    // SAFETY: setting a signal's disposition to the default, before any other thread exists.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // --json may come before or after the command, but not after "--", where everything is text.
     let limit = args.iter().position(|a| a == "--").unwrap_or(args.len());

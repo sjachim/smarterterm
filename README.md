@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session -p stlocal && tools/build-wta.sh --
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 91 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 95 checks
 ```
 
 To have it in the applications menu, `tools/install-local.sh` copies the release programs into
@@ -122,14 +122,21 @@ account and nothing sent off the machine:
 
 The model needs to be able to call tools (`ollama show MODEL` lists `tools`). smarterterm's own
 small agent, `stlocal`, talks to Ollama (`OLLAMA_HOST`, by default 127.0.0.1:11434) and gives the
-model only the agent pane's own tools: putting a command into the terminal, opening a tab,
-asking you a question. It cannot read files or run commands by itself, as the cloud agents can.
-With `gemma4:26b` on an RTX 3090 a short answer takes a second or two, and the failed-command
-loop works as with the cloud agents: Ctrl+Alt+., the card, Enter, the command runs.
-`--num-ctx N` and `--think` can be added through `"acpAgent": "custom:local"` with
-`"acpCustomCommand": "stlocal --model gemma4:26b --num-ctx 16384"`.
+model a few plain tools: the agent pane's own (putting a command into the terminal, opening a tab,
+asking you a question) and its own for looking around — reading a file, listing a folder,
+searching files (`grep -E`), all without asking. To run a command for its output
+(`git status`, a build) or to create or change a file, it asks first on the pane's permission card:
+`y` allows, `n` refuses, and a command can be allowed for the rest of the session. A command runs
+in the session's folder for at most a minute, out of sight of your shell.
+With `gemma4:26b` on an RTX 3090 a short answer takes a second or two, a question about the code
+that needs a file read or a search a few seconds, and the failed-command loop works as with the
+cloud agents: Ctrl+Alt+., the card, Enter, the command runs.
+`--num-ctx N`, `--think` and `--read-only` (no commands, no changes to files) can be added through
+`"acpAgent": "custom:local"` with `"acpCustomCommand": "stlocal --model gemma4:26b --num-ctx 16384"`.
 
 ![Gemma on the local GPU suggesting the fix for a mistyped command](docs/screenshots/local-model-fix.png)
+
+![Gemma asking before it runs git to answer a question about the code](docs/screenshots/local-model-tools.png)
 
 Ctrl+Shift+/ switches the agent pane to a list of the agent's sessions, newest first, with a
 search (`/`); Esc goes back to the chat. Enter on a session resumes it in a new tab. A session
