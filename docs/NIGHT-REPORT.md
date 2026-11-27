@@ -3,9 +3,27 @@
 What happened while Szymon was away. Newest run first. Each entry says what was done, how it was
 verified, what failed or is unverified, and what needs him.
 
-## 2026-11-27 (afternoon, unattended): the model chosen in the settings window; schemes renamed; a scrollbar
+## 2026-11-27 (afternoon and evening, unattended): the queue worked through
 
-You said to carry on without you.
+You said to carry on without you. In short:
+- **Commits**: 11, `220b70f` to `e02e0d7`, on `m5-wta-vendor`. Nothing pushed.
+- **Done**: the local model chosen in the settings window; scheme rename; a scrollbar with
+  failed-command ticks; box drawing as shapes; wide glyphs centred; animated images; the kitty
+  keyboard protocol completed; several tmux sessions at once; `tmux -CC` in hosted panes and a
+  switch for its detection; `sthost` signals and peer check; background sessions in the sidebar;
+  a notice when another window takes a session.
+- **Checks**: 431 unit tests and 116/116 smoke checks pass (from 419 and 100); clippy and
+  `cargo deny` clean; the vendored helper's suite unchanged (3,026 pass, the same 90 known failures).
+
+**What needs you:**
+- Your call on four defaults, in `docs/OPEN-QUESTIONS.md`: scrollbar ticks on by default; agent-pane
+  sessions shown in the list; a taken-over pane kept with a notice; and the older `?task`-context one.
+- Try on your desktop: the scrollbar, box drawing, two `tmux -CC` sessions, and the local model with
+  its new Model row in the settings window (Ctrl+,).
+- Left for you to decide or do: Copilot and OpenCode as `?task` agents (not installed here);
+  per-tab "keep running"; images surviving a hosted session's re-attach.
+
+The details:
 
 - **A scrollbar** now runs down the right edge of every terminal pane, as in Windows Terminal. A red
   tick on its track marks each failed command, so a failure far back in the history can be found and
