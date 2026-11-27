@@ -472,6 +472,7 @@ pub(crate) fn options_for(settings: &Settings, profile: &Profile) -> TerminalOpt
             right: profile.padding.right as f32,
             bottom: profile.padding.bottom as f32,
         },
+        id_env: Vec::new(),
     }
 }
 
@@ -1263,7 +1264,9 @@ fn start_agent_pane(tabs: &adw::TabView, toasts: &adw::ToastOverlay, page: &adw:
         }
     };
     // The chat looks like the terminal it belongs to: the default profile's font and colours.
-    let options = options_for(&settings, settings.default_profile());
+    // The helper learns its pane's id from `WT_SESSION`, as in Windows Terminal; without it the
+    // pane's sessions are not registered and the session list cannot show them.
+    let options = TerminalOptions { id_env: vec!["WT_SESSION".into()], ..options_for(&settings, settings.default_profile()) };
     let pane = match TerminalView::spawn(&command, &options) {
         Ok(pane) => pane,
         Err(err) => {

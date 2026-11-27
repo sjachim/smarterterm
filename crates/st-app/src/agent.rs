@@ -89,6 +89,10 @@ fn environment(stctl: &Path) -> Vec<(String, String)> {
     let mut env = vec![
         ("WT_COM_CLSID".to_string(), format!("smarterterm-{}", std::process::id())),
         ("WT_WTCLI_PATH".to_string(), stctl.to_string_lossy().into_owned()),
+        // The helper's list of sessions leaves out those that ran in an agent pane until
+        // upstream's "manage" view is ready (`MVP_SESSIONS_ORIGIN_FILTER`). They are the only
+        // sessions a local model has, and the ones a user of the pane is most likely to want back.
+        ("WTA_SESSIONS_SHOW_AGENT_PANE".to_string(), "1".to_string()),
     ];
     if let Some(socket) = crate::control::socket() {
         env.push((st_proto::SOCKET_ENV.to_string(), socket.to_string_lossy().into_owned()));

@@ -65,6 +65,27 @@ pub fn chat(stream: TcpStream, url: &Url, body: &Value, mut on_line: impl FnMut(
     }
 }
 
+/// The models Ollama has (`GET /api/tags`), by name, in its order.
+pub fn models(chat: &Url) -> Result<Vec<String>, String> {
+    let url = Url { path: "/api/tags".into(), ..chat.clone() };
+    let stream = connect(&url)?;
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(10))).ok();
+    let response = http::get(stream, &url).map_err(|err| format!("Ollama: {err}"))?;
+    let status = response.status;
+    let text = response.text();
+    if status != 200 {
+        return Err(format!("Ollama answered {status}: {}", text.trim()));
+    }
+    let value: Value = serde_json::from_str(&text).map_err(|err| format!("Ollama sent something that is not JSON: {err}"))?;
+    Ok(value["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|model| model["name"].as_str().or_else(|| model["model"].as_str()))
+        .map(str::to_string)
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,6 +125,14 @@ mod tests {
         let request = server.join().unwrap();
         assert!(request.starts_with("POST /api/chat HTTP/1.1\r\n"));
         assert!(request.ends_with("{\"model\":\"m\"}"));
+    }
+
+    #[test]
+    fn the_models_are_listed_by_name() {
+        let body = r#"{"models":[{"name":"gemma4:26b","model":"gemma4:26b"},{"model":"qwen3:8b"}]}"#;
+        let (url, server) = serve(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()));
+        assert_eq!(models(&url).unwrap(), ["gemma4:26b", "qwen3:8b"]);
+        assert!(server.join().unwrap().starts_with("GET /api/tags HTTP/1.1\r\n"));
     }
 
     #[test]

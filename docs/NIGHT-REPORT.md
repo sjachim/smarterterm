@@ -3,6 +3,55 @@
 What happened while Szymon was away. Newest run first. Each entry says what was done, how it was
 verified, what failed or is unverified, and what needs him.
 
+## 2026-11-27 (afternoon, unattended): the model chosen in the settings window
+
+You said to carry on without you.
+
+- **What works now**: with "Local model (Ollama)" as the agent, the General page has a Model row
+  listing the models Ollama has. Choosing one writes `acpModel`. The row asks through
+  `stlocal --list-models`, which reads Ollama's `/api/tags`. The model in the file stays on the list
+  even when Ollama does not have it or does not answer; the row's subtitle then says why. The row is
+  hidden for other agents.
+- **Checks**: 420 unit tests (one new: the model list is read from `/api/tags`); smoke 102/102 (2 new:
+  the window asks Ollama, the model chosen is written). Screenshots looked at on a private display.
+- **A slip, nothing harmed**: I first ran the helper's test suite in my own environment, not with
+  the scratch home that `VENDORED.md` asks for. It hung for over three hours and I stopped it. That
+  suite installs agent hook bundles under the home directory, so I checked `~/.claude`, `~/.codex`,
+  `~/.gemini`, `~/.config` and `~/.local`: nothing of the agents' settings or hooks changed. The
+  only recent changes were your desktop apps' own. Run the documented way, it finished in 8 s:
+  3,026 pass and the same 90 known failures.
+
+## 2026-11-27: local-model sessions come back, and so do agent-pane sessions
+
+You picked "Local model sessions".
+
+- **What works now**: the local model's conversations are kept on disk. Ctrl+Shift+/ in the agent pane
+  lists them, newest first, also after a restart, and Enter on one opens a new tab in its folder
+  whose pane shows the conversation again and carries on from it.
+- **It needed more than stlocal.** The helper's list never showed agent-pane sessions at all:
+  - Upstream hides them on purpose until its "manage sessions" view is ready. smarterterm turns on
+    upstream's own switch for showing them.
+  - After a restart it dropped them altogether. The vendored helper now keeps them as agent-pane rows.
+  - It refused to resume a custom agent's session (the local model is `custom:ollama`, as Grok is).
+    That's fixed too, which also clears the Grok item in STATE.
+  - The helper never knew which pane it ran in: it reads `WT_SESSION`, which Windows Terminal sets.
+    The agent pane's helper now gets it.
+  These are local change 9 in `VENDORED.md`, `cfg`-gated, with upstream's test adjusted off Windows.
+- **This changes Claude too** (your call, in OPEN-QUESTIONS): Claude's agent-pane sessions now show
+  in its list beside its terminal sessions, and resume in a pane. Checked with one Claude prompt: listed
+  after a restart, loaded into a new tab's pane.
+  - **A slip during that check**: my first try pressed Enter on the wrong row, because the list
+    re-sorted under the synthetic keys. It opened one of your own earlier Claude sessions under
+    `claude --resume` on the private display for about half a minute. Nothing was typed into it, and
+    Claude said transcript saving was off. The retry used the list's search.
+- **Verified with `gemma4:26b`**: "Remember the number 417", app closed and reopened, the session
+  chosen from the list, "Which number did I ask you to remember?", and it answered 417 (screenshot in
+  the README).
+- **Checks**: 419 unit tests; smoke 100/100 (5 new: kept, listed after a restart, opened in a new tab,
+  conversation shown, the model carries on); the helper's own suite: 3,026 pass, the same 90 known
+  failures.
+- **Not done then**: a model choice in the settings window (done the same afternoon, above).
+
 ## 2026-11-27: the local model can look around, and asks before it acts
 
 You picked "Tools for local model".

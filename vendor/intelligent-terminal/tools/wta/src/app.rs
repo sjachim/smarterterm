@@ -3941,7 +3941,19 @@ impl App {
             );
             return;
         };
-        let Some(agent_id) = known_cli_id(&s.cli_source) else {
+        // smarterterm: a custom agent's session is resumed under its own
+        // id (`custom:NAME`); smarterterm checks it is the running agent.
+        #[cfg(not(windows))]
+        let custom_agent_id = s
+            .cli_source
+            .canonical_provider_id()
+            .filter(|id| id.strip_prefix("custom:").is_some_and(|name| !name.is_empty()));
+        #[cfg(windows)]
+        let custom_agent_id: Option<String> = None;
+        let Some(agent_id) = known_cli_id(&s.cli_source)
+            .map(str::to_string)
+            .or(custom_agent_id)
+        else {
             tracing::warn!(
                 target: "agents_view",
                 key = %s.key,

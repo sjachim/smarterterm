@@ -442,11 +442,31 @@ check "and chosen, it runs in the shell" screen_has "local-42" "$(focused_pane)"
 # went to the shell with the command; Ctrl+Shift+. twice hides the pane and brings it back to it.)
 x key ctrl+shift+period sleep 0.5 key ctrl+shift+period sleep 1 type "look around" key Return sleep 3
 check "the local model reads a file with its own tool" sh -c "tail -1 '$work/ollama.log' | grep -q marker-content"
-check "a command it wants to run waits for the permission card" sh -c "'$bin/stctl' capture-pane -t '$(pane_id agent)' | grep -q 'echo ran-it' && [ ! -e '$work/ran.txt' ]"
+check "a command it wants to run waits for the permission card" sh -c "for i in 1 2 3 4 5 6 7 8; do '$bin/stctl' capture-pane -t '$(pane_id agent)' | grep -q 'Y/N to answer' && break; sleep 0.5; done; '$bin/stctl' capture-pane -t '$(pane_id agent)' | grep -q 'echo ran-it' && [ ! -e '$work/ran.txt' ]"
 x type "y" sleep 2.5
 check "allowed there, it runs and its output goes back to the model" sh -c "[ -e '$work/ran.txt' ] && tail -1 '$work/ollama.log' | grep -q ran-it"
 check "and the model's answer is shown" screen_has "It printed ran-it." "$(pane_id agent)"
+# Its conversations are kept, listed (Ctrl+Shift+/), and after a restart resumed in a new tab.
+check "the local model's conversation is kept, titled by its first words" sh -c "grep -l '\"title\":\"print a number\"' '$home/.local/state/smarterterm/stlocal/sessions/'*.json"
+kill "$listener" 2>/dev/null; listener=
+x key alt+F4 sleep 2
+launch
+tabs_before=$(count tabs)
+x key ctrl+shift+period sleep 8 key ctrl+shift+slash sleep 3
+check "after a restart the agent's session list still shows it" screen_has "print a number" "$(pane_id agent)"
+x key Down sleep 0.3 key Return sleep 6
+check "chosen there, it opens in a new tab" is "$(count tabs)" $((tabs_before + 1))
+check "with the conversation shown again" screen_has "It printed ran-it." "$(pane_id agent 1)"
+x type "say hello" key Return sleep 3
+check "and the model carries on from it" screen_has "Hello again" "$(pane_id agent 1)"
 x key ctrl+shift+period sleep 0.5
+# The settings window offers the models Ollama has (General page, scrolled to the Agent group).
+x key ctrl+comma sleep 2
+for i in $(seq 12); do x click 450 400 5; done
+x click 640 196 sleep 1 key Down sleep 0.3 key Return sleep 1
+check "the settings window asks Ollama for its models" grep -qF '"/api/tags"' "$work/ollama.log"
+check "and one chosen there is written to the file" grep -qF '"acpModel": "other-model"' "$home/.config/smarterterm/settings.json"
+x key Escape sleep 1
 
 # ---- programs that outlive the window (experimental) ----
 settings '"keepSessionsRunning": true,'

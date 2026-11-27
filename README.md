@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session -p stlocal && tools/build-wta.sh --
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 95 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 102 checks
 ```
 
 To have it in the applications menu, `tools/install-local.sh` copies the release programs into
@@ -78,7 +78,7 @@ Protocol and to smarterterm through `stctl`.
 |---|---|
 | `"acpAgent"` | `"claude"`, `"codex"`, `"gemini"`, `"grok"`, `"copilot"`, `"opencode"`, `"ollama"` (a model on this machine, below), or `"custom:<name>"`. Without it, the first of these found installed, never `"ollama"`. Claude and Codex run through their ACP adapters with `npx`; the others speak ACP themselves. |
 | `"acpCustomCommand"` | The command line of a custom agent that speaks ACP on its standard input and output. |
-| `"acpModel"` | Passed to the agent as `--model`; not tried with a cloud agent yet. With `"ollama"` it is needed: the Ollama model to run (`ollama list`). |
+| `"acpModel"` | Passed to the agent as `--model`; not tried with a cloud agent yet. With `"ollama"` it is needed: the Ollama model to run (`ollama list`), also chosen in the settings window from the models Ollama has. |
 | `"agentPanePosition"` | `"bottom"` (default), `"top"`, `"left"` or `"right"`: the side of the tab the pane docks on. |
 | `"autoErrorDetectionEnabled"` | `true` (default): a failed command shows a warning in the status bar. |
 | `"autoFixEnabled"` | `false` (default): the agent is asked about a failure only when you press Ctrl+Alt+. or click the warning. `true`: it is asked about every failed command by itself. |
@@ -141,9 +141,13 @@ cloud agents: Ctrl+Alt+., the card, Enter, the command runs.
 Ctrl+Shift+/ switches the agent pane to a list of the agent's sessions, newest first, with a
 search (`/`); Esc goes back to the chat. Enter on a session resumes it in a new tab. A session
 that ran in a terminal opens there under the agent's own program (`claude --resume ID`, `codex
-resume ID`). A session from an agent pane opens in the new tab's agent pane, which loads it. The
-list is the agent's own (Claude and the others that can list their sessions), so it holds every
-session of that agent on the machine, not only smarterterm's.
+resume ID`). A session from an agent pane ("Agent pane session …" in the list, also after a
+restart) opens in the new tab's agent pane, which loads it. The list is the agent's own (Claude and
+the others that can list their sessions), so it holds every session of that agent on the machine,
+not only smarterterm's. The local model's conversations are kept in
+`~/.local/state/smarterterm/stlocal/sessions/` and come back the same way.
+
+![A conversation with Gemma resumed after a restart](docs/screenshots/local-model-resume.png)
 
 ## Controlling it from the command line
 

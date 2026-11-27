@@ -68,8 +68,31 @@ pub(crate) fn classify_and_map(
                 .is_some_and(|title| crate::agent_sessions::title_is_placeholder(cli, title))
         })
         .map(|s| acp_session_to_agent_session(s, location.clone(), cli))
-        .filter(|s| !agent_pane_index.contains(&provider_id, &location, &s.key))
+        .filter_map(|mut s| {
+            if !agent_pane_index.contains(&provider_id, &location, &s.key) {
+                return Some(s);
+            }
+            // smarterterm: where the list shows agent-pane sessions, an
+            // earlier run's are kept, as agent-pane rows, instead of
+            // subtracted (they would otherwise be gone after a restart).
+            #[cfg(not(windows))]
+            if agent_pane_sessions_shown() {
+                s.origin = SessionOrigin::AgentPane;
+                return Some(s);
+            }
+            None
+        })
         .collect()
+}
+
+/// smarterterm: whether `WTA_SESSIONS_SHOW_AGENT_PANE` asks for agent-pane
+/// sessions in the list (as `App::sessions_origin_filter` reads it).
+#[cfg(not(windows))]
+fn agent_pane_sessions_shown() -> bool {
+    matches!(
+        std::env::var("WTA_SESSIONS_SHOW_AGENT_PANE").ok().as_deref().map(str::trim),
+        Some("1" | "true" | "TRUE" | "True" | "yes")
+    )
 }
 
 pub(crate) fn retain_titled_history(

@@ -118,6 +118,8 @@ pub struct TerminalOptions {
     pub mark_failed_commands: bool,
     /// Room between the text and the widget's edges.
     pub padding: Padding,
+    /// More environment variables given the pane's id, besides `$SMARTERTERM_PANE`.
+    pub id_env: Vec<String>,
 }
 
 /// Room round the text, in pixels, on each side of the terminal.
@@ -148,6 +150,7 @@ impl Default for TerminalOptions {
             keep_open: KeepOpen::default(),
             mark_failed_commands: true,
             padding: Padding::default(),
+            id_env: Vec::new(),
         }
     }
 }
@@ -470,6 +473,7 @@ impl TerminalView {
         let id = st_proto::new_session_id();
         let mut command = command.clone();
         command.env.push((st_proto::PANE_ENV.into(), id.clone()));
+        command.env.extend(options.id_env.iter().map(|name| (name.clone(), id.clone())));
         imp.id.replace(id);
         imp.profile.replace(options.profile.clone());
         imp.keep_open.set(options.keep_open);

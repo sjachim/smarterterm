@@ -9,16 +9,18 @@
 //!
 //! Usage: `stlocal --model NAME [--num-ctx N] [--think] [--read-only]`; `OLLAMA_HOST` says where
 //! Ollama is. `--read-only` leaves out the tools that run commands or change files.
+//! `stlocal --list-models` prints the models Ollama has, one a line (for the settings window).
 
 mod http;
 mod mcp;
 mod ollama;
+mod store;
 mod tools;
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
 use std::net::{Shutdown, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -128,6 +130,8 @@ enum Answer {
 /// A conversation: what was said, the tool servers, and what stops its turn.
 struct Session {
     cwd: PathBuf,
+    /// What the session list shows: the user's first words.
+    title: String,
     messages: Vec<Value>,
     servers: Vec<mcp::Server>,
     /// Tool name as the model sees it -> (server index, the server's name for it).
@@ -160,10 +164,24 @@ struct Agent {
     turns: Mutex<HashMap<String, Arc<TurnControl>>>,
     next_session: AtomicU64,
     requests: Requests,
+    /// Where sessions are kept on disk; None keeps nothing (no home to keep them in).
+    store: Option<PathBuf>,
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--list-models") {
+        // For the settings window: the models Ollama has, one name a line.
+        let listed = ollama::endpoint(std::env::var("OLLAMA_HOST").ok().as_deref()).and_then(|url| ollama::models(&url));
+        match listed {
+            Ok(models) => models.iter().for_each(|model| println!("{model}")),
+            Err(message) => {
+                eprintln!("stlocal: {message}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     let options = match Options::parse(&args, std::env::var("OLLAMA_HOST").ok().as_deref()) {
         Ok(options) => options,
         Err(message) => {
@@ -178,6 +196,7 @@ fn main() {
         turns: Mutex::new(HashMap::new()),
         next_session: AtomicU64::new(1),
         requests: Requests::default(),
+        store: store::default_dir(),
     });
     let stdin = std::io::stdin();
     for line in stdin.lock().lines() {
@@ -199,7 +218,12 @@ impl Agent {
                 &id,
                 json!({
                     "protocolVersion": 1,
-                    "agentCapabilities": { "loadSession": false, "promptCapabilities": {}, "mcpCapabilities": { "http": true, "sse": false } },
+                    "agentCapabilities": {
+                        "loadSession": self.store.is_some(),
+                        "promptCapabilities": {},
+                        "mcpCapabilities": { "http": true, "sse": false },
+                        "sessionCapabilities": if self.store.is_some() { json!({ "list": {} }) } else { json!({}) },
+                    },
                     "agentInfo": { "name": "stlocal", "title": format!("{} (Ollama)", self.options.model), "version": env!("CARGO_PKG_VERSION") },
                     "authMethods": [],
                 }),
@@ -208,6 +232,11 @@ impl Agent {
             ("session/new", Some(id)) => match self.new_session(&params) {
                 Ok(session) => self.out.reply(&id, json!({ "sessionId": session })),
                 Err(err) => self.out.fail(&id, -32603, &err),
+            },
+            ("session/list", Some(id)) => self.out.reply(&id, self.list_sessions(&params)),
+            ("session/load", Some(id)) => match self.load_session(&params) {
+                Ok(()) => self.out.reply(&id, json!({})),
+                Err(err) => self.out.fail(&id, -32602, &err),
             },
             ("session/prompt", Some(id)) => {
                 let agent = Arc::clone(self);
@@ -225,6 +254,50 @@ impl Agent {
     }
 
     fn new_session(&self, params: &Value) -> Result<String, String> {
+        let id = store::new_id(self.next_session.fetch_add(1, Ordering::SeqCst));
+        self.open_session(&id, params, Vec::new(), String::new());
+        Ok(id)
+    }
+
+    /// The sessions kept, newest first, a page at a time (`cursor` is where the page starts).
+    fn list_sessions(&self, params: &Value) -> Value {
+        const PAGE: usize = 50;
+        let Some(dir) = &self.store else { return json!({ "sessions": [] }) };
+        let cwd = params["cwd"].as_str().map(Path::new);
+        let start = params["cursor"].as_str().and_then(|c| c.parse::<usize>().ok()).unwrap_or(0);
+        let all = store::list(dir, cwd);
+        let page: Vec<Value> = all
+            .iter()
+            .skip(start)
+            .take(PAGE)
+            .map(|s| json!({ "sessionId": s.id, "cwd": s.cwd, "title": s.title, "updatedAt": s.updated_at }))
+            .collect();
+        let mut result = json!({ "sessions": page });
+        if start + PAGE < all.len() {
+            result["nextCursor"] = json!((start + PAGE).to_string());
+        }
+        result
+    }
+
+    /// Open a kept session again: replay what was said to the client, then carry on from it.
+    fn load_session(&self, params: &Value) -> Result<(), String> {
+        let dir = self.store.as_ref().ok_or("sessions are not kept: there is no home folder")?;
+        let id = params["sessionId"].as_str().unwrap_or_default();
+        let saved = store::load(dir, id)?;
+        // In the folder the client asks for, else where the session was.
+        let mut params = params.clone();
+        if !params["cwd"].as_str().is_some_and(|dir| Path::new(dir).is_dir()) {
+            params["cwd"] = json!(saved.cwd);
+        }
+        for update in replay(&saved.messages) {
+            self.out.update(id, update);
+        }
+        self.open_session(id, &params, saved.messages, saved.title);
+        Ok(())
+    }
+
+    /// Set up a session's tools and register it; `history` is what was said before.
+    fn open_session(&self, id: &str, params: &Value, history: Vec<Value>, title: String) {
         let cwd = params["cwd"].as_str().map(PathBuf::from).filter(|dir| dir.is_dir()).unwrap_or_else(|| PathBuf::from("/"));
         let mut servers = Vec::new();
         for entry in params["mcpServers"].as_array().into_iter().flatten() {
@@ -259,17 +332,30 @@ impl Agent {
             !tools.contains_key(name) && !(read_only && tools::changes_things(name))
         }));
         let prompt = if read_only { format!("{SYSTEM_PROMPT}{READ_ONLY_PROMPT}") } else { SYSTEM_PROMPT.to_string() };
-        let session = Session {
-            cwd,
-            messages: vec![json!({ "role": "system", "content": prompt })],
-            servers,
-            tools,
-            tool_specs,
-            allowed_commands: HashSet::new(),
+        let mut messages = vec![json!({ "role": "system", "content": prompt })];
+        messages.extend(history);
+        let session = Session { cwd, title, messages, servers, tools, tool_specs, allowed_commands: HashSet::new() };
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), Arc::new(Mutex::new(session)));
+    }
+
+    /// Keep a session on disk, as it is after a turn.
+    fn save(&self, id: &str, session: &mut Session) {
+        let Some(dir) = &self.store else { return };
+        if session.title.is_empty() {
+            let first = session.messages.iter().find(|m| m["role"] == "user").and_then(|m| m["content"].as_str()).unwrap_or_default();
+            session.title = store::title_of(first);
+        }
+        let saved = store::Saved {
+            id: id.to_string(),
+            cwd: session.cwd.clone(),
+            title: session.title.clone(),
+            updated_at: store::now_rfc3339(),
+            model: self.options.model.clone(),
+            messages: session.messages.iter().filter(|m| m["role"] != "system").cloned().collect(),
         };
-        let id = format!("stlocal-{}-{}", std::process::id(), self.next_session.fetch_add(1, Ordering::SeqCst));
-        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), Arc::new(Mutex::new(session)));
-        Ok(id)
+        if let Err(err) = store::save(dir, &saved) {
+            eprintln!("stlocal: the session could not be kept: {err}");
+        }
     }
 
     fn prompt(&self, id: Value, params: Value) {
@@ -283,6 +369,7 @@ impl Agent {
         session.messages.push(json!({ "role": "user", "content": prompt_text(&params["prompt"]) }));
         let outcome = self.turn(&session_id, &mut session, &control);
         self.turns.lock().unwrap_or_else(|e| e.into_inner()).remove(&session_id);
+        self.save(&session_id, &mut session);
         match outcome {
             _ if control.cancelled.load(Ordering::SeqCst) => self.out.reply(&id, json!({ "stopReason": "cancelled" })),
             Ok(usage) => self.out.reply(&id, json!({ "stopReason": "end_turn", "usage": usage })),
@@ -408,7 +495,12 @@ impl Agent {
         self.out.update(session_id, update);
         let command = plan.command.clone().unwrap_or_default();
         if plan.needs_permission && !(plan.kind == "execute" && session.allowed_commands.contains(&command)) {
-            match self.ask(session_id, control, call, plan.kind == "execute") {
+            // The reason is shown with the call already; the card shows the command.
+            let mut asked = call;
+            if plan.kind == "execute" {
+                asked.as_object_mut().map(|fields| fields.remove("content"));
+            }
+            match self.ask(session_id, control, asked, plan.kind == "execute") {
                 Answer::Allowed => {}
                 Answer::AllowedAlways => {
                     session.allowed_commands.insert(command);
@@ -440,6 +532,36 @@ impl Agent {
             }
         }
     }
+}
+
+/// What was said in a kept session, as the updates that show it: the user's words (without the
+/// helper's instructions), the model's answers, and the tools it called.
+fn replay(messages: &[Value]) -> Vec<Value> {
+    let text = |kind: &str, text: &str| json!({ "sessionUpdate": kind, "content": { "type": "text", "text": text } });
+    let mut updates = Vec::new();
+    for (n, message) in messages.iter().enumerate() {
+        let content = message["content"].as_str().unwrap_or_default();
+        match message["role"].as_str() {
+            Some("user") => updates.push(text("user_message_chunk", store::user_words(content))),
+            Some("assistant") => {
+                if !content.is_empty() {
+                    updates.push(text("agent_message_chunk", content));
+                }
+                for (k, call) in message["tool_calls"].as_array().into_iter().flatten().enumerate() {
+                    updates.push(json!({
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": format!("replay-{n}-{k}"),
+                        "title": call["function"]["name"],
+                        "kind": "other",
+                        "status": "completed",
+                        "rawInput": call["function"]["arguments"],
+                    }));
+                }
+            }
+            _ => {}
+        }
+    }
+    updates
 }
 
 /// The fields ACP gives a tool call: title, kind, the file concerned, and the change to it.
@@ -571,6 +693,80 @@ mod tests {
         (http::Url { host: "127.0.0.1".into(), port, path: "/api/chat".into() }, handle)
     }
 
+    /// An agent writing to a channel, keeping its sessions in `store`.
+    fn test_agent(endpoint: http::Url, store: &Path) -> (Arc<Agent>, mpsc::Receiver<Value>) {
+        let (tx, rx) = mpsc::channel();
+        let options = Options { model: "m".into(), num_ctx: None, think: false, read_only: false, endpoint };
+        let agent = Arc::new(Agent {
+            options,
+            out: Out(Arc::new(Mutex::new(Box::new(Lines(tx, Vec::new()))))),
+            sessions: Mutex::new(HashMap::new()),
+            turns: Mutex::new(HashMap::new()),
+            next_session: AtomicU64::new(1),
+            requests: Requests::default(),
+            store: Some(store.to_path_buf()),
+        });
+        (agent, rx)
+    }
+
+    /// Everything the agent sends up to and including its answer to request `id`.
+    fn until_answer(rx: &mpsc::Receiver<Value>, id: u64) -> Vec<Value> {
+        let mut sent = Vec::new();
+        loop {
+            let message = rx.recv_timeout(Duration::from_secs(10)).expect("the agent went quiet");
+            sent.push(message.clone());
+            if message["id"] == id && message.get("method").is_none() {
+                return sent;
+            }
+        }
+    }
+
+    #[test]
+    fn a_session_is_kept_listed_and_carried_on_in_another_agent() {
+        let dir = std::env::temp_dir().join(format!("stlocal-agent-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = dir.join(".sessions");
+        let answer = |text: &str| vec![json!({ "message": { "role": "assistant", "content": text }, "done": true })];
+        let (endpoint, ollama) = scripted_ollama(vec![answer("Blue."), answer("You asked about the sky.")]);
+
+        let (agent, rx) = test_agent(endpoint.clone(), &store);
+        agent.handle(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }));
+        let init = until_answer(&rx, 1).pop().unwrap();
+        assert_eq!((init["result"]["agentCapabilities"]["loadSession"].as_bool(), init["result"]["agentCapabilities"]["sessionCapabilities"]["list"].is_object()), (Some(true), true));
+        agent.handle(json!({ "jsonrpc": "2.0", "id": 2, "method": "session/new", "params": { "cwd": dir, "mcpServers": [] } }));
+        let id = until_answer(&rx, 2).pop().unwrap()["result"]["sessionId"].as_str().unwrap().to_string();
+        let prompt = "What colour is the sky?\n\n---\n\n# Working in smarterterm\nInstructions.";
+        agent.handle(json!({ "jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": { "sessionId": id, "prompt": [{ "type": "text", "text": prompt }] } }));
+        until_answer(&rx, 3);
+
+        // Another agent (the next run of the app) lists it and loads it.
+        let (agent, rx) = test_agent(endpoint, &store);
+        agent.handle(json!({ "jsonrpc": "2.0", "id": 1, "method": "session/list", "params": {} }));
+        let listed = until_answer(&rx, 1).pop().unwrap();
+        assert_eq!(listed["result"]["sessions"][0]["sessionId"], id.as_str());
+        assert_eq!(listed["result"]["sessions"][0]["title"], "What colour is the sky?");
+        assert_eq!(listed["result"]["sessions"][0]["cwd"], dir.to_str().unwrap());
+        agent.handle(json!({ "jsonrpc": "2.0", "id": 2, "method": "session/load", "params": { "sessionId": id, "cwd": dir, "mcpServers": [] } }));
+        let replayed: Vec<(String, String)> = until_answer(&rx, 2)
+            .iter()
+            .filter(|m| m["method"] == "session/update")
+            .map(|m| (m["params"]["update"]["sessionUpdate"].as_str().unwrap().to_string(), m["params"]["update"]["content"]["text"].as_str().unwrap_or_default().to_string()))
+            .collect();
+        assert_eq!(replayed, [("user_message_chunk".to_string(), "What colour is the sky?".to_string()), ("agent_message_chunk".to_string(), "Blue.".to_string())]);
+        agent.handle(json!({ "jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": { "sessionId": id, "prompt": [{ "type": "text", "text": "What did I ask?" }] } }));
+        assert_eq!(until_answer(&rx, 3).last().unwrap()["result"]["stopReason"], "end_turn");
+
+        // The model saw the whole conversation, the earlier instructions included.
+        let bodies = ollama.join().unwrap();
+        let said: Vec<&str> = bodies[1]["messages"].as_array().unwrap().iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(said, ["system", "user", "assistant", "user"]);
+        assert_eq!(bodies[1]["messages"][1]["content"], prompt);
+        agent.handle(json!({ "jsonrpc": "2.0", "id": 4, "method": "session/load", "params": { "sessionId": "nope" } }));
+        assert!(until_answer(&rx, 4).last().unwrap()["error"]["message"].as_str().unwrap().contains("no session"));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     /// One prompt through the agent, with the model asking to run `command` and the user giving
     /// `answer` to the card. Returns what the agent sent, what Ollama was sent, and the folder.
     fn run_with_permission(name: &str, command: &str, answer: &str) -> (Vec<Value>, Vec<Value>, PathBuf) {
@@ -582,16 +778,7 @@ mod tests {
             vec![json!({ "message": { "role": "assistant", "content": "", "tool_calls": [call] }, "done": true })],
             vec![json!({ "message": { "role": "assistant", "content": "Finished." }, "done": true })],
         ]);
-        let (tx, rx) = mpsc::channel();
-        let options = Options { model: "m".into(), num_ctx: None, think: false, read_only: false, endpoint };
-        let agent = Arc::new(Agent {
-            options,
-            out: Out(Arc::new(Mutex::new(Box::new(Lines(tx, Vec::new()))))),
-            sessions: Mutex::new(HashMap::new()),
-            turns: Mutex::new(HashMap::new()),
-            next_session: AtomicU64::new(1),
-            requests: Requests::default(),
-        });
+        let (agent, rx) = test_agent(endpoint, &dir.join(".sessions"));
         agent.handle(json!({ "jsonrpc": "2.0", "id": 1, "method": "session/new", "params": { "cwd": dir, "mcpServers": [] } }));
         let session = rx.recv().unwrap()["result"]["sessionId"].as_str().unwrap().to_string();
         agent.handle(json!({ "jsonrpc": "2.0", "id": 2, "method": "session/prompt", "params": { "sessionId": session, "prompt": [{ "type": "text", "text": "go" }] } }));

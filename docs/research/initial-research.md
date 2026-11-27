@@ -969,6 +969,17 @@ Upstream's chat helper runs docked under each tab's panes.
   permission request is shown by the helper's generic card, which uses the call's `kind`,
   `locations` and `rawInput.command`. With "you can look up files for free, commands need
   permission" in the system prompt, Gemma read files directly instead of asking to run `ls`.
+- **Agent-pane sessions in the list** (2026-11-27): upstream's session view filters by origin with
+  `MVP_SESSIONS_ORIGIN_FILTER = ShellOnly` (agent-pane rows hidden; `WTA_SESSIONS_SHOW_AGENT_PANE=1`
+  shows them), and `session_history::classify_and_map` subtracts every session in
+  `agent-pane-sessions.jsonl` from the agent's `session/list`, so after a restart they are gone even
+  with the switch. `decide_enter_action` and `dispatch_resume_in_agent_pane` refuse a `custom:` agent's
+  agent-pane row. And the helper learns its pane only from `WT_SESSION`: without it the origin record
+  has no pane and live rows cannot be focused. All four are handled (VENDORED change 9, `id_env` on
+  `TerminalOptions`). stlocal keeps sessions as JSON files and implements `session/list` (cwd filter,
+  cursor = offset) and `session/load` (history replayed as `user_message_chunk` /
+  `agent_message_chunk` / completed `tool_call` updates before the answer). The list shows the first
+  8 characters of an id, so ids are UUID-shaped.
 - **Not done**: `agent-hook` in `stctl` (needed only for the hooks of `agentSessionManagement`). `acpModel` is passed
   to the agent as `--model` but has not been tried with a real agent.
 

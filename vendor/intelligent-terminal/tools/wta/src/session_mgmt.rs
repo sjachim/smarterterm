@@ -163,6 +163,18 @@ pub fn decide_enter_action(row: &RowSnapshot) -> EnterAction {
                     id.strip_prefix("custom:")
                         .is_some_and(|name| !name.is_empty())
                 });
+            // smarterterm: a custom agent's session that ran in the agent
+            // pane is loaded back into a pane like any other agent's; the
+            // helper starts the agent it is configured with, which is the
+            // custom one (smarterterm refuses a session of another agent).
+            #[cfg(not(windows))]
+            let custom_native = custom_native
+                || (row.origin == SessionOrigin::AgentPane
+                    && !row.is_wsl
+                    && row.cli_source.canonical_provider_id().is_some_and(|id| {
+                        id.strip_prefix("custom:")
+                            .is_some_and(|name| !name.is_empty())
+                    }));
             // Only explicitly identified custom native profiles extend the
             // unknown-provider case. ACP and WSL routing remain unchanged.
             if matches!(row.cli_source, CliSource::Unknown(_)) && !custom_native {
@@ -583,12 +595,19 @@ mod tests {
         );
         r.is_wsl = false;
         r.origin = SessionOrigin::AgentPane;
+        #[cfg(windows)]
         assert_eq!(
             decide_enter_action(&r),
             EnterAction::NotResumable {
                 reason: NotResumableReason::UnknownCli
             }
         );
+        // smarterterm: loaded back into an agent pane, like a known agent's.
+        #[cfg(not(windows))]
+        assert!(matches!(
+            decide_enter_action(&r),
+            EnterAction::ResumeInAgentPane { .. }
+        ));
     }
 
     #[test]

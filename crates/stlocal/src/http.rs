@@ -61,9 +61,18 @@ impl Response {
 
 /// POST `body` (JSON) to `url` over `stream`, with extra `headers`, and read the answer's head.
 pub fn post(stream: TcpStream, url: &Url, headers: &[(String, String)], body: &str) -> Result<Response, String> {
+    request(stream, "POST", url, headers, body)
+}
+
+/// GET `url` over `stream` and read the answer's head.
+pub fn get(stream: TcpStream, url: &Url) -> Result<Response, String> {
+    request(stream, "GET", url, &[], "")
+}
+
+fn request(stream: TcpStream, method: &str, url: &Url, headers: &[(String, String)], body: &str) -> Result<Response, String> {
     let host = if url.host.contains(':') { format!("[{}]", url.host) } else { url.host.clone() };
     let mut request = format!(
-        "POST {} HTTP/1.1\r\nHost: {host}:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+        "{method} {} HTTP/1.1\r\nHost: {host}:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
         url.path,
         url.port,
         body.len()

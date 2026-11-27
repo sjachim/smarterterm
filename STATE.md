@@ -25,7 +25,7 @@ and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode; also f
 pane, locally or over `ssh -t`) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-414 tests and the 95 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+420 tests and the 102 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -38,15 +38,15 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Nothing half-done; no background branch is out.
 
 ## Next
-0. Local models, what is left: `stlocal` keeps no sessions (no resume); a choice of model in the
-   settings window; Szymon trying it on his desktop. Done 2026-11-27: `"acpAgent": "ollama"` +
-   `"acpModel"` (stlocal); its own tools (read, list, search; commands and changes to files after
-   the permission card).
+0. Local models, what is left: Szymon trying it on his desktop. Done 2026-11-27: `"acpAgent":
+   "ollama"` + `"acpModel"` (stlocal), the model chosen in the settings window; its own tools (read,
+   list, search; commands and changes to files after the permission card); its sessions kept,
+   listed and resumed.
 1. Marks, what is left: marks on a scrollbar (Windows Terminal's `showMarksOnScrollbar`), once there is
    a scrollbar. Done 2026-11-25: a red bar beside failed commands and scrolling between them.
-2. Agent pane, what is left: `stctl agent-hook` (only for `agentSessionManagement`); a custom agent's (Grok's) sessions cannot be
-   resumed in the agent pane (upstream returns early for an agent it does not know); Szymon trying it
-   on the real desktop. Done 2026-11-27: the session list resumes sessions (in a terminal or in the
+2. Agent pane, what is left: `stctl agent-hook` (only for `agentSessionManagement`); Szymon trying it
+   on the real desktop. Done 2026-11-27 (late): agent-pane sessions are listed (also after a restart)
+   and a custom agent's are resumed in the pane (VENDORED local change 9). Done 2026-11-27: the session list resumes sessions (in a terminal or in the
    agent pane), `stctl get-settings`; the helper's prompts are our own, with the user's words first
    (VENDORED local change 8).
 3. Settings window, what is left: renaming a scheme (with the profiles that use it). Done: keys
@@ -349,6 +349,15 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
   `--read-only` drops the last three. Checked with `gemma4:26b` in the app: a file question answered by
   reading the file, a git question by one allowed `git status`. `stctl` no longer panics when its reader
   goes away (SIGPIPE back to the default). Smoke: 4 checks (95).
+- 2026-11-27 Local sessions, and agent-pane sessions in the list: stlocal keeps each conversation in
+  `$XDG_STATE_HOME/smarterterm/stlocal/sessions/ID.json` (UUID-shaped ids), answers `session/list` and
+  `session/load` (replays the user's words without the helper's instructions, the answers and the tool
+  calls). The helper's list hid agent-pane sessions (upstream's MVP filter) and dropped them from
+  history after a restart; smarterterm sets upstream's `WTA_SESSIONS_SHOW_AGENT_PANE=1` and the vendored
+  helper keeps them as agent-pane rows, resumes a custom agent's in the pane (VENDORED change 9). The
+  agent pane's helper gets `WT_SESSION` (its pane id), without which its sessions were never tied to a
+  pane. Checked: Gemma remembered a number across a restart and a resume; with Claude (one prompt) an
+  agent-pane session was listed after a restart and loaded into a new tab's pane. Smoke: 5 checks (100).
 - 2026-11-27 The helper's prompts are smarterterm's own (`prompts/smarterterm/`, chosen at build time with
   `WTA_PRODUCT_NAME` through `cfg(smarterterm_prompts)`): no Windows Terminal, `"$WT_WTCLI_PATH"` for `wtcli`,
   and the user's words before the instructions in a session's first message, so agents title the session by

@@ -29,6 +29,77 @@ const POSITIONS: [(&str, &str); 4] = [("bottom", "Bottom"), ("top", "Top"), ("le
 /// What happens to a pane when its program ends, as the settings file names it.
 const ENDINGS: [(&str, &str); 3] = [("automatic", "Close if it ended well"), ("always", "Always close"), ("never", "Stay open")];
 
+/// The local model to run (`acpModel`): a list of the models Ollama has, asked of it through
+/// `stlocal --list-models` in the background, with the one in the file kept on it even when
+/// Ollama does not have it or does not answer.
+fn model_row(now: Option<&str>, apply: impl Fn(&[&str], Option<Value>) + 'static) -> adw::ComboRow {
+    let names = gtk::StringList::new(&now.into_iter().collect::<Vec<_>>());
+    let row = adw::ComboRow::builder().title("Model").subtitle("Asking Ollama for its models…").model(&names).build();
+    // Set while the list is filled, so that filling it writes nothing.
+    let filling = Rc::new(Cell::new(true));
+    row.set_selected(if now.is_some() { 0 } else { gtk::INVALID_LIST_POSITION });
+    filling.set(false);
+    row.connect_selected_notify(glib::clone!(
+        #[strong]
+        filling,
+        move |row| {
+            if filling.get() {
+                return;
+            }
+            if let Some(name) = row.selected_item().and_downcast::<gtk::StringObject>() {
+                apply(&["acpModel"], Some(json!(name.string().as_str())));
+            }
+        }
+    ));
+    let (tx, rx) = async_channel::bounded::<Result<Vec<String>, String>>(1);
+    std::thread::spawn(move || {
+        let listed = match crate::agent::locate_tool("stlocal", "SMARTERTERM_STLOCAL") {
+            None => Err("stlocal was not found; set acpModel in the file".to_string()),
+            Some(stlocal) => match std::process::Command::new(stlocal).arg("--list-models").stdin(std::process::Stdio::null()).output() {
+                Ok(out) if out.status.success() => Ok(String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).filter(|l| !l.is_empty()).collect()),
+                Ok(out) => Err(String::from_utf8_lossy(&out.stderr).trim().trim_start_matches("stlocal: ").to_string()),
+                Err(err) => Err(format!("stlocal could not be run: {err}")),
+            },
+        };
+        tx.send_blocking(listed).ok();
+    });
+    let now = now.map(str::to_string);
+    glib::spawn_future_local(glib::clone!(
+        #[weak]
+        row,
+        async move {
+            let Ok(listed) = rx.recv().await else { return };
+            let mut models = match listed {
+                Ok(models) => {
+                    row.set_subtitle(match (&now, models.is_empty()) {
+                        (_, true) => "Ollama has no models; fetch one with `ollama pull NAME`",
+                        (None, false) => "Choose one: the agent pane needs it",
+                        (Some(now), false) if !models.contains(now) => "The one chosen is not among Ollama's models",
+                        _ => "One of the models Ollama has",
+                    });
+                    models
+                }
+                Err(message) => {
+                    row.set_subtitle(&message);
+                    Vec::new()
+                }
+            };
+            if let Some(now) = &now
+                && !models.contains(now)
+            {
+                models.insert(0, now.clone());
+            }
+            filling.set(true);
+            let names: Vec<&str> = models.iter().map(String::as_str).collect();
+            row.set_model(Some(&gtk::StringList::new(&names)));
+            let at = now.as_ref().and_then(|now| models.iter().position(|m| m == now));
+            row.set_selected(at.map_or(gtk::INVALID_LIST_POSITION, |at| at as u32));
+            filling.set(false);
+        }
+    ));
+    row
+}
+
 /// Write one setting. `Err` is a message for the user; the file is then unchanged.
 fn write(path: &[&str], value: Option<Value>) -> Result<(), String> {
     write_with(|text| st_settings::edit::set(text, path, value.as_ref()))
@@ -219,14 +290,23 @@ pub fn show(parent: &impl IsA<gtk::Widget>, settings: &Settings, open_file: impl
         Some(id) => KNOWN_AGENTS.iter().position(|agent| agent.id == id).map_or(agent_names.len() - 1, |i| i + 1),
     };
     let agent = combo("Agent", &agent_names, agent_now);
+    let model = model_row(settings.agent.model.as_deref(), apply.clone());
+    let local_now = settings.agent.agent.as_deref().is_some_and(|id| KNOWN_AGENTS.iter().any(|agent| agent.local && agent.id == id));
+    model.set_visible(local_now);
     agent.connect_selected_notify(glib::clone!(
         #[strong]
         apply,
-        move |row| match row.selected() as usize {
-            0 => apply(&["acpAgent"], None),
-            n if n <= KNOWN_AGENTS.len() => apply(&["acpAgent"], Some(json!(KNOWN_AGENTS[n - 1].id))),
-            // The custom agent is described in the file; choosing it again changes nothing.
-            _ => {}
+        #[weak]
+        model,
+        move |row| {
+            let chosen = (row.selected() as usize).checked_sub(1).and_then(|n| KNOWN_AGENTS.get(n));
+            model.set_visible(chosen.is_some_and(|agent| agent.local));
+            match row.selected() as usize {
+                0 => apply(&["acpAgent"], None),
+                n if n <= KNOWN_AGENTS.len() => apply(&["acpAgent"], Some(json!(KNOWN_AGENTS[n - 1].id))),
+                // The custom agent is described in the file; choosing it again changes nothing.
+                _ => {}
+            }
         }
     ));
     let position_names: Vec<&str> = POSITIONS.iter().map(|(_, name)| *name).collect();
@@ -255,6 +335,7 @@ pub fn show(parent: &impl IsA<gtk::Widget>, settings: &Settings, open_file: impl
         move |row| apply(&["autoFixEnabled"], Some(json!(row.is_active())))
     ));
     agent_group.add(&agent);
+    agent_group.add(&model);
     agent_group.add(&position);
     agent_group.add(&detect);
     agent_group.add(&fix);

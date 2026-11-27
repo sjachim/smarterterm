@@ -56,6 +56,17 @@ Why it is here, and what was measured before deciding: `docs/research/spike-b-wt
    embeds them; `src/protocol/acp/prompt_builder.rs` then puts the user's words before the instructions
    in a session's first message (agents title a session by its start). Without the variable, as in
    upstream's tests, nothing changes.
+9. A custom agent's agent-pane session is resumed in a pane (2026-11-27): in
+   `src/session_mgmt.rs` (`decide_enter_action`), `#[cfg(not(windows))]`, a row of origin
+   `AgentPane` whose provider is `custom:NAME` is treated like a known agent's instead of
+   `UnknownCli`; upstream's test of that case asserts the new outcome off Windows. smarterterm sets
+   upstream's own `WTA_SESSIONS_SHOW_AGENT_PANE=1`, so the list shows agent-pane sessions at all.
+   With that variable set, `src/session_history.rs` (`classify_and_map`, `#[cfg(not(windows))]`)
+   keeps an earlier run's agent-pane sessions from the agent's `session/list` as `AgentPane` rows
+   instead of subtracting them, so they are still listed after a restart.
+   And `src/app.rs` (`dispatch_resume_in_agent_pane`, `#[cfg(not(windows))]`) sends such a session's
+   `custom:NAME` as the `agent_id` of `resume_in_new_agent_tab` instead of giving up on an agent it
+   does not know.
 
 ## Building and testing
 
