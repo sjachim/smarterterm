@@ -18,6 +18,11 @@ Add an entry in the same commit that brings the material in.
 
 - Microsoft Intelligent Terminal and Windows Terminal (MIT): feature set, settings schema, behaviour.
 - Pan-Maciek/LaTeRm (no licence): the idea of typesetting LaTeX inside a terminal. No code taken.
+- Monokai (Wimer Hazenberg's colour palette): the colour values of the built-in "Monokai" scheme in
+  `crates/st-settings/src/our-schemes.json`, written from the published palette; the bright colours
+  are our own lighter shades. Colour values only, no code or files copied.
+- Ubuntu's Terminal (GNOME Terminal, GPL): the window's layout (header bar, tab row). Behaviour and
+  look only, built from libadwaita's own widgets.
 - Pandoc (GPL-2.0-or-later): from its manual, the rule that a `$` followed by a digit does not close
   a formula, which `st-rich` applies to Markdown. A rule in words; no code taken.
 - tmux (ISC): the control-mode protocol, from its wiki page "Control Mode" and from watching tmux 3.6a

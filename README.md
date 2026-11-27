@@ -64,6 +64,13 @@ Keys are Windows Terminal's defaults, and can be changed in the settings file:
 | Ctrl+Alt+. | Ask the agent about the failed command, or show its answer (also a click on the warning) |
 | Ctrl+Shift+/ | Switch the agent pane between the chat and its list of the agent's sessions |
 
+The window looks like Ubuntu's own Terminal: a header bar with the new-tab button and the profile
+menu at the left, the tab's title in the middle, search and a main menu at the right, and under it
+a row of tabs that share its width, shown once there are two. `"showTabsInTitlebar": true` puts
+the tabs in the title bar instead, as Windows Terminal does.
+
+![The window with three tabs](docs/screenshots/ubuntu-layout.png)
+
 "Rename tab" (command palette or right-click menu) gives a tab a name that stays.
 New tabs and panes start in the directory of the pane you were in. If a profile's program cannot
 be started, the window says why and opens your shell instead. A pane closes when its program
@@ -417,7 +424,7 @@ Keys read so far: `defaultProfile`, `firstWindowPreference`, `keepSessionsRunnin
 `schemes`; and
 `keybindings` / `actions`, for example `{ "keys": "ctrl+t", "id": "Terminal.OpenNewTab" }`
 (`"id": null` frees a key).
-Windows Terminal's 16 colour schemes are built in (Campbell is the default). The file is read at
+Windows Terminal's 16 colour schemes are built in, and Monokai, which is the default. The file is read at
 start and again whenever it is saved: open terminals take the new colours, fonts and cursors, and
 the keys, profile menu and palette follow. A mistake in it is reported in the window; a file that
 does not parse at start means the built-in defaults, and later leaves things as they were.

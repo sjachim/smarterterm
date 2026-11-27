@@ -351,17 +351,18 @@ const ACTIVE: &str = "active";
 const AGENT_PANE: &str = "agent-pane";
 
 const STYLE: &str = "
-window.smarterterm .titlebar { background: #202020; min-height: 40px; }
-window.smarterterm tabbar .box { background: transparent; box-shadow: none; padding: 0; min-height: 40px; }
-window.smarterterm tabbar tab { min-height: 32px; margin: 6px 0 0 0; border-radius: 6px 6px 0 0; }
-window.smarterterm tabbar tab:selected { background: #0c0c0c; }
-window.smarterterm windowcontrols { margin: 0 6px; }
+window.smarterterm.tabs-in-titlebar .titlebar { background: #202020; min-height: 40px; }
+window.smarterterm.tabs-in-titlebar tabbar .box { background: transparent; box-shadow: none; padding: 0; min-height: 40px; }
+window.smarterterm.tabs-in-titlebar tabbar tab { min-height: 32px; margin: 6px 0 0 0; border-radius: 6px 6px 0 0; }
+window.smarterterm.tabs-in-titlebar tabbar tab:selected { background: #0c0c0c; }
+window.smarterterm.tabs-in-titlebar windowcontrols { margin: 0 6px; }
 window.smarterterm paned > separator { background: #2b2b2b; min-width: 1px; min-height: 1px; }
 window.smarterterm .agent-pane.dock-bottom { border-top: 2px solid #0078d4; }
 window.smarterterm .agent-pane.dock-top { border-bottom: 2px solid #0078d4; }
 window.smarterterm .agent-pane.dock-right { border-left: 2px solid #0078d4; }
 window.smarterterm .agent-pane.dock-left { border-right: 2px solid #0078d4; }
-window.smarterterm .statusbar { background: #0c0c0c; border-top: 1px solid #2b2b2b; min-height: 28px; padding: 0 10px; }
+window.smarterterm .statusbar { background: @headerbar_bg_color; border-top: 1px solid @headerbar_shade_color; min-height: 28px; padding: 0 10px; }
+window.smarterterm.tabs-in-titlebar .statusbar { background: #0c0c0c; border-top: 1px solid #2b2b2b; }
 window.smarterterm .statusbar label { font-size: 0.9em; }
 window.smarterterm .statusbar .failed { color: #f9c23c; }
 window.smarterterm .statusbar button { min-height: 22px; padding: 0 6px; margin: 2px 0; }
@@ -1589,7 +1590,9 @@ fn carry_out(ctx: &Ctx, action: Action) -> bool {
         Action::ToggleSidebar => {
             let show = !ctx.sidebar.is_visible();
             ctx.sidebar.set_visible(show);
-            ctx.tab_bar.set_visible(!show);
+            // Without the sidebar the tab row is back, unless it shows tabs only when there are several.
+            let several = ctx.tabs.n_pages() > 1 || current_settings().tabs_in_titlebar;
+            ctx.tab_bar.set_visible(!show && several);
             refresh_sidebar(tabs);
             if show {
                 sidebar::refresh_background(&ctx.sidebar, background_sessions());
@@ -1635,6 +1638,31 @@ fn install_style() {
     );
 }
 
+/// The header bar's main menu: what a menu is for, the rest being in the command palette.
+fn main_menu() -> gio::Menu {
+    let item = |menu: &gio::Menu, label: &str, action: Action| {
+        let item = gio::MenuItem::new(Some(label), None);
+        item.set_action_and_target_value(Some("win.run"), Some(&action.id().to_variant()));
+        menu.append_item(&item);
+    };
+    let menu = gio::Menu::new();
+    let windows = gio::Menu::new();
+    item(&windows, "New Window", Action::NewWindow);
+    item(&windows, "Command Palette", Action::CommandPalette);
+    item(&windows, "Sidebar", Action::ToggleSidebar);
+    item(&windows, "Full Screen", Action::ToggleFullscreen);
+    menu.append_section(None, &windows);
+    let sessions = gio::Menu::new();
+    item(&sessions, "Attach to tmux", Action::AttachTmux);
+    item(&sessions, "Attach to screen", Action::AttachScreen);
+    menu.append_section(None, &sessions);
+    let settings = gio::Menu::new();
+    item(&settings, "Preferences", Action::OpenSettings);
+    item(&settings, "Open Settings File", Action::OpenSettingsFile);
+    menu.append_section(None, &settings);
+    menu
+}
+
 /// The dropdown next to "+": one entry per profile.
 fn profile_menu(settings: &Settings) -> gio::Menu {
     let menu = gio::Menu::new();
@@ -1660,9 +1688,8 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
     install_style();
 
     let tabs = adw::TabView::new();
-    let tab_bar = adw::TabBar::builder().view(&tabs).autohide(false).expand_tabs(false).build();
     let new_tab = gtk::Button::builder()
-        .icon_name("list-add-symbolic")
+        .icon_name(if settings.tabs_in_titlebar { "list-add-symbolic" } else { "tab-new-symbolic" })
         .tooltip_text("New tab (Ctrl+Shift+T)")
         .valign(gtk::Align::Center)
         .css_classes(["flat"])
@@ -1674,15 +1701,59 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         .valign(gtk::Align::Center)
         .css_classes(["flat"])
         .build();
-    // The title bar, as in Windows Terminal: tabs from the left, "+" and the profile menu after
-    // the last tab, then empty space to drag the window by, and the window buttons.
-    let strip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    strip.append(&tab_bar);
-    strip.append(&new_tab);
-    strip.append(&profiles);
-    strip.append(&gtk::Box::builder().hexpand(true).build());
-    strip.append(&gtk::WindowControls::new(gtk::PackType::End));
-    let title_bar = gtk::WindowHandle::builder().child(&strip).css_classes(["titlebar"]).build();
+    // Two layouts. By default Ubuntu's Terminal's: a header bar with the new-tab buttons at the
+    // left, the window's title in the middle, search and the main menu at the right, and under
+    // it a row of tabs that share its width, hidden while there is one tab. With
+    // `showTabsInTitlebar`, Windows Terminal's: tabs from the left of the title bar, "+" and the
+    // profile menu after the last tab, then space to drag the window by.
+    let (top_bars, tab_bar, window_title): (Vec<gtk::Widget>, adw::TabBar, Option<adw::WindowTitle>) = if settings.tabs_in_titlebar {
+        let tab_bar = adw::TabBar::builder().view(&tabs).autohide(false).expand_tabs(false).build();
+        let strip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        strip.append(&tab_bar);
+        strip.append(&new_tab);
+        strip.append(&profiles);
+        strip.append(&gtk::Box::builder().hexpand(true).build());
+        strip.append(&gtk::WindowControls::new(gtk::PackType::End));
+        let title_bar = gtk::WindowHandle::builder().child(&strip).css_classes(["titlebar"]).build();
+        (vec![title_bar.upcast()], tab_bar, None)
+    } else {
+        let title = adw::WindowTitle::new("smarterterm", "");
+        let header = adw::HeaderBar::builder().title_widget(&title).build();
+        header.pack_start(&new_tab);
+        header.pack_start(&profiles);
+        let menu = gtk::MenuButton::builder()
+            .icon_name("open-menu-symbolic")
+            .tooltip_text("Main menu")
+            .menu_model(&main_menu())
+            .primary(true)
+            .build();
+        header.pack_end(&menu);
+        let find = gtk::Button::builder()
+            .icon_name("system-search-symbolic")
+            .tooltip_text("Find (Ctrl+Shift+F)")
+            .action_name("win.run")
+            .action_target(&Action::Find.id().to_variant())
+            .build();
+        header.pack_end(&find);
+        // Shown only with more than one tab, as `autohide` would, but at once: its sliding in
+        // would resize every terminal row by row while a program (screen, say) is starting.
+        let tab_bar = adw::TabBar::builder().view(&tabs).autohide(false).expand_tabs(true).visible(false).build();
+        for signal in ["page-attached", "page-detached"] {
+            tabs.connect_local(signal, false, glib::clone!(
+                #[weak]
+                tab_bar,
+                #[upgrade_or]
+                None,
+                move |values| {
+                    let tabs = values[0].get::<adw::TabView>().ok()?;
+                    let sidebar = tab_bar.root().and_then(|root| find_named(root.upcast_ref(), "st-sidebar")).is_some_and(|side| side.is_visible());
+                    tab_bar.set_visible(tabs.n_pages() > 1 && !sidebar);
+                    None
+                }
+            ));
+        }
+        (vec![header.upcast(), tab_bar.clone().upcast()], tab_bar, Some(title))
+    };
 
     let toasts = adw::ToastOverlay::new();
     toasts.set_child(Some(&tabs));
@@ -1772,7 +1843,9 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
     }
 
     let layout = adw::ToolbarView::new();
-    layout.add_top_bar(&title_bar);
+    for bar in &top_bars {
+        layout.add_top_bar(bar);
+    }
     layout.add_bottom_bar(&status);
     layout.set_content(Some(&body));
 
@@ -1782,8 +1855,28 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         .default_width(900)
         .default_height(560)
         .content(&layout)
-        .css_classes(["smarterterm"])
         .build();
+    // Added to GTK's own classes, not in their place: without `background` the window paints
+    // no background of its own, and the desktop shows through wherever nothing else is drawn.
+    window.add_css_class("smarterterm");
+    if settings.tabs_in_titlebar {
+        window.add_css_class("tabs-in-titlebar");
+    }
+    // The header bar's title is the tab's, as in Ubuntu's Terminal.
+    if let Some(title) = window_title {
+        let binding: Rc<RefCell<Option<glib::Binding>>> = Rc::default();
+        tabs.connect_selected_page_notify(move |tabs| {
+            if let Some(old) = binding.take() {
+                old.unbind();
+            }
+            match tabs.selected_page() {
+                Some(page) => {
+                    binding.replace(Some(page.bind_property("title", &title, "title").sync_create().build()));
+                }
+                None => title.set_title("smarterterm"),
+            }
+        });
+    }
 
     new_tab.connect_clicked(glib::clone!(
         #[weak]
@@ -1896,6 +1989,18 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         search: search.clone(),
     });
     CONTEXTS.with_borrow_mut(|contexts| contexts.push(Rc::downgrade(&ctx)));
+    // The header bar's buttons and main menu run actions by their ids (`Terminal.Find`).
+    let run_action = gio::SimpleAction::new("run", Some(glib::VariantTy::STRING));
+    run_action.connect_activate(glib::clone!(
+        #[weak]
+        ctx,
+        move |_, id| {
+            if let Some(action) = id.and_then(|v| v.get::<String>()).and_then(|id| Action::from_id(&id)) {
+                run(&ctx, action);
+            }
+        }
+    ));
+    window.add_action(&run_action);
     search.connect_closed(glib::clone!(
         #[weak]
         ctx,

@@ -20,7 +20,7 @@ pub use agent::{AgentSettings, Delegation, KNOWN_AGENTS, KnownAgent, PanePositio
 use serde::Deserialize;
 
 /// The scheme used when a profile names none, as in Windows Terminal.
-pub const DEFAULT_SCHEME: &str = "Campbell";
+pub const DEFAULT_SCHEME: &str = "Monokai";
 const DEFAULT_FONT_FACE: &str = "Monospace";
 const DEFAULT_FONT_SIZE: f64 = 11.0;
 const DEFAULT_HISTORY: usize = 9001;
@@ -303,6 +303,10 @@ pub struct Settings {
     /// `"tmuxControlMode"`: `tmux -CC` typed in a pane opens its session as tabs and panes. On
     /// unless turned off; off, it is left alone, as in a terminal that knows nothing of it.
     pub tmux_control_mode: bool,
+    /// `"showTabsInTitlebar"`: the tabs in the title bar, as Windows Terminal has them. Off by
+    /// default: the window looks like Ubuntu's own Terminal, a header bar with the title and a
+    /// row of tabs under it (Szymon's choice, 2026-11-27).
+    pub tabs_in_titlebar: bool,
     /// Problems found while loading, in plain words, for the user to see.
     pub warnings: Vec<String>,
     /// The file could not be read as JSON at all, so none of it is in these settings. While it
@@ -335,6 +339,7 @@ struct RawSettings {
     first_window_preference: Option<String>,
     keep_sessions_running: Option<bool>,
     tmux_control_mode: Option<bool>,
+    show_tabs_in_titlebar: Option<bool>,
 }
 
 /// `profiles` is an object with `defaults` and `list`; very old files have just the list.
@@ -645,10 +650,12 @@ pub fn new_guid() -> String {
     format!("{{{}-{}-{}-{}-{}}}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
 }
 
-/// The colour schemes that ship with smarterterm (Windows Terminal's set).
+/// The colour schemes that ship with smarterterm: Windows Terminal's set, and ours (Monokai, the
+/// default).
 pub fn built_in_schemes() -> Vec<ColorScheme> {
-    let raw: Vec<RawScheme> = serde_json::from_str(include_str!("default-schemes.json"))
-        .expect("the bundled colour schemes are valid");
+    let parse = |text: &str| serde_json::from_str::<Vec<RawScheme>>(text).expect("the bundled colour schemes are valid");
+    let mut raw = parse(include_str!("default-schemes.json"));
+    raw.extend(parse(include_str!("our-schemes.json")));
     raw.into_iter()
         .map(|scheme| scheme.resolve().expect("the bundled colour schemes use valid colours"))
         .collect()
@@ -857,9 +864,10 @@ impl Settings {
         // Programs that outlive the window are only of use if the next window finds them again.
         let keep_running = raw.keep_sessions_running.unwrap_or(false);
         let tmux_control_mode = raw.tmux_control_mode.unwrap_or(true);
+        let tabs_in_titlebar = raw.show_tabs_in_titlebar.unwrap_or(false);
         let restore_layout = restore_layout || keep_running;
 
-        Settings { profiles, hidden_profiles, default_profile, schemes, key_bindings, agent, restore_layout, keep_running, tmux_control_mode, warnings, unparsed, file: None }
+        Settings { profiles, hidden_profiles, default_profile, schemes, key_bindings, agent, restore_layout, keep_running, tmux_control_mode, tabs_in_titlebar, warnings, unparsed, file: None }
     }
 
     pub fn default_profile(&self) -> &Profile {
@@ -901,9 +909,11 @@ mod tests {
     }
 
     #[test]
-    fn ships_windows_terminals_schemes() {
+    fn ships_windows_terminals_schemes_and_monokai() {
         let schemes = built_in_schemes();
-        assert_eq!(schemes.len(), 16);
+        assert_eq!(schemes.len(), 17);
+        let monokai = schemes.iter().find(|s| s.name == "Monokai").unwrap();
+        assert_eq!(monokai.background, Color(0x27, 0x28, 0x22));
         let campbell = schemes.iter().find(|s| s.name == "Campbell").unwrap();
         assert_eq!(campbell.background, Color(0x0C, 0x0C, 0x0C));
         assert_eq!(campbell.foreground, Color(0xCC, 0xCC, 0xCC));
@@ -919,7 +929,7 @@ mod tests {
         assert_eq!(names, ["Bash", "Zsh"]);
         assert_eq!(settings.profiles[0].commandline.as_deref(), Some("/usr/bin/bash"));
         assert_eq!(settings.default_profile().name, "Zsh", "the login shell is the default");
-        assert_eq!(settings.default_profile().color_scheme, "Campbell");
+        assert_eq!(settings.default_profile().color_scheme, "Monokai");
         assert_eq!(settings.default_profile().cursor_shape, CursorShape::Bar);
         assert!(settings.warnings.is_empty());
     }
@@ -985,7 +995,7 @@ mod tests {
         assert_eq!(zsh.padding, Padding { left: 4.0, top: 2.0, right: 4.0, bottom: 2.0 });
         assert_eq!(build.padding, Padding::all(0.0), "a plain number is read too");
         assert_eq!(settings.scheme(&build.color_scheme).background, Color(0x10, 0x10, 0x10));
-        assert_eq!(settings.schemes.len(), 17);
+        assert_eq!(settings.schemes.len(), 18);
         assert!(settings.scheme("Mine").in_file && !settings.scheme("Campbell").in_file);
     }
 
@@ -1045,7 +1055,7 @@ mod tests {
     fn unknown_names_are_reported_not_fatal() {
         let text = r#"{ "defaultProfile": "Nope", "profiles": { "list": [ { "name": "Bash", "colorScheme": "Missing" } ] } }"#;
         let settings = Settings::parse(text, &machine());
-        assert_eq!(settings.profiles[0].color_scheme, "Campbell");
+        assert_eq!(settings.profiles[0].color_scheme, "Monokai");
         assert_eq!(settings.warnings.len(), 2);
         assert!(settings.warnings.iter().any(|w| w.contains("\"Missing\"")));
         assert!(settings.warnings.iter().any(|w| w.contains("\"Nope\"")));
@@ -1089,5 +1099,6 @@ mod tests {
         assert!(kept.keep_running && kept.restore_layout);
         assert!(!parse("").keep_running);
         assert!(parse("").tmux_control_mode && !parse(r#"{ "tmuxControlMode": false }"#).tmux_control_mode);
+        assert!(!parse("").tabs_in_titlebar && parse(r#"{ "showTabsInTitlebar": true }"#).tabs_in_titlebar);
     }
 }

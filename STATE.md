@@ -342,6 +342,12 @@ What is left after the unattended run of 2026-11-27 (done items are under "Done 
   `--read-only` drops the last three. Checked with `gemma4:26b` in the app: a file question answered by
   reading the file, a git question by one allowed `git status`. `stctl` no longer panics when its reader
   goes away (SIGPIPE back to the default). Smoke: 4 checks (95).
+- 2026-11-27 Szymon's feedback on the installed package: the window looks like Ubuntu's Terminal (an
+  `adw::HeaderBar` with new tab and profile menu, the tab's title, search and a main menu; a tab row under
+  it with tabs sharing its width, shown at once when there are two); `"showTabsInTitlebar": true` keeps
+  Windows Terminal's. The see-through window was ours: the builder's `css_classes` replaced GTK's
+  `background` class, so the window painted no background (now `add_css_class`). Monokai is built in and
+  the default scheme (`our-schemes.json`). Smoke clicks moved where the window's frame shifted them.
 - 2026-11-27 Accessibility (M10): `TerminalView` has the Terminal role and implements `GtkAccessibleText` (the
   visible screen as text from `Emulator::screen_text`, the cursor as caret, characters/words/lines), told of
   changes at most every 100 ms after output (insert when text was appended, else remove and insert).

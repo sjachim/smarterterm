@@ -269,7 +269,7 @@ settings
 
 # ---- a key chosen in the settings window: Keys page, the first row (New tab) ----
 sleep 1.5
-x key ctrl+comma sleep 1.5 click 634 52 sleep 1 click 450 180 sleep 1
+x key ctrl+comma sleep 1.5 click 634 52 sleep 1 click 450 209 sleep 1
 tabs_then=$(count tabs)
 x key ctrl+shift+y sleep 0.6
 check "a key pressed in the key dialog is taken by it, not by the window" is "$(count tabs)" "$tabs_then"
@@ -282,16 +282,16 @@ x key ctrl+shift+y sleep 1.5
 check "the new one does" is "$(count tabs)" $((tabs_then + 1))
 x key ctrl+shift+w sleep 1
 # "Default" in the same dialog.
-x key ctrl+comma sleep 1.5 click 634 52 sleep 1 click 450 180 sleep 1 click 497 377 sleep 1 key Escape sleep 1
+x key ctrl+comma sleep 1.5 click 634 52 sleep 1 click 450 209 sleep 1 click 497 377 sleep 1 key Escape sleep 1
 check "Default gives the key back and the file no longer mentions it" sh -c "! grep -q 'ctrl+shift+[ty]' '$home/.config/smarterterm/settings.json'"
 settings
 
 # ---- the Colours page: the default scheme duplicated, the copy renamed, then deleted ----
 sleep 1.5
 x key ctrl+comma sleep 1.5 click 510 52 sleep 1 click 474 222 sleep 1 key Return sleep 1.2
-check "Duplicate writes a full copy of a built-in scheme to the file" grep -qF '{ "name": "Campbell (copy)", "foreground": "#cccccc"' "$home/.config/smarterterm/settings.json"
+check "Duplicate writes a full copy of a built-in scheme to the file" grep -qF '{ "name": "Monokai (copy)", "foreground": "#f8f8f2"' "$home/.config/smarterterm/settings.json"
 x click 573 228 sleep 1 key ctrl+a type "Renamed copy" key Return sleep 1.2
-check "Rename gives the copy its new name in the file" sh -c "grep -qF '\"name\": \"Renamed copy\"' '$home/.config/smarterterm/settings.json' && ! grep -q 'Campbell (copy)' '$home/.config/smarterterm/settings.json'"
+check "Rename gives the copy its new name in the file" sh -c "grep -qF '\"name\": \"Renamed copy\"' '$home/.config/smarterterm/settings.json' && ! grep -q 'Monokai (copy)' '$home/.config/smarterterm/settings.json'"
 x click 662 228 sleep 1 click 524 346 sleep 1.2
 check "Delete takes the copy out of the file" sh -c "! grep -q 'Renamed copy' '$home/.config/smarterterm/settings.json'"
 # The keyboard is still in the settings window: Escape closes it, and the window's keys work again.
@@ -479,7 +479,9 @@ fi
 
 # ---- a GNU screen session opened in a tab (screen's sockets are in a directory of this run's own) ----
 if command -v screen >/dev/null; then
-    SCREENDIR="$work/screens" screen -dmS smokescreen sh -c 'echo in-the-screen; sleep 300'
+    # It keeps printing: screen starts a detached session 24 rows high and, attached to a
+    # shorter terminal, drops its top lines, so a line printed once might not be there.
+    SCREENDIR="$work/screens" screen -dmS smokescreen sh -c 'i=0; while [ $i -lt 600 ]; do echo in-the-screen; sleep 0.5; i=$((i+1)); done'
     sleep 0.5
     tabs_before=$(count tabs)
     x key ctrl+shift+p sleep 0.5 type "attach to screen" sleep 0.4 key Return sleep 2

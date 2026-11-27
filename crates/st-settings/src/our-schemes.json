@@ -1,0 +1,25 @@
+[
+  {
+    "name": "Monokai",
+    "background": "#272822",
+    "foreground": "#F8F8F2",
+    "cursorColor": "#F8F8F0",
+    "selectionBackground": "#49483E",
+    "black": "#272822",
+    "red": "#F92672",
+    "green": "#A6E22E",
+    "yellow": "#E6DB74",
+    "blue": "#66D9EF",
+    "purple": "#AE81FF",
+    "cyan": "#A1EFE4",
+    "white": "#F8F8F2",
+    "brightBlack": "#75715E",
+    "brightRed": "#FD5E95",
+    "brightGreen": "#B8F55A",
+    "brightYellow": "#F4E99A",
+    "brightBlue": "#8DE6F7",
+    "brightPurple": "#C9A8FF",
+    "brightCyan": "#C2F7F0",
+    "brightWhite": "#F9F8F5"
+  }
+]
