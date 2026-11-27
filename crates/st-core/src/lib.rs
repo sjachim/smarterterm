@@ -831,6 +831,33 @@ impl Emulator {
         lines.get(y).map(|l| l.as_str().trim_end().to_string()).unwrap_or_default()
     }
 
+    /// The screen as text, for assistive technology (a screen reader): the visible rows joined
+    /// by newlines, blanks at their ends left out except up to the cursor, and where the cursor
+    /// is in that text, counted in characters.
+    pub fn screen_text(&self) -> (String, usize) {
+        let lines = self.visible_lines();
+        let cursor = self.cursor();
+        let mut text = String::new();
+        let mut caret = 0;
+        for (y, line) in lines.iter().enumerate() {
+            if y > 0 {
+                text.push('\n');
+            }
+            let row = line.as_str();
+            let row = row.trim_end();
+            if y == cursor.y {
+                let before: usize = line.visible_cells().filter(|cell| cell.cell_index() < cursor.x).map(|cell| cell.str().chars().count()).sum();
+                caret = text.chars().count() + before;
+                text.push_str(row);
+                // The cursor may sit past the last character (after a prompt's space).
+                text.extend(std::iter::repeat_n(' ', before.saturating_sub(row.chars().count())));
+            } else {
+                text.push_str(row);
+            }
+        }
+        (text, caret)
+    }
+
     /// The cell that starts at column `x` of visible row `y`.
     pub fn cell(&self, x: usize, y: usize) -> Option<CellInfo> {
         let lines = self.visible_lines();
@@ -1577,6 +1604,19 @@ mod tests {
         e.feed(b"\x1b[=8u");
         e.key_down(Key::Char('a'), Modifiers::default());
         assert_eq!(sent(&rx), b"\x1b[97u");
+    }
+
+    #[test]
+    fn the_screen_is_read_as_text_with_the_cursor_in_it() {
+        let mut e = Emulator::new(GridSize::new(4, 20), Box::new(std::io::sink()));
+        e.feed(b"one\r\nprompt$ ");
+        let (text, caret) = e.screen_text();
+        assert_eq!(text, "one\nprompt$ \n\n");
+        assert_eq!(caret, "one\nprompt$ ".chars().count());
+        e.feed("é漢x".as_bytes());
+        let (text, caret) = e.screen_text();
+        assert!(text.starts_with("one\nprompt$ é漢x"));
+        assert_eq!(caret, "one\nprompt$ é漢x".chars().count(), "a wide character is one character, not two cells");
     }
 
     #[test]

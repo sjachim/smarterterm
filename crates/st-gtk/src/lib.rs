@@ -263,6 +263,11 @@ mod imp {
         pub(super) pointer: Cell<(f64, f64)>,
         /// One texture per image on screen; `None` for data that could not be decoded.
         pub(super) textures: RefCell<HashMap<[u8; 32], Option<crate::render::Picture>>>,
+        /// The screen as text and the cursor's place in it, as assistive technology was last
+        /// told (see `AccessibleTextImpl`).
+        pub(super) a11y_text: RefCell<(String, usize)>,
+        /// A refresh of that text is waiting.
+        pub(super) a11y_queued: Cell<bool>,
         /// When the terminal was made: animations run from it.
         pub(super) started: Instant,
         /// A redraw for an animation's next frame is waiting.
@@ -338,6 +343,8 @@ mod imp {
                 autoscroll: RefCell::new(None),
                 pointer: Cell::new((0.0, 0.0)),
                 textures: RefCell::new(HashMap::new()),
+                a11y_text: RefCell::default(),
+                a11y_queued: Cell::new(false),
                 started: Instant::now(),
                 frame_due: Cell::new(false),
                 rows: RefCell::new(HashMap::new()),
@@ -383,6 +390,39 @@ mod imp {
         const NAME: &'static str = "StTerminalView";
         type Type = super::TerminalView;
         type ParentType = gtk::Widget;
+        type Interfaces = (gtk::AccessibleText,);
+
+        fn class_init(klass: &mut Self::Class) {
+            // A screen reader treats it as a terminal and reads its text (`AccessibleTextImpl`).
+            klass.set_accessible_role(gtk::AccessibleRole::Terminal);
+        }
+    }
+
+    /// What a screen reader is given: the visible screen as text, with the cursor as caret.
+    /// Offsets are in characters.
+    impl AccessibleTextImpl for TerminalView {
+        fn contents(&self, start: u32, end: u32) -> Option<glib::Bytes> {
+            let text = self.a11y_text.borrow();
+            Some(glib::Bytes::from(super::char_slice(&text.0, start as usize, end as usize).as_bytes()))
+        }
+
+        fn contents_at(&self, offset: u32, granularity: gtk::AccessibleTextGranularity) -> Option<(u32, u32, glib::Bytes)> {
+            let text = self.a11y_text.borrow();
+            let (start, end) = super::text_unit(&text.0, offset as usize, granularity);
+            Some((start as u32, end as u32, glib::Bytes::from(super::char_slice(&text.0, start, end).as_bytes())))
+        }
+
+        fn caret_position(&self) -> u32 {
+            self.a11y_text.borrow().1 as u32
+        }
+
+        fn selection(&self) -> Vec<gtk::AccessibleTextRange> {
+            Vec::new()
+        }
+
+        fn default_attributes(&self) -> Vec<(glib::GString, glib::GString)> {
+            Vec::new()
+        }
     }
 
     impl ObjectImpl for TerminalView {
@@ -471,7 +511,7 @@ glib::wrapper! {
     /// A terminal: one program on a PTY, drawn as a grid of cells.
     pub struct TerminalView(ObjectSubclass<imp::TerminalView>)
         @extends gtk::Widget,
-        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+        @implements gtk::Accessible, gtk::AccessibleText, gtk::Buildable, gtk::ConstraintTarget;
 }
 
 /// A Pango font from a profile's description; one without a size, such as just a family name,
@@ -500,6 +540,40 @@ fn pty_geometry(rows: usize, cols: usize, m: CellMetrics) -> PtyGeometry {
         cols: cols.min(u16::MAX as usize) as u16,
         pixel_width: clamp(cols as f32 * m.width),
         pixel_height: clamp(rows as f32 * m.height),
+    }
+}
+
+/// The characters `start..end` of `text` (`end` past the end means to the end).
+fn char_slice(text: &str, start: usize, end: usize) -> &str {
+    let at = |n: usize| text.char_indices().nth(n).map_or(text.len(), |(i, _)| i);
+    let (from, to) = (at(start), at(end.max(start)));
+    &text[from..to]
+}
+
+/// The character, word or line of `text` around character `offset`, as a range of characters.
+/// Sentences and paragraphs are taken to be lines: a terminal has no better idea of them.
+fn text_unit(text: &str, offset: usize, granularity: gtk::AccessibleTextGranularity) -> (usize, usize) {
+    let chars: Vec<char> = text.chars().collect();
+    let offset = offset.min(chars.len());
+    match granularity {
+        gtk::AccessibleTextGranularity::Character => (offset, (offset + 1).min(chars.len())),
+        gtk::AccessibleTextGranularity::Word => {
+            let word = |c: &char| !c.is_whitespace();
+            let mut start = offset;
+            while start > 0 && chars.get(start - 1).is_some_and(word) {
+                start -= 1;
+            }
+            let mut end = offset;
+            while chars.get(end).is_some_and(word) {
+                end += 1;
+            }
+            (start, end)
+        }
+        _ => {
+            let start = chars[..offset].iter().rposition(|c| *c == '\n').map_or(0, |i| i + 1);
+            let end = chars[offset..].iter().position(|c| *c == '\n').map_or(chars.len(), |i| offset + i + 1);
+            (start, end)
+        }
     }
 }
 
@@ -1499,6 +1573,7 @@ impl TerminalView {
             }
         }
         self.queue_draw();
+        self.queue_accessible_text();
         held
     }
 
@@ -1926,6 +2001,49 @@ impl TerminalView {
         status
     }
 
+    /// Bring what assistive technology knows of the screen up to date, a moment after output:
+    /// at most ten times a second, however fast the program prints.
+    fn queue_accessible_text(&self) {
+        let imp = self.imp();
+        if imp.a11y_queued.replace(true) {
+            return;
+        }
+        glib::timeout_add_local_once(
+            Duration::from_millis(100),
+            glib::clone!(
+                #[weak(rename_to = view)]
+                self,
+                move || {
+                    view.imp().a11y_queued.set(false);
+                    view.refresh_accessible_text();
+                }
+            ),
+        );
+    }
+
+    fn refresh_accessible_text(&self) {
+        let Some((text, caret)) = self.with_emulator(|e| e.screen_text()) else { return };
+        let imp = self.imp();
+        let (old_text, old_caret) = imp.a11y_text.borrow().clone();
+        if text != old_text {
+            let old_len = old_text.chars().count() as u32;
+            let new_len = text.chars().count() as u32;
+            let appended = text.starts_with(&old_text);
+            imp.a11y_text.replace((text, caret));
+            if appended {
+                self.update_contents(gtk::AccessibleTextContentChange::Insert, old_len, new_len);
+            } else {
+                self.update_contents(gtk::AccessibleTextContentChange::Remove, 0, old_len);
+                self.update_contents(gtk::AccessibleTextContentChange::Insert, 0, new_len);
+            }
+        } else {
+            imp.a11y_text.borrow_mut().1 = caret;
+        }
+        if caret != old_caret {
+            self.update_caret_position();
+        }
+    }
+
     /// Draw again after `wait`, for an animation's next frame; one wait at a time.
     pub(crate) fn redraw_in(&self, wait: Duration) {
         let imp = self.imp();
@@ -2158,6 +2276,19 @@ pub fn quote_for_shell(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_screen_reader_gets_characters_words_and_lines() {
+        use gtk::AccessibleTextGranularity as G;
+        let text = "one two\nprompt$ é漢";
+        assert_eq!(super::char_slice(text, 4, 7), "two");
+        assert_eq!(super::char_slice(text, 16, u32::MAX as usize), "é漢");
+        assert_eq!(super::text_unit(text, 5, G::Word), (4, 7));
+        assert_eq!(super::text_unit(text, 2, G::Line), (0, 8));
+        assert_eq!(super::text_unit(text, 10, G::Line), (8, 18));
+        assert_eq!(super::text_unit(text, 17, G::Character), (17, 18));
+    }
+
     use super::quote_for_shell;
 
     #[test]

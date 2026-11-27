@@ -25,7 +25,7 @@ and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode; also f
 pane, locally or over `ssh -t`) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-432 tests and the 118 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+434 tests and the 118 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -356,6 +356,11 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
   `--read-only` drops the last three. Checked with `gemma4:26b` in the app: a file question answered by
   reading the file, a git question by one allowed `git status`. `stctl` no longer panics when its reader
   goes away (SIGPIPE back to the default). Smoke: 4 checks (95).
+- 2026-11-27 Accessibility (M10): `TerminalView` has the Terminal role and implements `GtkAccessibleText` (the
+  visible screen as text from `Emulator::screen_text`, the cursor as caret, characters/words/lines), told of
+  changes at most every 100 ms after output (insert when text was appended, else remove and insert).
+  `tools/a11y-check.sh` reads it over AT-SPI (private Xvfb and a private D-Bus session with only the
+  accessibility bus). Not tried with Orca itself; no selection or text attributes yet.
 - 2026-11-27 `tools/build-deb.sh`: a `.deb` from the release programs (commands in `/usr/bin`, `wta` in
   `/usr/libexec/smarterterm`, which `agent::locate` now also searches, launcher, icon, `copyright` with
   LICENSE, NOTICE and the font, tmux and Microsoft licences). Checked by unpacking it into a scratch root

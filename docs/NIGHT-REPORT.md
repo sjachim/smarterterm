@@ -6,13 +6,14 @@ verified, what failed or is unverified, and what needs him.
 ## 2026-11-27 (afternoon and evening, unattended): the queue worked through
 
 You said to carry on without you. In short:
-- **Commits**: 14, `220b70f` onwards, on `m5-wta-vendor`. Nothing pushed.
+- **Commits**: 15, `220b70f` onwards, on `m5-wta-vendor`. Nothing pushed.
 - **Done**: the local model chosen in the settings window; scheme rename; a scrollbar with
   failed-command ticks; box drawing as shapes; wide glyphs centred; animated images; the kitty
   keyboard protocol completed; several tmux sessions at once; `tmux -CC` in hosted panes and a
   switch for its detection; `sthost` signals and peer check; background sessions in the sidebar;
-  a notice when another window takes a session; "Attach to screen"; a `.deb` package.
-- **Checks**: 432 unit tests and 118/118 smoke checks pass (from 419 and 100); clippy and
+  a notice when another window takes a session; "Attach to screen"; a `.deb` package; screen-reader
+  access.
+- **Checks**: 434 unit tests and 118/118 smoke checks pass (from 419 and 100); clippy and
   `cargo deny` clean; the vendored helper's suite unchanged (3,026 pass, the same 90 known failures).
 
 **What needs you:**
@@ -84,6 +85,17 @@ The details:
   helper in the package's `libexec`. The maintainer field is a placeholder, so no personal address
   goes in; your call in OPEN-QUESTIONS. Install it yourself with
   `sudo apt install ./target/deb/smarterterm_*.deb`.
+- **A screen reader can read the terminal** (M10 accessibility). The terminal says it is a terminal
+  and gives its screen as text, with the cursor as caret, as GTK 4.14 allows for custom widgets.
+  `tools/a11y-check.sh` reads it over AT-SPI the way Orca would. Checked three times in a row: the
+  typed line, its output and the caret after the prompt. Not tried with Orca itself; selection and
+  text attributes are not exposed yet.
+  - **A slip on the way, nothing changed**: my first try used a plain private `dbus-run-session`. Its
+    standard service files started portals, gvfs and the keyring with your real
+    `XDG_RUNTIME_DIR`. Two mount attempts under `/run/user/1000` failed (the mounts were already
+    yours), and the keyring found your running one and stopped. None of them stayed running. The
+    tool now uses a bus config whose only service is the accessibility bus, and CLAUDE.md warns
+    against the plain way.
 - **Known, cosmetic**: the local model's command card shows the command's reason twice (the
   helper draws it both as the command's output preview and as its text). Left for now.
 - **The smoke test's permission-card check** failed twice in a row and then passed. The card was

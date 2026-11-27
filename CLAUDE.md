@@ -68,6 +68,10 @@ Rust comes from rustup (`~/.cargo/bin`; run `. ~/.cargo/env` in a shell that pre
   pane (a mock agent, and `stlocal` with a stand-in for Ollama), tmux tabs, layout restore and hosted sessions. Run it after any change to `st-gtk` or `st-app`
   (`cargo build --workspace` first, and `cargo build -p st-session --example take` for its takeover
   check: `cargo test` does not rebuild the binaries).
+- `tools/a11y-check.sh` — what a screen reader reads (AT-SPI), on a private Xvfb display inside a private
+  D-Bus session whose only service is the accessibility bus. Never use a plain `dbus-run-session` for
+  such tests: its standard service directories start portals, gvfs and the keyring with the real
+  `XDG_RUNTIME_DIR`, which reach the user's desktop session.
 
 `vendor/intelligent-terminal/` is upstream's agent orchestrator, vendored and being ported to Linux.
 It is outside the Cargo workspace: build and test it from `vendor/intelligent-terminal/tools/wta`
