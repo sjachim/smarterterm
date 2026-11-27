@@ -491,6 +491,24 @@ if command -v screen >/dev/null; then
     SCREENDIR="$work/screens" screen -S smokescreen -X quit 2>/dev/null
 fi
 
+# ---- a tab kept running in the background: closed, it goes to the sidebar, and comes back ----
+tabs_before=$(count tabs)
+x type "KEEPVAR=still-here" key Return sleep 0.3
+x key ctrl+shift+p sleep 0.5 type "keep this tab" sleep 0.4 key Return sleep 1
+x key ctrl+shift+t sleep 1 key ctrl+Page_Up sleep 0.5 key ctrl+shift+p sleep 0.5 type "close tab" sleep 0.4 key Return sleep 1
+check "a kept tab that is closed leaves the window" is "$(count tabs)" "$tabs_before"
+check "and is put aside, not ended" events_have '"tab_kept"'
+x key ctrl+shift+s sleep 1.5 click 60 480 sleep 1.5
+check "the sidebar brings it back" is "$(count tabs)" $((tabs_before + 1))
+x key ctrl+shift+s sleep 0.5 type "echo got-\$KEEPVAR" key Return sleep 0.5
+check "with the same shell running in it" screen_has "got-still-here"
+# The last window asks before the tabs kept aside end with it.
+x key ctrl+shift+p sleep 0.5 type "close tab" sleep 0.4 key Return sleep 1
+x key alt+F4 sleep 1.5 key Escape sleep 1
+check "the last window asks before closing while a tab is kept aside" sh -c "kill -0 $app"
+x key ctrl+shift+p sleep 0.5 type "close background tabs" sleep 0.4 key Return sleep 1
+check "Close background tabs ends it" events_have '"Terminal.CloseBackgroundTabs"'
+
 # ---- the layout comes back ----
 settings '"firstWindowPreference": "persistedWindowLayout",'
 sleep 1.5

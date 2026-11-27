@@ -25,7 +25,7 @@ and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode; also f
 pane, locally or over `ssh -t`) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-434 tests and the 118 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+435 tests and the 124 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -42,8 +42,8 @@ What is left after the unattended run of 2026-11-27 (done items are under "Done 
 1. Szymon: try on the real desktop the scrollbar and its ticks, box drawing, two `tmux -CC` sessions,
    "Attach to screen", the local model with its Model row, the `.deb` (`sudo apt install
    ./target/deb/smarterterm_*.deb`), and Orca on the terminal; answer the new OPEN-QUESTIONS rows.
-2. Hosted sessions: per-tab "keep running" as upstream has it (look at what upstream does first);
-   images carried over a re-attach (the snapshot has text only; spike D's question 7).
+2. Hosted sessions: images carried over a re-attach (the snapshot has text only; spike D's question 7).
+   Done 2026-11-27: per-tab "keep running".
 3. `?task` in the palette: the pane's contents as context (Szymon's call, OPEN-QUESTIONS); Copilot and
    OpenCode (not installed here, their first-prompt form unchecked).
 4. M8: SSH domains (WezTerm-style: a profile that is a remote host, its panes over one connection).
@@ -342,6 +342,15 @@ What is left after the unattended run of 2026-11-27 (done items are under "Done 
   `--read-only` drops the last three. Checked with `gemma4:26b` in the app: a file question answered by
   reading the file, a git question by one allowed `git status`. `stctl` no longer panics when its reader
   goes away (SIGPIPE back to the default). Smoke: 4 checks (95).
+- 2026-11-27 Per-tab "keep running" (upstream's "headless mode", `doc/specs/tab-keep-running.md`):
+  `Terminal.ToggleKeepRunning` from the tab's right-click menu (new: `TabView` menu with keep / close), the
+  main menu and the palette; a ↻ indicator on the tab. A kept tab closed (`Terminal.CloseTab`, the tab's ×,
+  its window) is put aside in `st-app/src/kept.rs` with its widgets and programs alive, listed in the
+  sidebar's "In the background" and restored into any window of the process (terminals re-wired to it);
+  its last pane closing ends it. With session hosts, a kept tab's panes are released instead and become
+  background sessions. The last window asks before closing while tabs are kept aside (no tray to return
+  to, and each launch is its own process). `Terminal.CloseBackgroundTabs` ends them. `page_of` no longer
+  calls `TabView::page` (it panicked for a tab not in the view). Smoke: 6 checks (124).
 - 2026-11-27 Szymon's feedback on the installed package: the window looks like Ubuntu's Terminal (an
   `adw::HeaderBar` with new tab and profile menu, the tab's title, search and a main menu; a tab row under
   it with tabs sharing its width, shown at once when there are two); `"showTabsInTitlebar": true` keeps

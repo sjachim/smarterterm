@@ -409,6 +409,14 @@ With `"firstWindowPreference": "persistedWindowLayout"` a window opens the way t
 closed: its tabs and their names, how each is split, and every pane's profile and directory. The
 programs themselves start afresh; their output is not kept (that comes with detach and attach).
 
+A single tab can be kept running too: "Keep Running in the Background" in the tab's right-click
+menu (or the main menu, or the command palette) marks it, and its tab shows a ↻ icon. Closing that
+tab, or a window holding it, then takes it off the screen with its programs still running. It is
+listed in the sidebar under "In the background", and one click puts it back, with the same shell
+and everything in it. Such tabs live as long as smarterterm does, so its last window asks before
+closing while one is kept. "Close Background Tabs" ends them all. Closing a kept tab's last pane
+still ends it, as does turning the mark off again.
+
 Experimental: with `"keepSessionsRunning": true` the programs themselves survive. Each pane then
 runs under a small session host (`sthost`), closing the window only lets go of it, and the next
 window is attached to the same programs, with what they printed in the meantime. Closing a pane
@@ -416,7 +424,8 @@ or its tab still ends its program; `sthost list` shows what is running and `stho
 one. Programs no window shows (from a window whose layout was not kept, say) are listed in the
 sidebar under "In the background", and one chosen there opens in a new tab. A pane whose session
 another window took says so and waits for Enter. SIGTERM, SIGINT or SIGHUP to a host ends its
-program and removes its socket. Inline images are not carried over, and a program that leaves the alternate screen after a
+program and removes its socket. A kept tab whose programs run under session hosts is simply let
+go when closed, and shows up among these background sessions. Inline images are not carried over, and a program that leaves the alternate screen after a
 re-attach gets its normal screen back without the history from before.
 
 Keys read so far: `defaultProfile`, `firstWindowPreference`, `keepSessionsRunning`; per profile `name`, `guid`, `commandline`, `startingDirectory`,

@@ -326,9 +326,10 @@ pub(crate) fn pane_root(page: &adw::TabPage) -> Option<adw::Bin> {
     [container.start_child(), container.end_child()].into_iter().flatten().find_map(|child| child.downcast().ok())
 }
 
-/// The tab that holds a pane tree.
+/// The tab that holds a pane tree, if it is one of this view's (a tab put aside is in none).
 pub(crate) fn page_of(tabs: &adw::TabView, root: &adw::Bin) -> Option<adw::TabPage> {
-    Some(tabs.page(&root.parent()?))
+    let container = root.parent()?;
+    (0..tabs.n_pages()).map(|index| tabs.nth_page(index)).find(|page| page.child() == container)
 }
 
 /// A tab's agent pane, if it has been opened (it may be hidden).
@@ -802,7 +803,11 @@ fn background_sessions() -> Vec<sidebar::BackgroundSession> {
         })
         .collect();
     sessions.sort_by(|a, b| a.title.cmp(&b.title).then_with(|| a.id.cmp(&b.id)));
-    sessions
+    // Tabs kept running inside this process come first, oldest first.
+    let mut all: Vec<sidebar::BackgroundSession> =
+        crate::kept::list().into_iter().map(|(id, title, cwd)| sidebar::BackgroundSession { id: format!("kept:{id}"), title, cwd }).collect();
+    all.extend(sessions);
+    all
 }
 
 /// The path of a `file://host/path` URL as a shell reports its directory (OSC 7).
@@ -828,8 +833,121 @@ fn path_of_file_url(url: &str) -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(std::ffi::OsString::from_vec(out)))
 }
 
+thread_local! {
+    /// The user has agreed that the last window closes and the tabs kept running end with it.
+    static CLOSING_ANYWAY: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The last window is closing while tabs are kept running in the background: they would end
+/// with it. Ask.
+fn confirm_closing_kept(window: &gtk::Window, count: usize) {
+    let ask = adw::AlertDialog::builder()
+        .heading("Close the last window?")
+        .body(if count == 1 {
+            "A tab is kept running in the background. Its programs end when smarterterm's last window closes.".to_string()
+        } else {
+            format!("{count} tabs are kept running in the background. Their programs end when smarterterm's last window closes.")
+        })
+        .close_response("keep")
+        .default_response("keep")
+        .build();
+    ask.add_responses(&[("keep", "Keep the Window"), ("close", "Close and End Them")]);
+    ask.set_response_appearance("close", adw::ResponseAppearance::Destructive);
+    ask.connect_response(
+        None,
+        glib::clone!(
+            #[weak]
+            window,
+            move |_, response| {
+                if response == "close" {
+                    CLOSING_ANYWAY.set(true);
+                    window.close();
+                    CLOSING_ANYWAY.set(false);
+                }
+            }
+        ),
+    );
+    ask.present(Some(window));
+}
+
+/// The pane of a tab that last had the keyboard.
+fn active_pane_of(page: &adw::TabPage) -> Option<TerminalView> {
+    let terminals = panes::terminals(&pane_root(page)?);
+    terminals.iter().find(|pane| pane.has_css_class(ACTIVE)).cloned().or_else(|| terminals.first().cloned())
+}
+
+/// Mark the tab `page` to keep running in the background, or unmark it; its tab shows which.
+fn toggle_keep_running(tabs: &adw::TabView, page: &adw::TabPage) {
+    let Some(root) = pane_root(page) else { return };
+    let on = crate::kept::toggle(tab_id(&root));
+    show_kept(page, on);
+    if let Some(toasts) = tabs.ancestor(adw::ToastOverlay::static_type()).and_downcast::<adw::ToastOverlay>() {
+        let text = if on {
+            "This tab keeps running in the background when it or the window is closed"
+        } else {
+            "This tab no longer keeps running when closed"
+        };
+        toast(&toasts, text, 4);
+    }
+}
+
+fn show_kept(page: &adw::TabPage, on: bool) {
+    page.set_indicator_icon(on.then(|| gio::ThemedIcon::new("media-playlist-repeat-symbolic")).as_ref());
+    page.set_indicator_tooltip(if on { "Keeps running in the background when closed" } else { "" });
+}
+
+/// Show a tab that was put aside in `tabs` again, its programs as they are now.
+fn restore_kept(tabs: &adw::TabView, id: u32) {
+    let Some(kept) = crate::kept::take(id) else { return };
+    let page = tabs.append(&kept.content);
+    page.set_title(&kept.title);
+    show_kept(&page, crate::kept::is_marked(id));
+    // Its terminals' callbacks are this window's now (they may have been another's).
+    for pane in panes::terminals(&kept.content) {
+        if !pane.has_css_class(AGENT_PANE) {
+            wire_terminal(tabs, &pane);
+        }
+    }
+    tabs.set_selected_page(&page);
+    if let Some(pane) = active_pane_of(&page) {
+        panes::focus_later(&pane);
+    }
+    refresh_background_everywhere();
+}
+
+/// End every tab put aside.
+fn close_background_tabs() -> usize {
+    let all = crate::kept::take_all();
+    let count = all.len();
+    for kept in all {
+        crate::kept::unmark(kept.id);
+        for pane in panes::terminals(&kept.content) {
+            pane.kill();
+        }
+    }
+    refresh_background_everywhere();
+    count
+}
+
+/// Bring every window's list of background sessions and tabs up to date, where it shows.
+fn refresh_background_everywhere() {
+    let contexts: Vec<Rc<Ctx>> = CONTEXTS.with_borrow(|contexts| contexts.iter().filter_map(std::rc::Weak::upgrade).collect());
+    if contexts.is_empty() {
+        return;
+    }
+    let sessions = background_sessions();
+    for ctx in contexts {
+        if ctx.sidebar.is_visible() {
+            sidebar::refresh_background(&ctx.sidebar, sessions.iter().map(|s| sidebar::BackgroundSession { id: s.id.clone(), title: s.title.clone(), cwd: s.cwd.clone() }).collect());
+        }
+    }
+}
+
 /// Open the background session `id` in a new tab, with the default profile's look.
 fn open_background_session(tabs: &adw::TabView, id: &str) {
+    if let Some(kept) = id.strip_prefix("kept:").and_then(|n| n.parse().ok()) {
+        return restore_kept(tabs, kept);
+    }
     let settings = current_settings();
     let profile = settings.default_profile();
     match crate::hosted::reattach(id, &options_for(&settings, profile)) {
@@ -1171,7 +1289,11 @@ pub(crate) fn close_pane(tabs: &adw::TabView, pane: &TerminalView) {
     pane.kill();
     match removed {
         Removed::FocusNext(next) => panes::focus_later(&next),
-        Removed::TabEmpty => tabs.close_page(&page),
+        Removed::TabEmpty => {
+            // Its last pane closing ends a tab, kept running or not.
+            crate::kept::unmark(pane_root(&page).map_or(0, |root| tab_id(&root)));
+            tabs.close_page(&page)
+        }
     }
 }
 
@@ -1587,6 +1709,18 @@ fn carry_out(ctx: &Ctx, action: Action) -> bool {
             }
         }
         Action::RenameTab => rename_tab(ctx),
+        Action::CloseTab => {
+            let Some(page) = tabs.selected_page() else { return false };
+            tabs.close_page(&page);
+        }
+        Action::ToggleKeepRunning => {
+            let Some(page) = tabs.selected_page() else { return false };
+            toggle_keep_running(tabs, &page);
+        }
+        Action::CloseBackgroundTabs => {
+            let closed = close_background_tabs();
+            toast(&ctx.toasts, &format!("{closed} tab{} ended", if closed == 1 { "" } else { "s" }), 3);
+        }
         Action::ToggleSidebar => {
             let show = !ctx.sidebar.is_visible();
             ctx.sidebar.set_visible(show);
@@ -1653,6 +1787,8 @@ fn main_menu() -> gio::Menu {
     item(&windows, "Full Screen", Action::ToggleFullscreen);
     menu.append_section(None, &windows);
     let sessions = gio::Menu::new();
+    item(&sessions, "Keep Tab Running in the Background", Action::ToggleKeepRunning);
+    item(&sessions, "Close Background Tabs", Action::CloseBackgroundTabs);
     item(&sessions, "Attach to tmux", Action::AttachTmux);
     item(&sessions, "Attach to screen", Action::AttachScreen);
     menu.append_section(None, &sessions);
@@ -1900,9 +2036,23 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
     ));
     window.add_action(&new_tab_action);
 
-    // Closing a tab stops every program in it.
+    // Closing a tab stops every program in it, unless it is kept running in the background.
     tabs.connect_close_page(|tabs, page| {
         let closed = pane_root(page).map_or(0, |root| tab_id(&root));
+        let terminals = panes::terminals(&page.child());
+        let hosted = !terminals.is_empty() && terminals.iter().filter(|pane| !pane.has_css_class(AGENT_PANE)).all(crate::hosted::is_hosted);
+        if crate::kept::is_marked(closed) && !hosted {
+            // Put aside with its programs running, to be shown again from the sidebar.
+            let cwd = active_pane_of(page).and_then(|pane| pane.working_directory());
+            crate::kept::put_aside(crate::kept::Kept { id: closed, title: page.title().to_string(), cwd, content: page.child() });
+            crate::control::emit("tab_kept", json!({ "tab_id": closed.to_string(), "window_id": window_id(tabs).to_string() }));
+            tabs.close_page_finish(page, true);
+            refresh_background_everywhere();
+            return glib::Propagation::Stop;
+        }
+        // Kept running with its programs under session hosts: they are let go, and run on there.
+        let keep_hosted = crate::kept::is_marked(closed) && hosted;
+        crate::kept::unmark(closed);
         crate::control::emit("tab_closed", json!({ "tab_id": closed.to_string(), "window_id": window_id(tabs).to_string() }));
         GIVEN_TITLES.with_borrow_mut(|titles| titles.remove(&closed));
         TAB_NAMES.with_borrow_mut(|names| names.remove(&closed));
@@ -1915,9 +2065,12 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
             crate::tmux::detach(page);
         }
         for pane in panes::terminals(&page.child()) {
-            pane.kill();
+            if keep_hosted { pane.release() } else { pane.kill() }
         }
         tabs.close_page_finish(page, true);
+        if keep_hosted {
+            refresh_background_everywhere();
+        }
         glib::Propagation::Stop
     });
     // The last tab takes the window with it.
@@ -1963,6 +2116,33 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         #[upgrade_or]
         glib::Propagation::Proceed,
         move |window| {
+            // Tabs kept running: put aside if another window is left; the last window asks first,
+            // since what is put aside lives only as long as this process.
+            let kept: Vec<adw::TabPage> = (0..tabs.n_pages())
+                .map(|index| tabs.nth_page(index))
+                .filter(|page| pane_root(page).is_some_and(|root| crate::kept::is_marked(tab_id(&root))))
+                .collect();
+            let last = windows().len() <= 1;
+            if last && (!kept.is_empty() || crate::kept::count() > 0) && !CLOSING_ANYWAY.get() {
+                confirm_closing_kept(window.upcast_ref(), kept.len() + crate::kept::count());
+                return glib::Propagation::Stop;
+            }
+            if !last {
+                for page in &kept {
+                    tabs.close_page(page);
+                }
+            } else {
+                for page in &kept {
+                    if let Some(root) = pane_root(page) {
+                        crate::kept::unmark(tab_id(&root));
+                    }
+                }
+                for kept in crate::kept::take_all() {
+                    for pane in panes::terminals(&kept.content) {
+                        pane.kill();
+                    }
+                }
+            }
             // Remember the window before its programs go, if the settings ask for that.
             if current_settings().restore_layout
                 && let Some(window) = window.downcast_ref::<adw::ApplicationWindow>()
@@ -2001,6 +2181,57 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         }
     ));
     window.add_action(&run_action);
+
+    // The tab's own right-click menu: keeping it running, and closing it.
+    let tab_menu = gio::Menu::new();
+    tabs.set_menu_model(Some(&tab_menu));
+    let menu_page: Rc<RefCell<Option<adw::TabPage>>> = Rc::default();
+    tabs.connect_setup_menu(glib::clone!(
+        #[strong]
+        tab_menu,
+        #[strong]
+        menu_page,
+        move |_, page| {
+            menu_page.replace(page.cloned());
+            let Some(page) = page else { return };
+            tab_menu.remove_all();
+            let kept = pane_root(page).is_some_and(|root| crate::kept::is_marked(tab_id(&root)));
+            tab_menu.append(Some(if kept { "Stop Keeping It Running" } else { "Keep Running in the Background" }), Some("win.keep-menu-tab"));
+            tab_menu.append(Some("Close Tab"), Some("win.close-menu-tab"));
+        }
+    ));
+    let keep_menu_tab = gio::SimpleAction::new("keep-menu-tab", None);
+    keep_menu_tab.connect_activate(glib::clone!(
+        #[weak]
+        tabs,
+        #[strong]
+        menu_page,
+        move |_, _| {
+            if let Some(page) = menu_page.borrow().clone() {
+                toggle_keep_running(&tabs, &page);
+            }
+        }
+    ));
+    window.add_action(&keep_menu_tab);
+    let close_menu_tab = gio::SimpleAction::new("close-menu-tab", None);
+    close_menu_tab.connect_activate(glib::clone!(
+        #[weak]
+        tabs,
+        #[strong]
+        menu_page,
+        move |_, _| {
+            if let Some(page) = menu_page.borrow().clone() {
+                tabs.close_page(&page);
+            }
+        }
+    ));
+    window.add_action(&close_menu_tab);
+    // A new window says so if tabs are waiting in the background.
+    match crate::kept::count() {
+        0 => {}
+        1 => toast(&toasts, "A tab is kept running in the background: it is in the sidebar (Ctrl+Shift+S)", 6),
+        n => toast(&toasts, &format!("{n} tabs are kept running in the background: they are in the sidebar (Ctrl+Shift+S)"), 6),
+    }
     search.connect_closed(glib::clone!(
         #[weak]
         ctx,
