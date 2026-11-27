@@ -73,6 +73,8 @@ pub enum Action {
     ToggleAgentSessions,
     /// Show a tmux session as tabs and panes of this window (tmux control mode).
     AttachTmux,
+    /// Open a GNU screen session in a new tab (`screen -r`, or `-x` for one attached elsewhere).
+    AttachScreen,
     OpenNewTabDropdown,
     OpenSettingsFile,
     /// Open the settings window.
@@ -138,6 +140,7 @@ impl Action {
             Action::TriggerAutofix => "Terminal.TriggerAutofix".into(),
             Action::ToggleAgentSessions => "Terminal.ToggleAgentSessions".into(),
             Action::AttachTmux => "Terminal.AttachTmux".into(),
+            Action::AttachScreen => "Terminal.AttachScreen".into(),
             Action::OpenNewTabDropdown => "Terminal.OpenNewTabDropdown".into(),
             Action::OpenSettingsFile => "Terminal.OpenSettingsFile".into(),
             Action::OpenSettings => "Terminal.OpenSettingsUI".into(),
@@ -189,6 +192,7 @@ impl Action {
             "TriggerAutofix" => Action::TriggerAutofix,
             "ToggleAgentSessions" => Action::ToggleAgentSessions,
             "AttachTmux" => Action::AttachTmux,
+            "AttachScreen" => Action::AttachScreen,
             // Intelligent Terminal's names for the two splits.
             "SplitProfileRight" => Action::SplitPane(Side::Right),
             "SplitProfileDown" => Action::SplitPane(Side::Down),
@@ -267,6 +271,7 @@ impl Action {
             "triggerAutofix" => Action::TriggerAutofix,
             "toggleAgentSessions" => Action::ToggleAgentSessions,
             "attachTmux" => Action::AttachTmux,
+            "attachScreen" => Action::AttachScreen,
             "openNewTabDropdown" => Action::OpenNewTabDropdown,
             "openSettings" if text("target").is_none_or(|t| t == "settingsFile") => Action::OpenSettingsFile,
             "openSettings" if text("target") == Some("settingsUI") => Action::OpenSettings,
@@ -332,6 +337,7 @@ impl Action {
             Action::TriggerAutofix => "Ask the agent about the last failed command".into(),
             Action::ToggleAgentSessions => "Show or hide the agent sessions".into(),
             Action::AttachTmux => "Attach to tmux: the session as tabs and panes".into(),
+            Action::AttachScreen => "Attach to screen: a GNU screen session in a new tab".into(),
             Action::OpenNewTabDropdown => "Show the profile menu".into(),
             Action::OpenSettingsFile => "Open the settings file".into(),
             Action::OpenSettings => "Settings".into(),
@@ -388,6 +394,7 @@ impl Action {
             Action::TriggerAutofix,
             Action::ToggleAgentSessions,
             Action::AttachTmux,
+            Action::AttachScreen,
             Action::ToggleFullscreen,
             Action::ToggleSidebar,
             Action::Copy,

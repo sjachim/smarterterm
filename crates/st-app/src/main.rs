@@ -9,6 +9,7 @@ mod layout;
 mod palette;
 mod panes;
 mod prefs;
+mod screen;
 mod search;
 mod sidebar;
 mod tmux;

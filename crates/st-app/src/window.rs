@@ -1534,6 +1534,7 @@ fn carry_out(ctx: &Ctx, action: Action) -> bool {
             }
         }
         Action::AttachTmux => crate::tmux::attach(tabs, settings),
+        Action::AttachScreen => crate::screen::attach(tabs, settings),
         Action::ClosePane => match pane {
             Some(pane) => close_pane(tabs, &pane),
             None => return false,

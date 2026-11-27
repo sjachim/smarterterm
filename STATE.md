@@ -25,7 +25,7 @@ and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode; also f
 pane, locally or over `ssh -t`) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-431 tests and the 116 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+432 tests and the 118 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -356,6 +356,9 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
   `--read-only` drops the last three. Checked with `gemma4:26b` in the app: a file question answered by
   reading the file, a git question by one allowed `git status`. `stctl` no longer panics when its reader
   goes away (SIGPIPE back to the default). Smoke: 4 checks (95).
+- 2026-11-27 "Attach to screen" (`Terminal.AttachScreen`, `st-app/src/screen.rs`): `screen -ls` parsed, a picker
+  when there are several, the session opened in a new tab with `screen -r` (`-x` if attached elsewhere).
+  Tests run with a private `SCREENDIR` (CLAUDE.md), the smoke test too. M8's "screen discovery". Smoke: 2 checks.
 - 2026-11-27 Several tmux sessions at once: `tmux.rs` keeps a map of clients by an id of ours instead of one;
   each client's update loop carries its id, calls from a pane find their client by pane, closing a tab
   detaches the client owning it, Escape the client whose gateway the pane is; "Attach to tmux" to a session

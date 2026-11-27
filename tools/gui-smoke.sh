@@ -26,8 +26,8 @@ done
 # Short paths: a Unix socket path is limited to about 107 bytes.
 work=$(mktemp -d /tmp/st-smoke.XXXXXX)
 home="$work/home"; runtime="$work/run"; shots="$work/shots"
-mkdir -p "$home/.config/smarterterm" "$runtime" "$shots" "$work/drop dir"
-chmod 700 "$runtime"
+mkdir -p "$home/.config/smarterterm" "$runtime" "$shots" "$work/drop dir" "$work/screens"
+chmod 700 "$runtime" "$work/screens"
 printf 'PS1="smoke$ "\n' > "$home/.bashrc"
 printf '. ~/.bashrc\n' > "$home/.bash_profile"   # tmux starts login shells
 x() { DISPLAY=":$n" python3 -I "$repo/tools/xtest.py" "$@"; }
@@ -94,7 +94,7 @@ JSON
 launch() {
     ( unset WAYLAND_DISPLAY ZDOTDIR PYTHONSTARTUP; cd "$work"
       DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus HOME="$home" SHELL=/bin/bash DISPLAY=":$n" PATH="$work/bin:$PATH" \
-      SMARTERTERM_TMUX_SOCKET="$work/tmux.sock" OLLAMA_HOST="127.0.0.1:$ollama_port" \
+      SMARTERTERM_TMUX_SOCKET="$work/tmux.sock" SCREENDIR="$work/screens" OLLAMA_HOST="127.0.0.1:$ollama_port" \
       GDK_BACKEND=x11 GSK_RENDERER=cairo XDG_RUNTIME_DIR="$runtime" XDG_CONFIG_HOME="$home/.config" \
       XDG_STATE_HOME="$home/.local/state" exec "$bin/smarterterm" > "$work/app.log" 2>&1 ) &
     app=$!
@@ -108,8 +108,11 @@ cleanup() {
     for id in $(XDG_RUNTIME_DIR="$runtime" "$bin/sthost" list 2>/dev/null | cut -f1); do
         XDG_RUNTIME_DIR="$runtime" "$bin/sthost" kill "$id" 2>/dev/null
     done
-    # Only ever the server on our own socket.
+    # Only ever the server on our own socket, and screens in our own directory.
     [ -S "$work/tmux.sock" ] && tmux -S "$work/tmux.sock" kill-server 2>/dev/null
+    for screen in $(SCREENDIR="$work/screens" screen -ls 2>/dev/null | awk '/^\t/ { print $1 }'); do
+        SCREENDIR="$work/screens" screen -S "$screen" -X quit 2>/dev/null
+    done
     kill "$app" 2>/dev/null; sleep 0.5; kill -9 "$app" 2>/dev/null
     [ -n "${listener:-}" ] && kill "$listener" 2>/dev/null
     [ -n "${fake_ollama:-}" ] && kill "$fake_ollama" 2>/dev/null
@@ -472,6 +475,18 @@ if command -v tmux >/dev/null; then
     check "with tmuxControlMode off, tmux -CC opens no tab" is "$(count tabs)" "$tabs_before"
     check "and the pane does not take it over" is "$("$bin/stctl" capture-pane -t "$gateway" -l 400 | grep -c 'shown in its own tabs')" "$notices"
     tm kill-server; sleep 1
+fi
+
+# ---- a GNU screen session opened in a tab (screen's sockets are in a directory of this run's own) ----
+if command -v screen >/dev/null; then
+    SCREENDIR="$work/screens" screen -dmS smokescreen sh -c 'echo in-the-screen; sleep 300'
+    sleep 0.5
+    tabs_before=$(count tabs)
+    x key ctrl+shift+p sleep 0.5 type "attach to screen" sleep 0.4 key Return sleep 2
+    check "Attach to screen opens the session in a new tab" is "$(count tabs)" $((tabs_before + 1))
+    check "showing what it shows" screen_has "in-the-screen"
+    x key ctrl+shift+w sleep 1
+    SCREENDIR="$work/screens" screen -S smokescreen -X quit 2>/dev/null
 fi
 
 # ---- the layout comes back ----

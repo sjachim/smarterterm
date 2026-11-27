@@ -6,13 +6,13 @@ verified, what failed or is unverified, and what needs him.
 ## 2026-11-27 (afternoon and evening, unattended): the queue worked through
 
 You said to carry on without you. In short:
-- **Commits**: 11, `220b70f` to `e02e0d7`, on `m5-wta-vendor`. Nothing pushed.
+- **Commits**: 13, `220b70f` onwards, on `m5-wta-vendor`. Nothing pushed.
 - **Done**: the local model chosen in the settings window; scheme rename; a scrollbar with
   failed-command ticks; box drawing as shapes; wide glyphs centred; animated images; the kitty
   keyboard protocol completed; several tmux sessions at once; `tmux -CC` in hosted panes and a
   switch for its detection; `sthost` signals and peer check; background sessions in the sidebar;
-  a notice when another window takes a session.
-- **Checks**: 431 unit tests and 116/116 smoke checks pass (from 419 and 100); clippy and
+  a notice when another window takes a session; "Attach to screen".
+- **Checks**: 432 unit tests and 118/118 smoke checks pass (from 419 and 100); clippy and
   `cargo deny` clean; the vendored helper's suite unchanged (3,026 pass, the same 90 known failures).
 
 **What needs you:**
@@ -74,6 +74,10 @@ The details:
   one of its tabs, leaves only that session. 2 smoke checks. The first version of the test checked
   only counts, and passed while Escape had in fact detached the other session (the keyboard was in
   the wrong pane). It now checks by session name.
+- **"Attach to screen"** in the command palette (M8's "screen discovery"): GNU screen's sessions are
+  listed and the one chosen opens in a new tab (`screen -r`, or `-x` if attached elsewhere). Tests use
+  a private `SCREENDIR`, as they use a private tmux socket, so your own screen sessions are never seen.
+  A parser test and 2 smoke checks.
 - **Known, cosmetic**: the local model's command card shows the command's reason twice (the
   helper draws it both as the command's output preview and as its text). Left for now.
 - **The smoke test's permission-card check** failed twice in a row and then passed. The card was

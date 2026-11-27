@@ -64,7 +64,7 @@ Rust comes from rustup (`~/.cargo/bin`; run `. ~/.cargo/env` in a shell that pre
   The app runs the release build of the helper when there is one, so after changing the helper
   rebuild with `--release` before testing through the app.
 - `tools/gui-smoke.sh [display]` — the whole app on a private Xvfb display, driven with synthetic
-  keys and mouse (`tools/xtest.py`) and checked through `stctl`: 116 checks from typing to the agent
+  keys and mouse (`tools/xtest.py`) and checked through `stctl`: 118 checks from typing to the agent
   pane (a mock agent, and `stlocal` with a stand-in for Ollama), tmux tabs, layout restore and hosted sessions. Run it after any change to `st-gtk` or `st-app`
   (`cargo build --workspace` first, and `cargo build -p st-session --example take` for its takeover
   check: `cargo test` does not rebuild the binaries).
@@ -81,6 +81,7 @@ re-synced; never reformat or reorganise upstream files.
 
 - Target baseline: Ubuntu 24.04 LTS (GTK 4.14, libadwaita 1.5, GNOME 46, Wayland first, X11 working).
 - GUI tests and screenshots run on a private Xvfb/headless display, never on the real desktop (`DISPLAY=:0`).
-- Anything that starts smarterterm for a test must set `SMARTERTERM_TMUX_SOCKET` to a private path (and
-  `DBUS_SESSION_BUS_ADDRESS` to a path that does not exist): otherwise "Attach to tmux" reaches the user's
-  own tmux server, and notifications and links reach the real desktop. `tools/gui-smoke.sh` does both.
+- Anything that starts smarterterm for a test must set `SMARTERTERM_TMUX_SOCKET` and `SCREENDIR` to private
+  paths (and `DBUS_SESSION_BUS_ADDRESS` to a path that does not exist): otherwise "Attach to tmux" and
+  "Attach to screen" reach the user's own sessions, and notifications and links reach the real desktop.
+  `tools/gui-smoke.sh` does all three.
