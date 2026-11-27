@@ -15,5 +15,10 @@ path = "src/main.rs"
 anyhow.workspace = true
 # Only `setsid`, so that a host outlives the terminal it was started from.
 nix.workspace = true
+# SO_PEERCRED and the signal handlers.
+libc.workspace = true
 st-core = { path = "../st-core" }
 st-pty = { path = "../st-pty" }
+
+[dev-dependencies]
+libc.workspace = true

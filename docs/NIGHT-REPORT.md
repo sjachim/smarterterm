@@ -29,6 +29,10 @@ You said to carry on without you.
   other pane, and Escape detaches. 2 smoke checks, plus a try on a private display.
 - **Wide characters** (CJK, emoji, glyphs from a fallback font) are centred in their cells when the
   font draws them narrower. Looked at on a private display.
+- **`sthost` cleans up after itself.** Stopped with SIGTERM, SIGINT or SIGHUP, it now ends its
+  program and removes its socket; before, the socket was left behind. It also drops a connection
+  from another user (`SO_PEERCRED`), on top of the socket's file modes. These were open points from
+  spike D. 3 new tests, including one that the program under the host still ends on SIGTERM as usual.
 - **Known, cosmetic**: the local model's command card shows the command's reason twice (the
   helper draws it both as the command's output preview and as its text). Left for now.
 - **The smoke test's permission-card check** failed twice in a row and then passed. The card was

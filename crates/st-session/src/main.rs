@@ -93,6 +93,7 @@ fn host(args: Vec<String>) -> Result<u8> {
     nix::unistd::setsid().ok();
 
     let host = Host::start(config).context("starting the session")?;
+    host.stop_on_signals().context("handling signals")?;
     let code = host.run()?;
     // An exit status is one byte; anything larger is still a failure.
     Ok(u8::try_from(code).unwrap_or(1))

@@ -395,12 +395,15 @@ reachable through it.
   possible from any terminal; about a hundred lines with raw mode from `nix`).
 - The host does not handle signals. Killed with SIGTERM or SIGKILL it leaves its socket behind
   (`list` and the next host of that name clear it) and the program gets the PTY's hang-up.
+  *(2026-11-27: SIGTERM, SIGINT and SIGHUP now end the program and remove the socket; only SIGKILL
+  leaves it.)*
 - Not tested: a client stuck for longer than the write timeout; very large pastes while the
   program is not reading (the queue to the PTY writer is unbounded); logging out of the desktop
   (whether the systemd user session kills the hosts depends on `KillUserProcesses`; off by default
   on Ubuntu as far as I know, **unverified** and not checked on this machine); two hosts started with the same name in the same instant
   (there is no lock; one of them would lose its socket).
 - The host does not check who connects (`SO_PEERCRED`); it relies on the directory and socket modes.
+  *(2026-11-27: it now drops a connection from another user, checked with `SO_PEERCRED`.)*
 - The exit code of a program killed by a signal arrives as 1 (`portable-pty` reports no more).
 - Throughput and attach figures are from one run on a loaded machine.
 - The pending-wrap guess (4.3) is a known inexactness, not a verified-harmless one.

@@ -82,6 +82,9 @@ enum Message {
     /// The connection sent something that is not the protocol.
     Garbled(u64, String),
     Gone(u64),
+    /// The host was told to stop (SIGTERM, SIGINT, SIGHUP): the program is ended and the
+    /// session closed, its socket removed.
+    Stop,
 }
 
 /// The emulator's answers to the program's questions (cursor position, device attributes,
@@ -138,6 +141,10 @@ pub struct Host {
     scratch: Vec<u8>,
 
     stopping: Arc<AtomicBool>,
+    /// For [`stop_on_signals`](Host::stop_on_signals): a way into the loop from outside.
+    to_loop: SyncSender<Message>,
+    /// A stop was asked for: do not wait for a client once the program has ended.
+    stop_asked: bool,
 }
 
 impl Host {
@@ -175,6 +182,7 @@ impl Host {
         let emulator = Emulator::with_options(grid(size), Box::new(answers), options);
 
         let (sender, messages) = mpsc::sync_channel(64);
+        let to_loop = sender.clone();
         let from_program = sender.clone();
         spawn_thread("session-output", move || read_output(output, from_program));
 
@@ -206,6 +214,8 @@ impl Host {
             exit_code: None,
             scratch: Vec::new(),
             stopping,
+            to_loop,
+            stop_asked: false,
         })
     }
 
@@ -263,6 +273,9 @@ impl Host {
         loop {
             if let Some(client) = self.client {
                 self.send(client, &HostMessage::Exited { code });
+                return Ok(code);
+            }
+            if self.stop_asked {
                 return Ok(code);
             }
             // Nobody is attached. Keep the last screen and the exit code for a client that
@@ -327,6 +340,11 @@ impl Host {
                 self.connections.insert(id, stream);
             }
             Message::Gone(id) => self.disconnect(id),
+            Message::Stop => {
+                self.stop_asked = true;
+                // As for a client's Kill: SIGHUP, then SIGKILL for a program that ignores it.
+                self.pty.kill().ok();
+            }
             Message::Garbled(id, why) => {
                 self.send(id, &HostMessage::Refused(why));
                 self.disconnect(id);
@@ -469,6 +487,70 @@ impl Host {
     }
 }
 
+impl Host {
+    /// End the session cleanly when the host gets SIGTERM, SIGINT or SIGHUP: the program is
+    /// sent its hang-up and the socket is removed, instead of being left behind. The handlers
+    /// only write to a pipe; they are reset to the defaults in the program by `exec`.
+    pub fn stop_on_signals(&self) -> Result<()> {
+        let mut fds = [0; 2];
+        // SAFETY: `fds` has room for the two descriptors `pipe2` writes.
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+            bail!("a pipe for signals: {}", std::io::Error::last_os_error());
+        }
+        let [read_end, write_end] = fds;
+        SIGNAL_PIPE.store(write_end, Ordering::SeqCst);
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            // SAFETY: the handler only calls `write`, which is async-signal-safe, on a
+            // descriptor that stays open for the life of the process.
+            let installed = unsafe {
+                let mut action: libc::sigaction = std::mem::zeroed();
+                action.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+                action.sa_flags = libc::SA_RESTART;
+                libc::sigemptyset(&mut action.sa_mask);
+                libc::sigaction(signal, &action, std::ptr::null_mut())
+            };
+            if installed != 0 {
+                bail!("handling signal {signal}: {}", std::io::Error::last_os_error());
+            }
+        }
+        let to_loop = self.to_loop.clone();
+        spawn_thread("session-signals", move || {
+            let mut byte = 0u8;
+            // SAFETY: reads one byte into `byte` from the pipe's read end, which this thread owns.
+            while unsafe { libc::read(read_end, (&raw mut byte).cast(), 1) } == 1 {
+                if to_loop.send(Message::Stop).is_err() {
+                    return;
+                }
+            }
+        });
+        Ok(())
+    }
+}
+
+/// The write end of the pipe the signal handler writes to.
+static SIGNAL_PIPE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+extern "C" fn on_signal(signal: libc::c_int) {
+    let fd = SIGNAL_PIPE.load(Ordering::SeqCst);
+    let byte = signal as u8;
+    // SAFETY: `write` is async-signal-safe; a full pipe or a closed one only loses this wake-up.
+    unsafe { libc::write(fd, (&raw const byte).cast(), 1) };
+}
+
+/// Whether the other end of `stream` runs as the same user as the host. The socket's mode
+/// already keeps others out; this is a second check that does not depend on file modes.
+fn same_user(stream: &UnixStream) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut credentials = libc::ucred { pid: 0, uid: u32::MAX, gid: u32::MAX };
+    let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `credentials` and `length` describe a buffer of the size SO_PEERCRED fills.
+    let read = unsafe {
+        libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut credentials).cast(), &mut length)
+    };
+    // SAFETY: `geteuid` cannot fail.
+    read == 0 && credentials.uid == unsafe { libc::geteuid() }
+}
+
 fn spawn_thread(name: &str, body: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new().name(name.into()).spawn(body).expect("starting a thread");
 }
@@ -531,6 +613,9 @@ fn accept(listener: UnixListener, messages: SyncSender<Message>, stopping: Arc<A
             return;
         }
         let Ok(stream) = stream else { continue };
+        if !same_user(&stream) {
+            continue;
+        }
         let Ok(reading) = stream.try_clone() else { continue };
         stream.set_write_timeout(Some(WRITE_TIMEOUT)).ok();
         id += 1;
@@ -555,5 +640,16 @@ fn read_client(id: u64, stream: UnixStream, messages: SyncSender<Message>) {
         if messages.send(message).is_err() || last {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_connection_from_this_user_passes_the_peer_check() {
+        let (a, _b) = UnixStream::pair().unwrap();
+        assert!(same_user(&a));
     }
 }

@@ -2531,6 +2531,7 @@ name = "st-session"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "libc",
  "nix 0.29.0",
  "st-core",
  "st-pty",

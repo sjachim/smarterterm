@@ -633,3 +633,28 @@ fn launch_starts_a_host_that_stands_on_its_own() {
     st_session::kill_at(&host.socket).unwrap();
     host.ended();
 }
+
+#[test]
+fn a_host_told_to_stop_ends_its_program_and_takes_its_socket_away() {
+    let sandbox = Sandbox::new();
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        let mut host = sandbox.host(&format!("signal-{signal}"), &[], &["/bin/sleep", "120"]);
+        let program = host.info().program_pid.unwrap();
+        // SAFETY: a signal to the host process this test started.
+        assert_eq!(unsafe { libc::kill(host.child.id() as i32, signal) }, 0);
+        host.ended();
+        assert!(!process_exists(program), "signal {signal}: the program is still running");
+        assert!(!host.socket.exists(), "signal {signal}: the socket was left behind");
+    }
+}
+
+#[test]
+fn the_program_under_a_host_keeps_the_usual_signal_handling() {
+    // The host's own handlers must not reach the program: SIGTERM still ends a plain `sleep`.
+    let sandbox = Sandbox::new();
+    let host = sandbox.host("plain", &["--linger-ms", "0"], &["/bin/sleep", "120"]);
+    let program = host.info().program_pid.unwrap();
+    // SAFETY: a signal to the program of the host this test started.
+    assert_eq!(unsafe { libc::kill(program as i32, libc::SIGTERM) }, 0);
+    eventually("the program ends on SIGTERM", || !process_exists(program));
+}

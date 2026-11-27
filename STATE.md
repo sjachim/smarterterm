@@ -25,7 +25,7 @@ and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode; also f
 pane, locally or over `ssh -t`) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-426 tests and the 109 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+429 tests and the 109 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -60,7 +60,8 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
    the detection off (2026-11-27).
 5. Hosted sessions, beyond the first version (`st-app/src/hosted.rs`): a list of background sessions
    (sidebar), per-tab "keep running" as upstream has it, what to show for a session another window took,
-   images in snapshots, signal handling and a peer check in `sthost` (spike D's open questions).
+   images in snapshots (spike D's open questions). Done 2026-11-27: signal handling and a peer check in
+   `sthost`.
    Then M3 leftovers (kitty keyboard: key releases and Shift with letters; not known to break any
    program) and what `?task` in the palette lacks against upstream: the pane's contents as context
    (see `docs/OPEN-QUESTIONS.md`), Copilot and OpenCode (their way of taking a first prompt was not checked).
@@ -353,6 +354,9 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
   `--read-only` drops the last three. Checked with `gemma4:26b` in the app: a file question answered by
   reading the file, a git question by one allowed `git status`. `stctl` no longer panics when its reader
   goes away (SIGPIPE back to the default). Smoke: 4 checks (95).
+- 2026-11-27 `sthost`: SIGTERM, SIGINT and SIGHUP end the program (as Kill does) and remove the socket
+  (handlers write to a CLOEXEC self-pipe, so the program keeps default handling after exec); a
+  connection from another user is dropped (`SO_PEERCRED`). 3 tests.
 - 2026-11-27 Box-drawing and block characters (U+2500–U+259F) drawn as shapes, written from the
   Unicode charts (`st-gtk/src/boxdraw.rs`): light, heavy and double lines with their junctions,
   dashes, rounded corners and diagonals (GSK paths), eighths, halves, quadrants and shades; cell edges
