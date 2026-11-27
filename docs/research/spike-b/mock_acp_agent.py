@@ -36,6 +36,7 @@ for line in sys.stdin:
         text = " ".join(b.get("text", "") for b in params.get("prompt", []) if b.get("type") == "text")
         reply = "MOCK-REPLY: hello from a **Linux** mock agent. Prompt had %d characters." % len(text)
         reply += "\n\nsession folder: %s" % folders.get(sid, "?")
+        reply += "\n\nprompt began: %s" % " ".join(text.split())[:40]
         send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
             "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}}}})
         send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})

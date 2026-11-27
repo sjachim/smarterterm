@@ -49,6 +49,14 @@ Why it is here, and what was measured before deciding: `docs/research/spike-b-wt
    looks for `claude.exe` only), and `CLAUDE_CODE_EXECUTABLE` need not end in `.exe`. Without this
    the built-in Claude agent was "not installed" on Linux, which is also the default agent.
 
+8. smarterterm's own prompts (2026-11-27): `prompts/smarterterm/terminal-agent.md` and `auto-fix.md`
+   are upstream's with "smarterterm" for Windows Terminal / Intelligent Terminal and
+   `"$WT_WTCLI_PATH" --json list-profiles` (our `stctl`) for `wtcli`. `build.rs` sets
+   `cfg(smarterterm_prompts)` when `WTA_PRODUCT_NAME` is set, and `src/protocol/acp/prompt.rs` then
+   embeds them; `src/protocol/acp/prompt_builder.rs` then puts the user's words before the instructions
+   in a session's first message (agents title a session by its start). Without the variable, as in
+   upstream's tests, nothing changes.
+
 ## Building and testing
 
 ```bash
@@ -73,5 +81,4 @@ smarterterm runs it as its agent pane (`crates/st-app/src/agent.rs`): one `wta -
 terminal process and one `wta --connect-master` helper per tab, with `WT_WTCLI_PATH` pointing at
 `stctl`, which speaks `wtcli`'s commands over smarterterm's control socket. Still upstream's own
 strings in a few Rust sources (error texts such as "Try restarting Intelligent Terminal"), and the
-helper's prompt (`prompts/terminal-agent.md`) still says "Windows Terminal"; agents title the
-sessions it starts with that prompt's first line.
+helper's prompts are our own versions (local change 8).

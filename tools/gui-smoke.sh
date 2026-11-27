@@ -302,6 +302,8 @@ x type "hello" key Return sleep 3
 check "the agent answers in the pane" screen_has "MOCK-REPLY" "$agent"
 # Agents decide by the session's folder what they trust (Gemini ignores the helper's tools elsewhere).
 check "the agent's session starts in the pane's folder" screen_has "session folder: $home/proj" "$agent"
+# The first message starts with the user's words (agents title a session by it), then our instructions.
+check "the first message starts with what was typed" screen_has "prompt began: hello --- # Working in smarterterm" "$agent"
 x key ctrl+shift+i sleep 0.5 type "ls /nonexistent-third" key Return sleep 1.5
 check "the helper reports the failure (autofix_state detected)" events_have '"state":"detected"'
 x key ctrl+alt+period sleep 4

@@ -25,7 +25,7 @@ and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode; also f
 pane, locally or over `ssh -t`) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-398 tests and the 87 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+398 tests and the 88 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -38,15 +38,18 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Nothing half-done; no background branch is out.
 
 ## Next
+0. A local model in the agent pane (Szymon, 2026-11-27): an agent backed by an LLM on the local GPU,
+   e.g. Gemma through Ollama (0.21 here, `gemma4:26b`, RTX 3090). Leads: upstream's custom model
+   provider (`custom_model_provider.rs`, OpenAI-compatible endpoints, for Copilot and OpenCode, read
+   through `stctl get-settings`); Codex's own local mode (`--oss`, Ollama); OpenCode with an Ollama
+   provider; an ACP agent of our own over Ollama's API. Next after the helper prompt.
 1. Marks, what is left: marks on a scrollbar (Windows Terminal's `showMarksOnScrollbar`), once there is
    a scrollbar. Done 2026-11-25: a red bar beside failed commands and scrolling between them.
-2. Agent pane, what is left: sessions started in the agent pane are titled with the start of the
-   helper's instructions ("# Working in Windows Terminal …"), which also name Windows Terminal: the
-   helper's prompt wants adapting to smarterterm (`prompts/terminal-agent.md`, through `build-wta.sh`);
-   `stctl agent-hook` (only for `agentSessionManagement`); a custom agent's (Grok's) sessions cannot be
+2. Agent pane, what is left: `stctl agent-hook` (only for `agentSessionManagement`); a custom agent's (Grok's) sessions cannot be
    resumed in the agent pane (upstream returns early for an agent it does not know); Szymon trying it
    on the real desktop. Done 2026-11-27: the session list resumes sessions (in a terminal or in the
-   agent pane), `stctl get-settings`.
+   agent pane), `stctl get-settings`; the helper's prompts are our own, with the user's words first
+   (VENDORED local change 8).
 3. Settings window, what is left: renaming a scheme (with the profiles that use it). Done: keys
    are changed in the window (2026-11-24, late evening); the Colours page (2026-11-25); adding,
    copying, renaming, deleting and hiding profiles (2026-11-26).
@@ -334,6 +337,11 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
   previous / next failed command" (`Terminal.ScrollToPreviousFailedCommand` / `...NextFailedCommand`, command
   `scrollToFailedCommand`), no default keys. Profile setting `markFailedCommands` (on by default) and switches
   in the settings window. Szymon chose this over the earlier default of drawing nothing.
+- 2026-11-27 The helper's prompts are smarterterm's own (`prompts/smarterterm/`, chosen at build time with
+  `WTA_PRODUCT_NAME` through `cfg(smarterterm_prompts)`): no Windows Terminal, `"$WT_WTCLI_PATH"` for `wtcli`,
+  and the user's words before the instructions in a session's first message, so agents title the session by
+  them ("Say only the word pong --- # Working in smarterterm …" with Claude, one prompt). The mock agent
+  quotes the start of what it got; 1 smoke check (88).
 - 2026-11-27 The agent's list of sessions (Ctrl+Shift+/) resumes sessions: a terminal session through
   `stctl native-profile-resume` (a new tab runs `claude --resume ID` and the like, `KnownAgent::resume`;
   receipt with UUID-shaped ids), an agent-pane session through the `resume_in_new_agent_tab` event (a new

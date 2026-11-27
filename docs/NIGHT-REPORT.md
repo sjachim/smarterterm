@@ -3,6 +3,23 @@
 What happened while Szymon was away. Newest run first. Each entry says what was done, how it was
 verified, what failed or is unverified, and what needs him.
 
+## 2026-11-27: the helper's instructions, rewritten for smarterterm
+
+Szymon picked this next.
+
+- The instructions the helper sends the agent at the start of a session now say smarterterm, not
+  Windows Terminal or Intelligent Terminal. Where they told the agent to run `wtcli` to list
+  profiles, they now point at our `stctl`; `wtcli` does not exist on Linux.
+- The session's first message now starts with what you typed, with the instructions after it. Agents
+  title a session by the start of its first message, so sessions had all been called "# Working in
+  Windows Terminal". With Claude it is now "Say only the word pong --- # Working in smarterterm …".
+- This is a build-time switch in the vendored helper, set by `tools/build-wta.sh`; upstream's
+  builds and tests keep upstream's prompts (`VENDORED.md`, local change 8). Prompts you have
+  edited under `~/.local/state/smarterterm/IntelligentTerminal/prompts/` are left alone; unedited
+  ones are replaced by the new text.
+- Verified: one Claude prompt (answered "pong", title checked through the Claude adapter's own
+  session list), 88/88 smoke checks (new: the first message starts with what was typed).
+
 ## 2026-11-27: resuming sessions from the agent's list
 
 Szymon picked "Agent session view" from the queue.

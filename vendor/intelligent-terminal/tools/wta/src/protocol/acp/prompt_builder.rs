@@ -206,6 +206,10 @@ pub(crate) async fn build_prompt_text(
         }
     } else if prompt_body.is_empty() {
         format!("## User Request\n{}", user_text)
+    } else if cfg!(smarterterm_prompts) && include_base_prompt {
+        // smarterterm: the user's words first. Agents title a session by the start of its
+        // first message, which was otherwise the instructions' heading for every session.
+        format!("{}\n\n---\n\n{}", user_text, prompt_body)
     } else {
         format!("{}\n\n## User Request\n{}", prompt_body, user_text)
     };

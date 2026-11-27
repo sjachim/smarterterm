@@ -146,6 +146,11 @@ fn generate_locale_backends(manifest_dir: &Path, out_dir: &Path) {
     // texts. Opt-in at build time, so upstream's builds and tests are unchanged without it.
     println!("cargo:rerun-if-env-changed=WTA_PRODUCT_NAME");
     let product_name = std::env::var("WTA_PRODUCT_NAME").ok().filter(|name| !name.is_empty());
+    // smarterterm: the same switch selects its prompts (prompts/smarterterm/).
+    println!("cargo::rustc-check-cfg=cfg(smarterterm_prompts)");
+    if product_name.is_some() {
+        println!("cargo:rustc-cfg=smarterterm_prompts");
+    }
     for (locale, translations) in &catalog {
         generated.push_str(&format!("({locale:?}, &[\n"));
         for key in &keys {

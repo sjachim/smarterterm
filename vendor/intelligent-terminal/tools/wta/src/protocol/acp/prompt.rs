@@ -5,15 +5,29 @@ pub(crate) const RUNTIME_CONTEXT_MARKER: &str = "<!-- WTA_RUNTIME_CONTEXT -->";
 
 const USER_PROMPT_FILE_NAME: &str = "terminal-agent.md";
 const DEFAULT_PROMPT_FILE_NAME: &str = "terminal-agent.default.md";
+#[cfg(not(smarterterm_prompts))]
 const EMBEDDED_DEFAULT_PROMPT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/prompts/terminal-agent.md"
 ));
+// smarterterm: its own wording (no Windows Terminal, `stctl` for `wtcli`), chosen at build time
+// with WTA_PRODUCT_NAME so upstream's builds and tests keep upstream's prompts.
+#[cfg(smarterterm_prompts)]
+const EMBEDDED_DEFAULT_PROMPT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/prompts/smarterterm/terminal-agent.md"
+));
 
 const AUTOFIX_USER_PROMPT_FILE_NAME: &str = "auto-fix.md";
 const AUTOFIX_DEFAULT_PROMPT_FILE_NAME: &str = "auto-fix.default.md";
+#[cfg(not(smarterterm_prompts))]
 const EMBEDDED_AUTOFIX_PROMPT: &str =
     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/prompts/auto-fix.md"));
+#[cfg(smarterterm_prompts)]
+const EMBEDDED_AUTOFIX_PROMPT: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/prompts/smarterterm/auto-fix.md"
+));
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PlannerPromptTemplate {
