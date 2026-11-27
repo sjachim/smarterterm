@@ -1166,8 +1166,8 @@ fn copy_name(name: &str, taken: &[ColorScheme]) -> String {
         .expect("some number is free")
 }
 
-/// The Colours page: every scheme, its colours, and copying, changing and deleting the user's
-/// own. Built-in schemes are shown but not changed, as in Windows Terminal: a copy is.
+/// The Colours page: every scheme, its colours, and copying, changing, renaming and deleting the
+/// user's own. Built-in schemes are shown but not changed, as in Windows Terminal: a copy is.
 /// `schemes_changed` runs after a scheme was added or taken out.
 fn colours_page(
     over: &adw::PreferencesDialog,
@@ -1187,9 +1187,11 @@ fn colours_page(
     let first = settings.default_profile().color_scheme.clone();
     let about = adw::ActionRow::builder().title("Built in").build();
     let duplicate = gtk::Button::builder().label("Duplicate").valign(gtk::Align::Center).build();
+    let rename = gtk::Button::builder().label("Rename").valign(gtk::Align::Center).build();
     let delete = gtk::Button::builder().label("Delete").valign(gtk::Align::Center).build();
     delete.add_css_class("destructive-action");
     about.add_suffix(&duplicate);
+    about.add_suffix(&rename);
     about.add_suffix(&delete);
     let preview = gtk::Label::builder().use_markup(true).halign(gtk::Align::Start).margin_top(12).selectable(false).build();
     group.add(&chooser);
@@ -1229,6 +1231,8 @@ fn colours_page(
         #[weak]
         delete,
         #[weak]
+        rename,
+        #[weak]
         preview,
         move |name: &str| {
             let all = all.borrow();
@@ -1243,6 +1247,7 @@ fn colours_page(
             about.set_title(if !scheme.in_file { "Built in" } else if built_in { "Yours, in place of the built-in one" } else { "Yours" });
             about.set_subtitle(if scheme.in_file { "Written in settings.json; changes apply at once" } else { "Duplicate it to change its colours" });
             delete.set_sensitive(scheme.in_file);
+            rename.set_sensitive(scheme.in_file);
             preview.set_markup(&preview_markup(scheme));
         }
     );
@@ -1382,6 +1387,96 @@ fn colours_page(
                         said(written);
                         if ok {
                             reload(&name);
+                            schemes_changed();
+                        }
+                    }
+                ),
+            );
+            ask.present(Some(&over));
+            entry.grab_focus();
+        }
+    ));
+
+    rename.connect_clicked(glib::clone!(
+        #[weak]
+        over,
+        #[strong]
+        all,
+        #[strong]
+        selected,
+        #[strong]
+        reload,
+        #[strong]
+        said,
+        #[strong]
+        schemes_changed,
+        move |_| {
+            let old = selected();
+            let built_in = st_settings::built_in_schemes().iter().any(|s| s.name == old);
+            let using: Vec<String> = Settings::load().profiles.into_iter().filter(|p| p.color_scheme == old).map(|p| p.name).collect();
+            let named = match using.len() {
+                0..=5 => using.join(", "),
+                n => format!("{} and {} more", using[..4].join(", "), n - 4),
+            };
+            let mut body = if using.is_empty() { "No profile uses it.".to_string() } else { format!("The profiles that use it follow it: {named}.") };
+            if built_in {
+                body.push_str(" The built-in scheme of its old name comes back.");
+            }
+            let ask = adw::AlertDialog::builder()
+                .heading(format!("Rename “{old}”"))
+                .body(body.as_str())
+                .close_response("cancel")
+                .default_response("rename")
+                .build();
+            ask.add_response("cancel", "Cancel");
+            ask.add_response("rename", "Rename");
+            ask.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
+            ask.set_response_enabled("rename", false);
+            let entry = gtk::Entry::builder().text(old.as_str()).activates_default(true).build();
+            ask.set_extra_child(Some(&entry));
+            entry.connect_changed(glib::clone!(
+                #[weak]
+                ask,
+                #[strong]
+                all,
+                move |entry| {
+                    let name = entry.text();
+                    let name = name.trim();
+                    // Not a name a scheme has, built-in ones included: one would hide the other.
+                    ask.set_response_enabled("rename", !name.is_empty() && !all.borrow().iter().any(|s| s.name == name));
+                }
+            ));
+            entry.connect_activate(glib::clone!(
+                #[weak]
+                ask,
+                move |_| {
+                    if ask.is_response_enabled("rename") {
+                        ask.emit_by_name::<()>("response", &[&"rename"]);
+                        ask.close();
+                    }
+                }
+            ));
+            ask.connect_response(
+                None,
+                glib::clone!(
+                    #[strong]
+                    reload,
+                    #[strong]
+                    said,
+                    #[strong]
+                    schemes_changed,
+                    #[weak]
+                    entry,
+                    move |_, response| {
+                        if response != "rename" {
+                            return;
+                        }
+                        let new = entry.text().trim().to_string();
+                        let written = write_with(|text| st_settings::edit::rename_scheme(text, &old, &new));
+                        let ok = written.is_ok();
+                        said(written);
+                        if ok {
+                            reload(&new);
                             schemes_changed();
                         }
                     }

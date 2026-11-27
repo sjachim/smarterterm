@@ -353,6 +353,71 @@ pub fn remove_scheme(text: &str, name: &str) -> Result<String, String> {
     })
 }
 
+/// Call the scheme `old` in `schemes` `new` instead, and every `colorScheme` that names it (in
+/// `profiles.defaults` and in each profile's entry, either form: a name, or `{ "dark": ...,
+/// "light": ... }`) follows it. Only a scheme written in the file can be renamed; a name another
+/// scheme of the file has is refused (the caller also keeps the built-in names out).
+pub fn rename_scheme(text: &str, old: &str, new: &str) -> Result<String, String> {
+    if new.trim().is_empty() {
+        return Err("a scheme needs a name".into());
+    }
+    if old == new {
+        return Ok(text.to_string());
+    }
+    let clean = jsonc::to_json(text);
+    let bytes = clean.as_bytes();
+    if named_in_top_list(bytes, "schemes", new)?.is_some() {
+        return Err(format!("there is already a scheme called \"{new}\""));
+    }
+    let Some((start, _)) = named_in_top_list(bytes, "schemes", old)? else {
+        return Err(format!("\"{old}\" is not a scheme of the settings file"));
+    };
+    let mut out = set_in(text, bytes, start, &["name"], Some(&render(&json!(new))))?;
+    // The references, found again in the renamed text and replaced from the last one back, so
+    // that the places of the others stay where they were found.
+    let clean = jsonc::to_json(&out);
+    let mut spans = scheme_references(clean.as_bytes(), old)?;
+    spans.sort_unstable();
+    for (from, to) in spans.into_iter().rev() {
+        out.replace_range(from..to, &render(&json!(new)));
+    }
+    Ok(out)
+}
+
+/// Where the file names the scheme `name` as a profile's `colorScheme`: the spans of those
+/// string values, in the defaults and in the entries of the list of profiles.
+fn scheme_references(bytes: &[u8], name: &str) -> Result<Vec<(usize, usize)>, String> {
+    let mut objects = Vec::new();
+    let start = skip_space(bytes, 0);
+    if bytes.get(start) == Some(&b'{') {
+        let (top, _) = members(bytes, start)?;
+        if let Some(profiles) = top.iter().find(|m| m.key == "profiles")
+            && bytes[profiles.value_start] == b'{'
+            && let Some(defaults) = members(bytes, profiles.value_start)?.0.into_iter().find(|m| m.key == "defaults")
+            && bytes[defaults.value_start] == b'{'
+        {
+            objects.push(defaults.value_start);
+        }
+    }
+    if let Some(list) = profile_list(bytes)? {
+        objects.extend(elements(bytes, list)?.0.into_iter().filter(|(at, _)| bytes[*at] == b'{').map(|(at, _)| at));
+    }
+    let names = |m: &Member| serde_json::from_slice::<String>(&bytes[m.value_start..m.value_end]).is_ok_and(|n| n == name);
+    let mut found = Vec::new();
+    for open in objects {
+        let Some(scheme) = members(bytes, open)?.0.into_iter().find(|m| m.key == "colorScheme") else { continue };
+        match bytes[scheme.value_start] {
+            b'"' if names(&scheme) => found.push((scheme.value_start, scheme.value_end)),
+            b'{' => {
+                let (sides, _) = members(bytes, scheme.value_start)?;
+                found.extend(sides.iter().filter(|m| (m.key == "dark" || m.key == "light") && names(m)).map(|m| (m.value_start, m.value_end)));
+            }
+            _ => {}
+        }
+    }
+    Ok(found)
+}
+
 /// Give `action` the keys `chords`, as well as or instead of the ones it has (`keep_others`).
 /// A key that did something else does this instead.
 pub fn set_keys(text: &str, action: Action, chords: &[KeyChord], keep_others: bool) -> Result<String, String> {
@@ -691,6 +756,31 @@ mod tests {
     "autoFixEnabled": false
 }
 "#;
+
+    #[test]
+    fn a_scheme_is_renamed_with_the_profiles_that_use_it() {
+        let text = r##"{
+    // mine
+    "schemes": [ { "name": "Mine", "background": "#101010" }, { "name": "Other" } ],
+    "profiles": {
+        "defaults": { "colorScheme": "Mine" },
+        "list": [
+            { "name": "Bash", "colorScheme": "Other" },
+            { "name": "Zsh", "colorScheme": { "dark": "Mine", "light": "One Half Light" } }, // both
+            { "name": "Fish", "colorScheme": "Mine" }
+        ]
+    }
+}"##;
+        let renamed = rename_scheme(text, "Mine", "Night").unwrap();
+        assert_eq!(renamed, text.replace("\"Mine\"", "\"Night\""));
+        assert!(rename_scheme(text, "Mine", "Other").unwrap_err().contains("already"));
+        assert!(rename_scheme(text, "Campbell", "Mine 2").unwrap_err().contains("not a scheme of the settings file"));
+        assert!(rename_scheme(text, "Mine", "  ").is_err());
+        assert_eq!(rename_scheme(text, "Mine", "Mine").unwrap(), text);
+        // A plain list of profiles, and no defaults.
+        let plain = r#"{ "schemes": [ { "name": "A" } ], "profiles": [ { "name": "P", "colorScheme": "A" } ] }"#;
+        assert_eq!(rename_scheme(plain, "A", "B").unwrap(), plain.replace("\"A\"", "\"B\""));
+    }
 
     #[test]
     fn a_value_is_replaced_where_it_stands_and_nothing_else_moves() {

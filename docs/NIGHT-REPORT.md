@@ -3,17 +3,24 @@
 What happened while Szymon was away. Newest run first. Each entry says what was done, how it was
 verified, what failed or is unverified, and what needs him.
 
-## 2026-11-27 (afternoon, unattended): the model chosen in the settings window
+## 2026-11-27 (afternoon, unattended): the model chosen in the settings window; schemes renamed
 
 You said to carry on without you.
+
+- **Schemes are renamed** on the Colours page: "Rename" next to Duplicate and Delete, for your own
+  schemes. Profiles that use the scheme follow it, whether they name it in `"defaults"`, in their
+  own entry, or as one side of `{ "dark": ..., "light": ... }`. The new name can't be one another
+  scheme has, built-in names included. Checked on a private display (screenshots) and by a smoke check.
+  That empties the settings-window item in STATE.
 
 - **What works now**: with "Local model (Ollama)" as the agent, the General page has a Model row
   listing the models Ollama has. Choosing one writes `acpModel`. The row asks through
   `stlocal --list-models`, which reads Ollama's `/api/tags`. The model in the file stays on the list
   even when Ollama does not have it or does not answer; the row's subtitle then says why. The row is
   hidden for other agents.
-- **Checks**: 420 unit tests (one new: the model list is read from `/api/tags`); smoke 102/102 (2 new:
-  the window asks Ollama, the model chosen is written). Screenshots looked at on a private display.
+- **Checks**: 421 unit tests (new: the model list read from `/api/tags`; a scheme renamed with its
+  profiles); smoke 103/103 (3 new: the window asks Ollama, the model chosen is written, a scheme
+  renamed). The Rename button moved Duplicate, so two clicks in the smoke test were moved with it. Screenshots looked at on a private display.
 - **A slip, nothing harmed**: I first ran the helper's test suite in my own environment, not with
   the scratch home that `VENDORED.md` asks for. It hung for over three hours and I stopped it. That
   suite installs agent hook bundles under the home directory, so I checked `~/.claude`, `~/.codex`,

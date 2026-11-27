@@ -25,7 +25,7 @@ and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode; also f
 pane, locally or over `ssh -t`) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-420 tests and the 102 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+421 tests and the 103 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -49,9 +49,10 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
    and a custom agent's are resumed in the pane (VENDORED local change 9). Done 2026-11-27: the session list resumes sessions (in a terminal or in the
    agent pane), `stctl get-settings`; the helper's prompts are our own, with the user's words first
    (VENDORED local change 8).
-3. Settings window, what is left: renaming a scheme (with the profiles that use it). Done: keys
-   are changed in the window (2026-11-24, late evening); the Colours page (2026-11-25); adding,
-   copying, renaming, deleting and hiding profiles (2026-11-26).
+3. Settings window: nothing left from the plan. Done: keys are changed in the window (2026-11-24,
+   late evening); the Colours page (2026-11-25); adding, copying, renaming, deleting and hiding
+   profiles (2026-11-26); the local model (2026-11-27); renaming a scheme with the profiles that use
+   it (2026-11-27).
 4. tmux, what is left: more than one session at a time (a second `tmux -CC` is detached at once), `-CC` in a
    hosted pane (`keepSessionsRunning`: its output does not pass the detector), a setting to turn the
    detection off. Done: session picker, flow control, `tmux -CC` typed in a pane (also over `ssh -t`).
@@ -349,6 +350,10 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
   `--read-only` drops the last three. Checked with `gemma4:26b` in the app: a file question answered by
   reading the file, a git question by one allowed `git status`. `stctl` no longer panics when its reader
   goes away (SIGPIPE back to the default). Smoke: 4 checks (95).
+- 2026-11-27 Settings window: a Model row for the local agent (Ollama's models through `stlocal
+  --list-models`, `/api/tags`; hidden for other agents); "Rename" on the Colours page
+  (`st_settings::edit::rename_scheme`: the scheme's name and every `colorScheme` naming it, in the
+  defaults and the profiles' entries, either form). Smoke: 3 checks (103).
 - 2026-11-27 Local sessions, and agent-pane sessions in the list: stlocal keeps each conversation in
   `$XDG_STATE_HOME/smarterterm/stlocal/sessions/ID.json` (UUID-shaped ids), answers `session/list` and
   `session/load` (replays the user's words without the helper's instructions, the answers and the tool
