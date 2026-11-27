@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Minimal ACP v1 agent over stdio for spike B: initialize, session/new, session/prompt."""
+"""Minimal ACP v1 agent over stdio for spike B: initialize, session/new, session/prompt, and
+session/load, which replays one line naming the session (for the smoke test's resume check)."""
 import json, sys
 
 def send(obj):
@@ -23,7 +24,7 @@ for line in sys.stdin:
     if method == "initialize":
         send({"jsonrpc": "2.0", "id": mid, "result": {
             "protocolVersion": 1,
-            "agentCapabilities": {"loadSession": False, "promptCapabilities": {}},
+            "agentCapabilities": {"loadSession": True, "promptCapabilities": {}},
             "agentInfo": {"name": "mock-agent", "version": "0.0.1"},
             "authMethods": []}})
     elif method == "session/new":
@@ -38,5 +39,11 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
             "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}}}})
         send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+    elif method == "session/load":
+        sid = params.get("sessionId")
+        folders[sid] = params.get("cwd", "")
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "MOCK-HISTORY of %s" % sid}}}})
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
     else:
         send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "Method not found: %s" % method}})

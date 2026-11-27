@@ -315,6 +315,22 @@ fn command_for(profile: &Profile, params: &Value, beside: Option<&TerminalView>)
     }
 }
 
+/// The command that resumes an agent's session in a terminal (`claude --resume ID`), for
+/// `native_profile_resume`: `{ "agent_id": "claude", "session_id": "…", "cwd": "…" }`.
+fn resume_command(params: &Value, beside: Option<&TerminalView>) -> Result<st_pty::Command, String> {
+    let agent_id = text_param(params, "agent_id").unwrap_or_default();
+    let session = text_param(params, "session_id").unwrap_or_default();
+    let agent = st_settings::KnownAgent::by_helper_id(agent_id)
+        .ok_or_else(|| format!("smarterterm does not know how to resume a session of \"{agent_id}\""))?;
+    let line = agent.resume_command(agent.program, session).ok_or_else(|| format!("\"{session}\" is not a session id"))?;
+    let mut command = st_pty::Command::new(&line[0]).args(line[1..].iter().cloned());
+    command.cwd = text_param(params, "cwd")
+        .map(std::path::PathBuf::from)
+        .filter(|dir| dir.is_dir())
+        .or_else(|| beside.and_then(|pane| pane.working_directory()));
+    Ok(window::with_control_socket(command))
+}
+
 fn created(window: &WindowHandle, pane: &TerminalView) -> Value {
     json!({
         "tab_id": panes::root_of(pane).map_or(0, |root| window::tab_id(&root)),
@@ -360,6 +376,25 @@ fn handle(method: &str, params: &Value) -> Outcome {
         }
 
         "get_capabilities" => Ok(json!(st_proto::METHODS)),
+
+        // For the agent helper: the settings file, or (`custom_acp_commands`) the agents it is
+        // to run as custom ones, `{ "custom:NAME": "COMMAND" }`. That is the agent in use when
+        // the helper does not know it (a custom agent, or Grok); the master lists the sessions
+        // of the agents named here.
+        "get_settings" => {
+            if params.get("custom_acp_commands").and_then(Value::as_bool) == Some(true) {
+                let settings = window::current_settings();
+                let mut commands = serde_json::Map::new();
+                if let Ok(agent) = settings.agent.resolve(&st_settings::Machine::detect())
+                    && agent.id.starts_with("custom:")
+                {
+                    commands.insert(agent.id, json!(agent.command));
+                }
+                Ok(Value::Object(commands))
+            } else {
+                Ok(st_settings::Settings::file_json())
+            }
+        }
 
         // A picture of a window as it is drawn right now, for looking at a running terminal
         // from outside: a test, or someone helping to find out what went wrong. The terminal
@@ -528,6 +563,34 @@ fn handle(method: &str, params: &Value) -> Outcome {
             let pane = window::open_tab(&window.tabs, &command, &options, text_param(params, "title"), background)
                 .ok_or("the program could not be started")?;
             Ok(created(&window, &pane))
+        }
+
+        // The helper's list of sessions resuming one that ran in a terminal: a new tab runs the
+        // agent's own program on it (`claude --resume ID`). The answer is a receipt the helper
+        // matches to its request by `request_id`; it wants the new pane's and tab's ids as UUIDs.
+        "native_profile_resume" => {
+            let request_id = text_param(params, "request_id").unwrap_or_default();
+            let made = (|| -> Result<Value, String> {
+                let window = window_by_id(params)?;
+                let beside = window::active_pane(&window.tabs);
+                let command = resume_command(params, beside.as_ref())?;
+                let options = window::options_for(&window.settings, window.settings.default_profile());
+                // The session's title is the agent's; a long one is cut, and the program usually
+                // sets its own.
+                let title: Option<String> = text_param(params, "title").map(|title| {
+                    let short: String = title.chars().take(40).collect();
+                    if short.len() < title.len() { format!("{short}…") } else { short }
+                });
+                let pane = window::open_tab(&window.tabs, &command, &options, title.as_deref(), false)
+                    .ok_or("the program could not be started")?;
+                let made = created(&window, &pane);
+                let tab = made["tab_id"].as_u64().unwrap_or_default();
+                Ok(json!({ "session_id": made["session_id"], "tab_id": format!("00000000-0000-4000-8000-{tab:012x}") }))
+            })();
+            Ok(match made {
+                Ok(result) => json!({ "request_id": request_id, "success": true, "result": result }),
+                Err(error) => json!({ "request_id": request_id, "success": false, "error": error }),
+            })
         }
 
         "split_pane" => {

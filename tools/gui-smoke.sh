@@ -309,6 +309,25 @@ check "Ctrl+Alt+. has the agent look at it (pending)" events_have '"state":"pend
 shot agent-pane
 x key ctrl+shift+period sleep 0.8
 check "hiding the pane keeps the helper" sh -c "pgrep -f 'wta --connect-master smarterterm-$app' >/dev/null"
+# Choosing an earlier session in the helper's list of sessions: the helper asks for a new tab
+# whose agent pane loads it (the mock agent replays one line naming it).
+tabs_before=$(count tabs)
+mkdir -p "$home/resumed"
+win=$(st --json list-windows | python3 -I -c "import sys,json; d=json.load(sys.stdin); d=d['windows'] if isinstance(d,dict) else d; print(d[0]['window_id'])")
+st publish "{\"type\":\"event\",\"method\":\"resume_in_new_agent_tab\",\"params\":{\"session_id\":\"mock-old-1\",\"window_id\":\"$win\",\"agent_id\":\"custom:mock\",\"cwd\":\"$home/resumed\"}}" >/dev/null
+sleep 5
+check "a session chosen in the agent's list opens in a new tab (resume)" is "$(count tabs)" $((tabs_before + 1))
+check "and its agent pane loads that session" screen_has "MOCK-HISTORY of mock-old-1" "$(pane_id agent 1 2>/dev/null)"
+check "in the session's folder" is "$(st --json list-panes | python3 -I -c "import sys,json; p=json.load(sys.stdin)['panes']; print([q['cwd'] for q in p if not q['is_agent_pane']][-1])")" "$home/resumed"
+st kill-pane -t "$(st --json list-panes | python3 -I -c "import sys,json; p=json.load(sys.stdin)['panes']; print([q['session_id'] for q in p if not q['is_agent_pane']][-1])")" >/dev/null; sleep 1.0
+# A session that ran in a terminal is resumed by the agent's own program in a new tab; the helper
+# asks through stctl and reads the receipt (the stand-in `claude` prints what it was given).
+receipt=$(st --json native-profile-resume --window-id "$win" '{"type":"event","method":"resume_in_new_agent_tab","params":{"request_id":"smoke-1","agent_id":"claude","session_id":"abc-123","resume_target":"native"}}')
+check "a session that ran in a terminal is resumed by the agent's program (native-profile-resume)" sh -c "echo '$receipt' | grep -q '\"success\":true'"
+sleep 1.0
+check "which is given the session's id" screen_has "FAKE-AGENT: --resume abc-123" "$(echo "$receipt" | python3 -I -c "import sys,json; print(json.load(sys.stdin)['result']['session_id'])")"
+sleep 4
+check "the helper is told which custom agent is in use (get-settings)" sh -c "'$bin/stctl' get-settings --custom-acp-commands | grep -qF '\"custom:mock\"'"
 
 # ---- the Python prompt, if there is a Python ----
 if [ -x /usr/bin/python3 ]; then

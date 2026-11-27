@@ -73,6 +73,10 @@ enum FixState {
 /// work on a failed command this way; the status bar shows it.
 pub(crate) fn on_event(event: &serde_json::Value) {
     let params = &event["params"];
+    if event["method"].as_str() == Some("resume_in_new_agent_tab") {
+        resume_in_new_tab(params);
+        return;
+    }
     let Some(tab) = params["tab_id"].as_str().and_then(|id| id.parse::<u32>().ok()) else { return };
     let text = |key: &str| params[key].as_str().unwrap_or_default().to_string();
     match event["method"].as_str() {
@@ -119,6 +123,43 @@ pub(crate) fn on_event(event: &serde_json::Value) {
     for window in windows() {
         refresh_status(&window.tabs);
     }
+}
+
+/// Open a new tab whose agent pane loads an earlier session of the agent's: what the helper's
+/// list of sessions asks for when one that ran in an agent pane is chosen. The tab starts in the
+/// session's folder, and its helper is started with the session to load.
+fn resume_in_new_tab(params: &serde_json::Value) {
+    let text = |key: &str| params[key].as_str().unwrap_or_default();
+    let session = text("session_id");
+    if session.is_empty() {
+        return;
+    }
+    let all = windows();
+    let Some(window) = all.iter().find(|window| window.id.to_string() == text("window_id")).or(all.first()) else { return };
+    let Some(toasts) = window.tabs.ancestor(adw::ToastOverlay::static_type()).and_downcast::<adw::ToastOverlay>() else { return };
+    if text("agent_source") == "wsl" {
+        toast(&toasts, "That session ran under WSL, which this terminal does not have", 10);
+        return;
+    }
+    // The pane's helper talks to the agent the settings name; another agent's session is not
+    // its to load.
+    let wanted = text("agent_id");
+    if let Some((_, name)) = crate::agent::running_agent().filter(|(id, _)| !wanted.is_empty() && id != wanted) {
+        let other = st_settings::KnownAgent::by_helper_id(wanted).map_or(wanted, |agent| agent.name);
+        toast(&toasts, &format!("That session is {other}'s; the agent pane talks to {name}"), 10);
+        return;
+    }
+    let cwd = Some(PathBuf::from(text("cwd"))).filter(|dir| dir.is_absolute() && dir.is_dir());
+    let settings = &window.settings;
+    let profile = settings.default_profile();
+    let command = command_for(profile, cwd.clone());
+    let Some(pane) = open_tab(&window.tabs, &command, &options_for(settings, profile), None, false) else {
+        toast(&toasts, "The new tab's program could not be started", 10);
+        return;
+    };
+    let Some(page) = panes::root_of(&pane).and_then(|root| page_of(&window.tabs, &root)) else { return };
+    start_agent_pane(&window.tabs, &toasts, &page, cwd.or_else(|| std::env::var_os("HOME").map(PathBuf::from)), Some(session));
+    window.window.present();
 }
 
 /// Forget what the helper said about a tab: the tab or its helper is gone.
@@ -1189,7 +1230,6 @@ const AGENT_PANE_COLUMNS: i32 = 60;
 /// Hiding keeps the conversation: the helper keeps running and comes back as it was.
 fn toggle_agent_pane(ctx: &Ctx) {
     let Some(page) = ctx.tabs.selected_page() else { return };
-    let Ok(container) = page.child().downcast::<gtk::Paned>() else { return };
     let Some(root) = pane_root(&page) else { return };
     if let Some(pane) = agent_pane(&page) {
         let show = !pane.is_visible();
@@ -1205,12 +1245,20 @@ fn toggle_agent_pane(ctx: &Ctx) {
         }
         return;
     }
-    let settings = current_settings();
     let cwd = active_pane(&ctx.tabs).and_then(|pane| pane.working_directory()).filter(|dir| dir.is_dir());
-    let command = match crate::agent::chat_command(&settings, tab_id(&root), window_id(&ctx.tabs), cwd.as_deref()) {
+    start_agent_pane(&ctx.tabs, &ctx.toasts, &page, cwd, None);
+}
+
+/// Start a tab's agent pane and dock it. Its session starts in `cwd`; with `resume`, the helper
+/// loads that earlier session of the agent's instead of starting a new one.
+fn start_agent_pane(tabs: &adw::TabView, toasts: &adw::ToastOverlay, page: &adw::TabPage, cwd: Option<PathBuf>, resume: Option<&str>) {
+    let Ok(container) = page.child().downcast::<gtk::Paned>() else { return };
+    let Some(root) = pane_root(page) else { return };
+    let settings = current_settings();
+    let command = match crate::agent::chat_command(&settings, tab_id(&root), window_id(tabs), cwd.as_deref(), resume) {
         Ok(command) => command,
         Err(message) => {
-            toast(&ctx.toasts, &message, 10);
+            toast(toasts, &message, 10);
             return;
         }
     };
@@ -1219,14 +1267,14 @@ fn toggle_agent_pane(ctx: &Ctx) {
     let pane = match TerminalView::spawn(&command, &options) {
         Ok(pane) => pane,
         Err(err) => {
-            toast(&ctx.toasts, &format!("{err:#}"), 10);
+            toast(toasts, &format!("{err:#}"), 10);
             return;
         }
     };
     // The session starts in the pane's folder (the home directory when that is not known).
     let folder = cwd.clone().or_else(|| std::env::var_os("HOME").map(PathBuf::from));
     if let Some(warning) = folder.and_then(|folder| crate::agent::folder_warning(&folder)) {
-        toast(&ctx.toasts, &warning, 15);
+        toast(toasts, &warning, 15);
     }
     pane.add_css_class(AGENT_PANE);
     let tab = tab_id(&root);
@@ -1234,8 +1282,8 @@ fn toggle_agent_pane(ctx: &Ctx) {
     pane.connect_exited(glib::clone!(
         #[weak]
         container,
-        #[weak(rename_to = tabs)]
-        ctx.tabs,
+        #[weak]
+        tabs,
         move |_| {
             if let Some(root) = container.root() {
                 root.set_focus(gtk::Widget::NONE);

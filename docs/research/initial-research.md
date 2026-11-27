@@ -934,8 +934,21 @@ Upstream's chat helper runs docked under each tab's panes.
   `TRUST_PARENT` covers the named path's parent, `security.folderTrust.enabled: false` or
   `GEMINI_CLI_TRUST_WORKSPACE=true` trust everything) and shows a notice when the pane is opened
   in a folder Gemini will not trust.
-- **Not done**: the helper's session view, `agent-hook`
-  and `get-settings` in `stctl` (needed for hooks and for custom model providers). `acpModel` is passed
+- **Session view** (2026-11-27): the helper's list of sessions (Ctrl+Shift+/) is filled by the
+  master from the agent's ACP `session/list` (sessions started in an agent pane come only from the
+  running master; the agent's list is filtered against `agent-pane-sessions.jsonl`). Enter resumes
+  one of two ways, and smarterterm answers both. A terminal session: the helper runs `stctl --json
+  native-profile-resume --window-id W EVENT` and expects a receipt `{request_id, success, result:
+  {session_id, tab_id}}` with both ids as UUIDs (smarterterm's tab number goes out as
+  `00000000-0000-4000-8000-<hex>`); the new tab runs the agent's program with its resume argument
+  (`KnownAgent::resume`). An agent-pane session: the helper publishes `resume_in_new_agent_tab`;
+  smarterterm opens a tab in the session's folder and starts its helper with
+  `--initial-load-session-id`/`--initial-load-cwd`, the boot-time load upstream prefers over a
+  separate `load_session` event. Closing a tab retires its agent session (`close_tab_session`), so
+  in-pane resume is mostly for sessions replaced in a pane. `stctl get-settings` gives the settings
+  file as JSON, and with `--custom-acp-commands` the custom agent in use (`{"custom:grok": "grok
+  agent stdio"}`); without it the master polled a failing command every 5 seconds.
+- **Not done**: `agent-hook` in `stctl` (needed only for the hooks of `agentSessionManagement`). `acpModel` is passed
   to the agent as `--model` but has not been tried with a real agent.
 
 ## 20. Sources

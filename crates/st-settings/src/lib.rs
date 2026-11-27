@@ -699,6 +699,17 @@ impl Settings {
         Some(config.join("smarterterm").join("settings.json"))
     }
 
+    /// The settings file as plain JSON (comments and trailing commas taken out), for programs
+    /// that read settings of their own from it: the agent helper's custom model providers.
+    /// `{}` when there is no file or it cannot be parsed.
+    pub fn file_json() -> serde_json::Value {
+        Self::path()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| serde_json::from_str(&jsonc::to_json(&text)).ok())
+            .filter(serde_json::Value::is_object)
+            .unwrap_or_else(|| serde_json::json!({}))
+    }
+
     /// Load the user's settings for this machine. A missing file is not an error: the result is
     /// then the generated profiles and the built-in schemes. A file that cannot be read or
     /// parsed gives the same, plus a warning saying what is wrong.

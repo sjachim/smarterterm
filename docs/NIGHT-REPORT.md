@@ -3,6 +3,37 @@
 What happened while Szymon was away. Newest run first. Each entry says what was done, how it was
 verified, what failed or is unverified, and what needs him.
 
+## 2026-11-27: resuming sessions from the agent's list
+
+Szymon picked "Agent session view" from the queue.
+
+- **The list itself already worked**: Ctrl+Shift+/ in the agent pane shows the agent's sessions,
+  newest first, with `/` to search. What was missing was smarterterm's half of Enter.
+- **Enter on a session that ran in a terminal** opens a new tab running the agent's program on it
+  (`claude --resume ID`, `codex resume ID`, `gemini --resume ID`, `grok --resume ID`). The helper asks
+  through a command stctl did not have, `native-profile-resume`, and wants a receipt back.
+- **Enter on a session from an agent pane** opens a new tab in the session's folder whose agent pane
+  loads that session.
+- **`stctl get-settings`** (the settings file as JSON, or `--custom-acp-commands`: the custom agent in
+  use). The agent helper had been asking for it every 5 seconds and failing.
+- **Checked with Claude** (one prompt, about $1 of quota, because Claude Code's own context is large):
+  the list opened and Enter on an old helper test session opened `claude --resume` in a new tab, which
+  stopped at Claude's usual "do you trust this folder" question (left unanswered). I did not touch any
+  of your own sessions. Note that **the list shows all your Claude sessions on the machine**, titles
+  included, not only those started in smarterterm: that is upstream's design (OPEN-QUESTIONS).
+- **Not reached with Claude: resuming inside the agent pane.** Upstream's master retires a tab's agent
+  session when the tab closes, so such a row only appears in narrower cases (a session replaced in a
+  pane). smarterterm's side is checked with the mock agent, which can now load a session.
+- **Found**: sessions started in the agent pane get the first line of the helper's instructions as
+  their title, "# Working in Windows Terminal …". That prompt also names Windows Terminal throughout;
+  adapting it to smarterterm is now on the queue. Grok's sessions cannot be resumed in the agent pane
+  (upstream's helper refuses agents it does not know).
+- **Something else**: in the middle of this run the workspace's `target/` folder disappeared and free
+  space went from 21 to 48 GB. I took that to be your disk cleanup, and rebuilt (45 GB free now).
+- Verified: 398 unit tests, clippy clean, 87/87 smoke checks (6 new: resume in a new tab, its pane
+  loads the session, in the session's folder, terminal resume and its receipt, get-settings).
+  Not tried on your desktop.
+
 ## 2026-11-26: adding and removing profiles in the settings window
 
 Szymon picked this from the queue.

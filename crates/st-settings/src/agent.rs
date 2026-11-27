@@ -28,9 +28,26 @@ pub struct KnownAgent {
     /// to talk (`claude "fix the build"`): what handing it a task in a tab of its own needs.
     /// Set for the programs whose help says so; the others have not been looked at.
     pub takes_prompt: bool,
+    /// What the program, run in a terminal, takes before a session's id to resume that session
+    /// (`claude --resume ID`, `codex resume ID`), as upstream's registry and the programs' help say.
+    pub resume: &'static str,
 }
 
 impl KnownAgent {
+    /// The known agent the helper calls `id` (`claude`, or `custom:grok` for one it does not know).
+    pub fn by_helper_id(id: &str) -> Option<&'static KnownAgent> {
+        KNOWN_AGENTS.iter().find(|agent| agent.helper_id() == id)
+    }
+
+    /// The command line that resumes session `session` in a terminal, or `None` when the id has
+    /// characters an id does not need (it is put on a command line).
+    pub fn resume_command(&self, program: &str, session: &str) -> Option<Vec<String>> {
+        let safe = !session.is_empty()
+            && !session.starts_with('-')
+            && session.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        safe.then(|| vec![program.to_string(), self.resume.to_string(), session.to_string()])
+    }
+
     /// The id the helper is given for this agent.
     fn helper_id(&self) -> String {
         if self.in_helper_registry { self.id.to_string() } else { format!("custom:{}", self.id) }
@@ -47,6 +64,7 @@ pub const KNOWN_AGENTS: [KnownAgent; 6] = [
         acp_command: "npx -y @agentclientprotocol/claude-agent-acp@0.65.0",
         in_helper_registry: true,
         takes_prompt: true,
+        resume: "--resume",
     },
     KnownAgent {
         id: "codex",
@@ -55,6 +73,7 @@ pub const KNOWN_AGENTS: [KnownAgent; 6] = [
         acp_command: "npx -y @agentclientprotocol/codex-acp@1.1.13",
         in_helper_registry: true,
         takes_prompt: true,
+        resume: "resume",
     },
     KnownAgent {
         id: "gemini",
@@ -63,6 +82,7 @@ pub const KNOWN_AGENTS: [KnownAgent; 6] = [
         acp_command: "gemini --acp",
         in_helper_registry: true,
         takes_prompt: true,
+        resume: "--resume",
     },
     // Not in upstream's registry: xAI's own command-line agent speaks ACP on `agent stdio`.
     KnownAgent {
@@ -72,6 +92,7 @@ pub const KNOWN_AGENTS: [KnownAgent; 6] = [
         acp_command: "grok agent stdio",
         in_helper_registry: false,
         takes_prompt: true,
+        resume: "--resume",
     },
     KnownAgent {
         id: "copilot",
@@ -80,6 +101,7 @@ pub const KNOWN_AGENTS: [KnownAgent; 6] = [
         acp_command: "copilot --acp --stdio",
         in_helper_registry: true,
         takes_prompt: false,
+        resume: "--resume",
     },
     KnownAgent {
         id: "opencode",
@@ -88,6 +110,7 @@ pub const KNOWN_AGENTS: [KnownAgent; 6] = [
         acp_command: "opencode acp",
         in_helper_registry: true,
         takes_prompt: false,
+        resume: "--session",
     },
 ];
 
@@ -298,6 +321,20 @@ mod tests {
             std::fs::write(dir.join(program), "").unwrap();
         }
         (Machine { path: vec![dir.clone()], ..Default::default() }, dir)
+    }
+
+    #[test]
+    fn a_session_is_resumed_with_the_programs_own_option() {
+        let claude = KnownAgent::by_helper_id("claude").unwrap();
+        assert_eq!(claude.resume_command("claude", "0a1b-2c").unwrap(), ["claude", "--resume", "0a1b-2c"]);
+        // Codex takes a subcommand; Grok is known to the helper as a custom agent.
+        assert_eq!(KnownAgent::by_helper_id("codex").unwrap().resume_command("codex", "x").unwrap(), ["codex", "resume", "x"]);
+        assert_eq!(KnownAgent::by_helper_id("custom:grok").unwrap().name, "Grok");
+        assert!(KnownAgent::by_helper_id("grok").is_none());
+        // What goes on the command line has to look like an id.
+        for bad in ["", "--dangerously-skip-permissions", "a b", "a;rm", "$(x)"] {
+            assert!(claude.resume_command("claude", bad).is_none(), "{bad}");
+        }
     }
 
     #[test]

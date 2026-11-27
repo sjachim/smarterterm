@@ -1,5 +1,5 @@
 # STATE — smarterterm (Intelligent Terminal for Ubuntu, GTK4 + Rust)
-Updated: 2026-11-26 · by Claude Code (Opus 5.5)
+Updated: 2026-11-27 · by Claude Code (Opus 5.5)
 
 ## Goal
 A Linux (Ubuntu first) terminal emulator in Rust + GTK4 that matches Microsoft's Intelligent Terminal
@@ -25,7 +25,7 @@ and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode; also f
 pane, locally or over `ssh -t`) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-397 tests and the 81 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+398 tests and the 87 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -40,8 +40,13 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 ## Next
 1. Marks, what is left: marks on a scrollbar (Windows Terminal's `showMarksOnScrollbar`), once there is
    a scrollbar. Done 2026-11-25: a red bar beside failed commands and scrolling between them.
-2. Agent pane, what is left: the helper's session view; `stctl agent-hook` and `get-settings`;
-   Szymon trying it on the real desktop.
+2. Agent pane, what is left: sessions started in the agent pane are titled with the start of the
+   helper's instructions ("# Working in Windows Terminal …"), which also name Windows Terminal: the
+   helper's prompt wants adapting to smarterterm (`prompts/terminal-agent.md`, through `build-wta.sh`);
+   `stctl agent-hook` (only for `agentSessionManagement`); a custom agent's (Grok's) sessions cannot be
+   resumed in the agent pane (upstream returns early for an agent it does not know); Szymon trying it
+   on the real desktop. Done 2026-11-27: the session list resumes sessions (in a terminal or in the
+   agent pane), `stctl get-settings`.
 3. Settings window, what is left: renaming a scheme (with the profiles that use it). Done: keys
    are changed in the window (2026-11-24, late evening); the Colours page (2026-11-25); adding,
    copying, renaming, deleting and hiding profiles (2026-11-26).
@@ -329,6 +334,15 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
   previous / next failed command" (`Terminal.ScrollToPreviousFailedCommand` / `...NextFailedCommand`, command
   `scrollToFailedCommand`), no default keys. Profile setting `markFailedCommands` (on by default) and switches
   in the settings window. Szymon chose this over the earlier default of drawing nothing.
+- 2026-11-27 The agent's list of sessions (Ctrl+Shift+/) resumes sessions: a terminal session through
+  `stctl native-profile-resume` (a new tab runs `claude --resume ID` and the like, `KnownAgent::resume`;
+  receipt with UUID-shaped ids), an agent-pane session through the `resume_in_new_agent_tab` event (a new
+  tab in its folder whose helper starts with `--initial-load-session-id`; `start_agent_pane` split out of
+  `toggle_agent_pane`). `stctl get-settings [--custom-acp-commands]`; the master had polled the missing
+  command every 5 s. The mock agent loads sessions. Real check with Claude (one prompt): the list shows
+  all of Szymon's Claude sessions; Enter on an old helper test session opened `claude --resume` in a new
+  tab. In-pane resume was not reached with Claude (closing a tab retires its session in upstream's
+  master); checked with the mock. 6 smoke checks (87).
 - 2026-11-26 Profiles added and removed in the settings window: "Add" (a "New profile" with a fresh guid
   and no command line, keyboard in its Name field), "Duplicate" (the file's entry plus a found profile's
   command line), rename (own profiles; `defaultProfile` follows) and Delete after asking; found profiles

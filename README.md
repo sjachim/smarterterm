@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session && tools/build-wta.sh --release   #
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 81 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 87 checks
 ```
 
 To have it in the applications menu, `tools/install-local.sh` copies the release programs into
@@ -58,7 +58,7 @@ Keys are Windows Terminal's defaults, and can be changed in the settings file:
 | Ctrl+Shift+. | Show or hide the agent pane (also the button at the left of the status bar) |
 | Ctrl+Shift+I | Move the keyboard between the agent pane and the terminal |
 | Ctrl+Alt+. | Ask the agent about the failed command, or show its answer (also a click on the warning) |
-| Ctrl+Shift+/ | Switch the agent pane between the chat and its list of agent sessions (empty unless `agentSessionManagement` is on) |
+| Ctrl+Shift+/ | Switch the agent pane between the chat and its list of the agent's sessions |
 
 "Rename tab" (command palette or right-click menu) gives a tab a name that stays.
 New tabs and panes start in the directory of the pane you were in. If a profile's program cannot
@@ -110,6 +110,13 @@ The right end of the status bar names the tab's agent, its version and model, an
 that report it, how full the model's context is and what the session has cost so far.
 
 ![The agent's name, model, context use and cost in the status bar](docs/screenshots/m5-agent-usage.png)
+
+Ctrl+Shift+/ switches the agent pane to a list of the agent's sessions, newest first, with a
+search (`/`); Esc goes back to the chat. Enter on a session resumes it in a new tab. A session
+that ran in a terminal opens there under the agent's own program (`claude --resume ID`, `codex
+resume ID`). A session from an agent pane opens in the new tab's agent pane, which loads it. The
+list is the agent's own (Claude and the others that can list their sessions), so it holds every
+session of that agent on the machine, not only smarterterm's.
 
 ## Controlling it from the command line
 

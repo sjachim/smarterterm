@@ -153,7 +153,16 @@ fn ensure_master(settings: &Settings, wta: &Path, stctl: &Path) -> Result<(Strin
 /// `cwd` is where the tab's terminal pane is. The agent's session starts there, which is what
 /// the user means by "here", and agents decide by that folder how far to trust it: Gemini,
 /// for one, ignores the helper's "run this command" tools in a folder it does not trust.
-pub fn chat_command(settings: &Settings, tab_id: u32, window_id: u64, cwd: Option<&Path>) -> Result<Command, String> {
+///
+/// `resume` names an earlier session of the agent's for the helper to load instead of starting
+/// a new one: what the helper's list of sessions asks for (`resume_in_new_agent_tab`).
+pub fn chat_command(
+    settings: &Settings,
+    tab_id: u32,
+    window_id: u64,
+    cwd: Option<&Path>,
+    resume: Option<&str>,
+) -> Result<Command, String> {
     let wta = locate_wta()?;
     let stctl = locate_stctl()?;
     let (master, agent) = ensure_master(settings, &wta, &stctl)?;
@@ -176,6 +185,12 @@ pub fn chat_command(settings: &Settings, tab_id: u32, window_id: u64, cwd: Optio
     if let Some(cwd) = cwd {
         args.extend(["--agent-source-cwd".into(), cwd.to_string_lossy().into_owned()]);
     }
+    if let Some(session) = resume {
+        args.extend(["--initial-load-session-id".into(), session.to_string()]);
+        if let Some(cwd) = cwd {
+            args.extend(["--initial-load-cwd".into(), cwd.to_string_lossy().into_owned()]);
+        }
+    }
     let mut command = Command::new(wta.to_string_lossy()).args(args);
     command.env = environment(&stctl);
     command.cwd = cwd.map(Path::to_path_buf);
@@ -187,6 +202,11 @@ pub fn chat_command(settings: &Settings, tab_id: u32, window_id: u64, cwd: Optio
 pub fn folder_warning(folder: &Path) -> Option<String> {
     let agent = MASTER.with_borrow(|slot| slot.as_ref().map(|master| master.agent.clone()))?;
     agent.folder_warning(folder, |name| std::env::var(name).ok())
+}
+
+/// The agent the running master talks to: its helper id and its name.
+pub fn running_agent() -> Option<(String, String)> {
+    MASTER.with_borrow(|slot| slot.as_ref().map(|master| (master.agent.id.clone(), master.agent.name.clone())))
 }
 
 /// Stop the master; called when the application shuts down.

@@ -73,4 +73,5 @@ smarterterm runs it as its agent pane (`crates/st-app/src/agent.rs`): one `wta -
 terminal process and one `wta --connect-master` helper per tab, with `WT_WTCLI_PATH` pointing at
 `stctl`, which speaks `wtcli`'s commands over smarterterm's control socket. Still upstream's own
 strings in a few Rust sources (error texts such as "Try restarting Intelligent Terminal"), and the
-helper's hint line names a session-view key (Ctrl+Shift+/) that smarterterm does not bind yet.
+helper's prompt (`prompts/terminal-agent.md`) still says "Windows Terminal"; agents title the
+sessions it starts with that prompt's first line.

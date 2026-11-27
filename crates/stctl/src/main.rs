@@ -26,6 +26,8 @@ Usage: stctl [--json] <command> [options]
   split-pane   [-t PANE] [-d right|down|auto] [-c COMMAND] [-p PROFILE]
   kill-pane    -t PANE
   focus-pane   -t PANE
+  get-settings [--custom-acp-commands]  the settings file as JSON, or the custom agents in use
+  native-profile-resume [--window-id W] EVENT   resume an agent's session in a new tab (for the agent helper)
   send-keys    [-t PANE] [--raw] [--] KEYS...   keys: text, Enter, Tab, Space, Escape, BSpace, C-c
   wait-for     -t PANE [--timeout SECONDS] [--interval MS]
   screenshot   [-w WINDOW] [-o FILE]    a picture of a window as it is drawn now (default: smarterterm.png)
@@ -383,6 +385,35 @@ fn run(session: &Session, command: &str, args: &[String]) -> Result<(), String> 
             let done = session.call("focus_pane", json!({ "session_id": opts.value("target") }))?;
             session.show(&done, |d| println!("Session {} focused.", text(d, "session_id")));
         }
+        // What the agent helper's list of sessions runs to resume a session that ran in a
+        // terminal. EVENT is its `resume_in_new_agent_tab` event; the answer is a receipt
+        // (`request_id`, `success`, `result`), and a failed one also ends with status 1.
+        "get-settings" => {
+            let spec = Spec { values: &[], flags: &[(&["--custom-acp-commands"], "custom")] };
+            let opts = parse(args, &spec)?;
+            let settings = session.call("get_settings", json!({ "custom_acp_commands": opts.flag("custom") }))?;
+            // JSON either way: it is for programs.
+            println!("{settings}");
+        }
+        "native-profile-resume" => {
+            let spec = Spec { values: &[(&["-w", "--window-id"], "window")], flags: &[] };
+            let opts = parse(args, &spec)?;
+            let [event] = opts.rest.as_slice() else { return Err("native-profile-resume takes the event as one JSON argument".into()) };
+            let event: Value = serde_json::from_str(event).map_err(|err| format!("the event is not JSON: {err}"))?;
+            let mut params = event.get("params").cloned().unwrap_or(event);
+            if let Some(window) = opts.value("window") {
+                params["window_id"] = json!(window);
+            }
+            let receipt = session.call("native_profile_resume", params)?;
+            let ok = receipt["success"].as_bool() == Some(true);
+            session.show(&receipt, |r| match ok {
+                true => println!("Session resumed in pane {}.", text(&r["result"], "session_id")),
+                false => println!("{}", text(r, "error")),
+            });
+            if !ok {
+                std::process::exit(1);
+            }
+        }
         "screenshot" => {
             let spec = Spec { values: &[(&["-w", "--window-id"], "window"), (&["-o", "--output"], "output")], flags: &[] };
             let opts = parse(args, &spec)?;
@@ -529,7 +560,7 @@ fn run(session: &Session, command: &str, args: &[String]) -> Result<(), String> 
             let done = session.call("send_event", st_proto::event("agent_event", params))?;
             session.show(&done, |_| {});
         }
-        "agent-hook" | "get-settings" => {
+        "agent-hook" => {
             return Err(format!("\"{command}\" is not available yet"));
         }
         other => return Err(format!("unknown command \"{other}\"; run stctl --help")),
