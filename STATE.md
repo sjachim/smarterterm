@@ -38,34 +38,20 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Nothing half-done; no background branch is out.
 
 ## Next
-0. Local models, what is left: Szymon trying it on his desktop. Done 2026-11-27: `"acpAgent":
-   "ollama"` + `"acpModel"` (stlocal), the model chosen in the settings window; its own tools (read,
-   list, search; commands and changes to files after the permission card); its sessions kept,
-   listed and resumed.
-1. Marks: nothing left from the plan. Done 2026-11-25: a red bar beside failed commands and scrolling
-   between them. Done 2026-11-27: a scrollbar (`scrollbarState`) with failed commands marked on it
-   (`showMarksOnScrollbar`).
-2. Agent pane, what is left: `stctl agent-hook` (only for `agentSessionManagement`); Szymon trying it
-   on the real desktop. Done 2026-11-27 (late): agent-pane sessions are listed (also after a restart)
-   and a custom agent's are resumed in the pane (VENDORED local change 9). Done 2026-11-27: the session list resumes sessions (in a terminal or in the
-   agent pane), `stctl get-settings`; the helper's prompts are our own, with the user's words first
-   (VENDORED local change 8).
-3. Settings window: nothing left from the plan. Done: keys are changed in the window (2026-11-24,
-   late evening); the Colours page (2026-11-25); adding, copying, renaming, deleting and hiding
-   profiles (2026-11-26); the local model (2026-11-27); renaming a scheme with the profiles that use
-   it (2026-11-27).
-4. tmux: nothing left from the plan. Done: several sessions at once (2026-11-27); `-CC` in a hosted pane (2026-11-27, the relayed output now passes the detector); session picker,
-   flow control, `tmux -CC` typed in a pane (also over `ssh -t`), `"tmuxControlMode": false` to turn
-   the detection off (2026-11-27).
-5. Hosted sessions, beyond the first version (`st-app/src/hosted.rs`): per-tab "keep running" as
-   upstream has it,
-   images in snapshots (spike D's open questions). Done 2026-11-27: signal handling and a peer check in
-   `sthost`; a pane whose session another window took stays with a notice until Enter; background
-   sessions listed in the sidebar.
-   Then what `?task` in the palette lacks against upstream: the pane's contents as context
-   (see `docs/OPEN-QUESTIONS.md`), Copilot and OpenCode (their way of taking a first prompt was not checked).
-6. M1 leftovers: none. Done 2026-11-27: box-drawing and block characters drawn as shapes
-   (`st-gtk/src/boxdraw.rs`); a character laid out alone is centred in its cells; animated images.
+What is left after the unattended run of 2026-11-27 (done items are under "Done (recent)"):
+1. Szymon: try on the real desktop the scrollbar and its ticks, box drawing, two `tmux -CC` sessions,
+   "Attach to screen", the local model with its Model row, the `.deb` (`sudo apt install
+   ./target/deb/smarterterm_*.deb`), and Orca on the terminal; answer the new OPEN-QUESTIONS rows.
+2. Hosted sessions: per-tab "keep running" as upstream has it (look at what upstream does first);
+   images carried over a re-attach (the snapshot has text only; spike D's question 7).
+3. `?task` in the palette: the pane's contents as context (Szymon's call, OPEN-QUESTIONS); Copilot and
+   OpenCode (not installed here, their first-prompt form unchecked).
+4. M8: SSH domains (WezTerm-style: a profile that is a remote host, its panes over one connection).
+   Screen discovery is done.
+5. M10: accessibility beyond reading (selection, text attributes, tried with Orca itself); a crate
+   licence list for the `.deb` (`cargo about`); a maintainer for the package.
+6. M7: a built-in agent's cloud back ends (needs API keys: not for an unattended run).
+7. Agent pane: `stctl agent-hook` (only for `agentSessionManagement`, off by default).
 
 ## Blockers & open questions
 - Should the Linux layer of the WTA port be offered upstream?
