@@ -25,7 +25,7 @@ and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode; also f
 pane, locally or over `ssh -t`) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-430 tests and the 110 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+430 tests and the 111 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -59,9 +59,9 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
    flow control, `tmux -CC` typed in a pane (also over `ssh -t`), `"tmuxControlMode": false` to turn
    the detection off (2026-11-27).
 5. Hosted sessions, beyond the first version (`st-app/src/hosted.rs`): a list of background sessions
-   (sidebar), per-tab "keep running" as upstream has it, what to show for a session another window took,
+   (sidebar), per-tab "keep running" as upstream has it,
    images in snapshots (spike D's open questions). Done 2026-11-27: signal handling and a peer check in
-   `sthost`.
+   `sthost`; a pane whose session another window took stays with a notice until Enter.
    Then what `?task` in the palette lacks against upstream: the pane's contents as context
    (see `docs/OPEN-QUESTIONS.md`), Copilot and OpenCode (their way of taking a first prompt was not checked).
 6. M1 leftovers, none blocking: animated images. Done 2026-11-27: box-drawing and block characters
@@ -356,6 +356,9 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
   `--read-only` drops the last three. Checked with `gemma4:26b` in the app: a file question answered by
   reading the file, a git question by one allowed `git status`. `stctl` no longer panics when its reader
   goes away (SIGPIPE back to the default). Smoke: 4 checks (95).
+- 2026-11-27 A hosted pane whose session was taken over (`DetachReason::TakenOver`) stays with "[this session
+  is now shown in another window…] Press Enter to close this pane." instead of closing without a word;
+  `st-session/examples/take.rs` takes a session over from outside, for the smoke check and by hand.
 - 2026-11-27 The kitty keyboard protocol complete for our keys: repeats and releases (flag 2), every key as an
   escape code (8, typed text included), alternate keys (4) and associated text (16) for printable keys; Shift
   reported with letters. Not reported: modifier keys on their own (kitty's 57441 and on). Test and smoke check.

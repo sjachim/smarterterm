@@ -1110,9 +1110,19 @@ impl TerminalView {
     /// Say under the program's last output that it has ended, and from now on wait for Enter
     /// (or Ctrl+D), which calls what [`connect_dismissed`](Self::connect_dismissed) was given.
     pub fn show_ended(&self, code: u32) {
+        self.show_gone(&format!("process exited with code {code}"));
+    }
+
+    /// Like [`show_ended`](Self::show_ended), for a program that runs on but is no longer
+    /// shown here: another window took its session.
+    pub fn show_taken(&self) {
+        self.show_gone("this session is now shown in another window; its program runs on there");
+    }
+
+    fn show_gone(&self, why: &str) {
         let imp = self.imp();
         imp.ended.set(true);
-        let notice = format!("\r\n\x1b[0;2m[process exited with code {code}]\r\nPress Enter to close this pane.\x1b[0m");
+        let notice = format!("\r\n\x1b[0;2m[{why}]\r\nPress Enter to close this pane.\x1b[0m");
         if let Some(session) = imp.session.borrow_mut().as_mut() {
             session.emulator.feed(notice.as_bytes());
         }

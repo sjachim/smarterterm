@@ -16,7 +16,7 @@ use gtk::prelude::*;
 
 use st_gtk::{Backend, TerminalOptions, TerminalView};
 use st_pty::{Command, PtyGeometry};
-use st_session::{Control, Event, HostConfig};
+use st_session::{Control, DetachReason, Event, HostConfig};
 
 thread_local! {
     /// Ids of the panes of this process that show a hosted session.
@@ -121,7 +121,13 @@ fn connect(id: &str, options: &TerminalOptions) -> Option<TerminalView> {
                     ended = Some(code);
                     break;
                 }
-                // Another window has the session now: this pane goes, the program stays.
+                // Another window has the session now: the program stays, and this pane says
+                // where it went until it is closed.
+                Event::Detached(DetachReason::TakenOver) => {
+                    view.show_taken();
+                    ended = None;
+                    break;
+                }
                 Event::Detached(_) => {
                     ended = Some(0);
                     break;

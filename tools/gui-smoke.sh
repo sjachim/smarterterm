@@ -11,7 +11,7 @@
 # usage: tools/gui-smoke.sh [display-number]        (default 190)
 # env:   PROFILE=debug|release (default debug)   KEEP=1 keeps the scratch directory and screenshots
 # needs: Xvfb, ImageMagick's `import` and `convert`, xclip, python3; build first:
-#        cargo build --workspace && tools/build-wta.sh
+#        cargo build --workspace && cargo build -p st-session --example take && tools/build-wta.sh
 set -u
 n=${1:-190}
 repo="$(cd "$(dirname "$0")/.." && pwd)"
@@ -522,6 +522,14 @@ attached() { "$bin/sthost" list | grep -c attached; }
 before=$(attached)
 x key ctrl+shift+w sleep 1.5
 check "closing the pane ends its program" is "$(attached)" $((before - 1))
+# Another client takes a session over (built with `cargo build -p st-session --example take`).
+if [ -x "$repo/target/${PROFILE:-debug}/examples/take" ]; then
+    x key ctrl+shift+t sleep 2.0
+    taken=$(focused_pane)
+    "$repo/target/${PROFILE:-debug}/examples/take" "$taken" 1 >/dev/null; sleep 0.8
+    check "a pane whose session another window took says so and stays" sh -c "'$bin/stctl' capture-pane | grep -q 'shown in another window' && '$bin/sthost' list | grep '$taken' | grep -q detached"
+    x key Return sleep 1
+fi
 if command -v tmux >/dev/null; then
     # `tmux -CC` in a pane a session host keeps: found in the output the host relays.
     tabs_before=$(count tabs)

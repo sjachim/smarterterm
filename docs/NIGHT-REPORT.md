@@ -39,6 +39,10 @@ You said to carry on without you.
   encoder, which we use for the other keys, sends letters as plain text even when asked for escape
   codes. Not reported: modifier keys pressed on their own. Checked by a unit test and a smoke check,
   in which a small program reads `a`, Shift+A and Ctrl+A in raw mode with flags 1+2+8.
+- **A pane whose session another window took** used to close without a word. It now stays, saying
+  the session is shown in another window and its program runs on there, until Enter closes it. A
+  small example program takes a session over from outside, for the smoke check and for trying it by
+  hand. Checked on a private display (screenshot) and by a smoke check.
 - **Known, cosmetic**: the local model's command card shows the command's reason twice (the
   helper draws it both as the command's output preview and as its text). Left for now.
 - **The smoke test's permission-card check** failed twice in a row and then passed. The card was
