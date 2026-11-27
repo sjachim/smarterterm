@@ -273,9 +273,16 @@ pub fn show(parent: &impl IsA<gtk::Widget>, settings: &Settings, open_file: impl
         apply,
         move |value| apply(&["profiles", "defaults", "padding"], value)
     ));
+    let scrollbar = switch("Scrollbar", "Failed commands are marked on it", profile.scrollbar);
+    scrollbar.connect_active_notify(glib::clone!(
+        #[strong]
+        apply,
+        move |row| apply(&["profiles", "defaults", "scrollbarState"], Some(json!(if row.is_active() { "visible" } else { "hidden" })))
+    ));
     appearance.add(&cursor);
     appearance.add(&padding);
     appearance.add(&marks);
+    appearance.add(&scrollbar);
 
     // ---- Agent ----
     let agent_group = adw::PreferencesGroup::builder().title("Agent").description("The agent pane keeps its agent until it is closed").build();

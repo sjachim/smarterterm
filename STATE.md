@@ -25,7 +25,7 @@ and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode; also f
 pane, locally or over `ssh -t`) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-421 tests and the 103 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+426 tests and the 109 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -42,8 +42,9 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
    "ollama"` + `"acpModel"` (stlocal), the model chosen in the settings window; its own tools (read,
    list, search; commands and changes to files after the permission card); its sessions kept,
    listed and resumed.
-1. Marks, what is left: marks on a scrollbar (Windows Terminal's `showMarksOnScrollbar`), once there is
-   a scrollbar. Done 2026-11-25: a red bar beside failed commands and scrolling between them.
+1. Marks: nothing left from the plan. Done 2026-11-25: a red bar beside failed commands and scrolling
+   between them. Done 2026-11-27: a scrollbar (`scrollbarState`) with failed commands marked on it
+   (`showMarksOnScrollbar`).
 2. Agent pane, what is left: `stctl agent-hook` (only for `agentSessionManagement`); Szymon trying it
    on the real desktop. Done 2026-11-27 (late): agent-pane sessions are listed (also after a restart)
    and a custom agent's are resumed in the pane (VENDORED local change 9). Done 2026-11-27: the session list resumes sessions (in a terminal or in the
@@ -53,16 +54,18 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
    late evening); the Colours page (2026-11-25); adding, copying, renaming, deleting and hiding
    profiles (2026-11-26); the local model (2026-11-27); renaming a scheme with the profiles that use
    it (2026-11-27).
-4. tmux, what is left: more than one session at a time (a second `tmux -CC` is detached at once), `-CC` in a
-   hosted pane (`keepSessionsRunning`: its output does not pass the detector), a setting to turn the
-   detection off. Done: session picker, flow control, `tmux -CC` typed in a pane (also over `ssh -t`).
+4. tmux, what is left: more than one session at a time (a second `tmux -CC` is detached at once).
+   Done: `-CC` in a hosted pane (2026-11-27, the relayed output now passes the detector); session picker,
+   flow control, `tmux -CC` typed in a pane (also over `ssh -t`), `"tmuxControlMode": false` to turn
+   the detection off (2026-11-27).
 5. Hosted sessions, beyond the first version (`st-app/src/hosted.rs`): a list of background sessions
    (sidebar), per-tab "keep running" as upstream has it, what to show for a session another window took,
    images in snapshots, signal handling and a peer check in `sthost` (spike D's open questions).
    Then M3 leftovers (kitty keyboard: key releases and Shift with letters; not known to break any
    program) and what `?task` in the palette lacks against upstream: the pane's contents as context
    (see `docs/OPEN-QUESTIONS.md`), Copilot and OpenCode (their way of taking a first prompt was not checked).
-6. M1 leftovers, none blocking: procedural box-drawing glyphs, animated images, wide-glyph centring.
+6. M1 leftovers, none blocking: animated images. Done 2026-11-27: box-drawing and block characters
+   drawn as shapes (`st-gtk/src/boxdraw.rs`); a character laid out alone is centred in its cells.
 
 ## Blockers & open questions
 - Should the Linux layer of the WTA port be offered upstream?
@@ -350,6 +353,20 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
   `--read-only` drops the last three. Checked with `gemma4:26b` in the app: a file question answered by
   reading the file, a git question by one allowed `git status`. `stctl` no longer panics when its reader
   goes away (SIGPIPE back to the default). Smoke: 4 checks (95).
+- 2026-11-27 Box-drawing and block characters (U+2500–U+259F) drawn as shapes, written from the
+  Unicode charts (`st-gtk/src/boxdraw.rs`): light, heavy and double lines with their junctions,
+  dashes, rounded corners and diagonals (GSK paths), eighths, halves, quadrants and shades; cell edges
+  rounded to whole pixels so neighbours meet. `"tmuxControlMode": false` turns off `tmux -CC`
+  detection (live). `tmux -CC` in a hosted pane: `feed_output` runs the same detector as a pane's
+  reading thread, and smarterterm's own notices go through `show_text` (they had gone into tmux's
+  protocol stream). Wide and fallback glyphs centred in their cells. Tests: 5 geometry tests, a
+  settings test; smoke: 4 checks (109).
+- 2026-11-27 A scrollbar in every terminal pane (a `gtk::Scrollbar` child of `TerminalView`, its
+  adjustment in rows: upper = history + rows on screen, value = history - rows scrolled back, kept up
+  to date after each frame), with a red tick on the track for each failed command; profile settings
+  `scrollbarState` (`"hidden"` leaves it out) and `showMarksOnScrollbar` (default on, see
+  OPEN-QUESTIONS); a switch in the settings window; none in the agent pane. Smoke: 2 checks (105:
+  the tick when the failure is out of view, more columns without the scrollbar).
 - 2026-11-27 Settings window: a Model row for the local agent (Ollama's models through `stlocal
   --list-models`, `/api/tags`; hidden for other agents); "Rename" on the Colours page
   (`st_settings::edit::rename_scheme`: the scheme's name and every `colorScheme` naming it, in the

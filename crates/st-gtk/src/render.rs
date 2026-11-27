@@ -16,7 +16,7 @@ use crate::{CellMetrics, TerminalView};
 type Textures = HashMap<[u8; 32], Option<gdk::Texture>>;
 
 /// The colour of the mark beside a failed command: a red that reads on dark and light schemes.
-const FAILED_MARK: gdk::RGBA = gdk::RGBA::new(0.91, 0.30, 0.24, 0.9);
+pub(crate) const FAILED_MARK: gdk::RGBA = gdk::RGBA::new(0.91, 0.30, 0.24, 0.9);
 
 /// How wide the mark is: a quarter of a cell, at least 2 pixels, so that it stays clear of
 /// most of the first column's character.
@@ -67,18 +67,54 @@ struct Pen<'a> {
 }
 
 impl Pen<'_> {
-    /// Draw `text` with its baseline on the cell baseline of a row whose top is at y = 0.
-    fn text(&self, snapshot: &gtk::Snapshot, x: f32, text: &str, attrs: &pango::AttrList, color: &gdk::RGBA) {
+    /// Draw `text` with its baseline on the cell baseline of a row whose top is at y = 0. Text
+    /// that is one character `cells` wide is centred in those cells if the font draws it
+    /// narrower (a wide character from a font whose glyphs are not quite two cells wide).
+    fn text(&self, snapshot: &gtk::Snapshot, x: f32, text: &str, attrs: &pango::AttrList, color: &gdk::RGBA, cells: Option<usize>) {
         let layout = pango::Layout::new(self.context);
         layout.set_font_description(Some(self.font));
         layout.set_text(text);
         layout.set_attributes(Some(attrs));
         // Whatever font the text ended up in, its baseline goes on the cell's baseline.
         let rise = (self.metrics.baseline - layout.baseline() as f32 / pango::SCALE as f32).round();
+        let room = cells.map_or(0.0, |cells| cells as f32 * self.metrics.width);
+        let drawn = layout.extents().1.width() as f32 / pango::SCALE as f32;
+        let x = if cells.is_some() && drawn > 0.0 && drawn < room { x + ((room - drawn) / 2.0).floor() } else { x };
         snapshot.save();
         snapshot.translate(&graphene::Point::new(x, rise));
         snapshot.append_layout(&layout, color);
         snapshot.restore();
+    }
+
+    /// Draw a box-drawing or block character of `cell` as shapes (see [`crate::boxdraw`]).
+    /// False if it is not one, or is more than one character.
+    fn shapes(&self, snapshot: &gtk::Snapshot, cell: &RenderCell, color: &gdk::RGBA) -> bool {
+        let mut chars = cell.text.chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else { return false };
+        let m = self.metrics;
+        let left = (cell.col as f32 * m.width).round();
+        let right = ((cell.col + cell.width.max(1)) as f32 * m.width).round();
+        let Some(pieces) = crate::boxdraw::pieces(c, crate::boxdraw::Cell { left, right, height: m.height }) else { return false };
+        for piece in pieces {
+            match piece {
+                crate::boxdraw::Piece::Rect { x, y, w, h, alpha } => {
+                    let color = gdk::RGBA::new(color.red(), color.green(), color.blue(), color.alpha() * alpha);
+                    snapshot.append_color(&color, &graphene::Rect::new(x, y, w, h));
+                }
+                crate::boxdraw::Piece::Stroke { path, width } => {
+                    let builder = gsk::PathBuilder::new();
+                    for step in path {
+                        match step {
+                            crate::boxdraw::Step::Move(x, y) => builder.move_to(x, y),
+                            crate::boxdraw::Step::Line(x, y) => builder.line_to(x, y),
+                            crate::boxdraw::Step::Curve(x1, y1, x2, y2, x, y) => builder.cubic_to(x1, y1, x2, y2, x, y),
+                        }
+                    }
+                    snapshot.append_stroke(&builder.to_path(), &gsk::Stroke::new(width), color);
+                }
+            }
+        }
+        true
     }
 
     /// Build the render node for one row, positioned with its top at y = 0.
@@ -165,6 +201,10 @@ impl Pen<'_> {
             if text.trim().is_empty() && !first.style.underline && !first.style.strikethrough {
                 continue;
             }
+            let alpha = if first.style.dim { 0.6 } else { 1.0 };
+            if self.shapes(&snapshot, first, &rgba(first.fg, alpha)) {
+                continue;
+            }
 
             let attrs = pango::AttrList::new();
             if is_simple(first) {
@@ -182,8 +222,9 @@ impl Pen<'_> {
             if first.style.strikethrough {
                 attrs.insert(pango::AttrInt::new_strikethrough(true));
             }
-            let alpha = if first.style.dim { 0.6 } else { 1.0 };
-            self.text(&snapshot, first.col as f32 * m.width, &text, &attrs, &rgba(first.fg, alpha));
+            // A character laid out alone is centred in its cells; runs of ASCII fill theirs.
+            let alone = (!is_simple(first)).then_some(first.width.max(1));
+            self.text(&snapshot, first.col as f32 * m.width, &text, &attrs, &rgba(first.fg, alpha), alone);
         }
 
         snapshot.to_node()
@@ -325,7 +366,7 @@ impl TerminalView {
             );
             snapshot.save();
             snapshot.translate(&graphene::Point::new(0.0, y));
-            pen.text(snapshot, x, &preedit, &attrs, &rgba(frame.default_fg, 1.0));
+            pen.text(snapshot, x, &preedit, &attrs, &rgba(frame.default_fg, 1.0), None);
             snapshot.restore();
             return;
         }

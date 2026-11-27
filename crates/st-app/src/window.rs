@@ -266,7 +266,11 @@ pub fn reload_settings() {
         for pane in panes::terminals(&ctx.tabs) {
             let name = pane.profile();
             let profile = settings.profiles.iter().find(|p| p.name == name).unwrap_or(settings.default_profile());
-            pane.apply_options(&options_for(&settings, profile));
+            let options = options_for(&settings, profile);
+            // The agent pane's program is a full-screen one: it scrolls itself.
+            let scrollbar = options.scrollbar && !pane.has_css_class(AGENT_PANE);
+            pane.apply_options(&TerminalOptions { scrollbar, ..options });
+            pane.set_control_mode_detection(settings.tmux_control_mode);
         }
         refresh_status(&ctx.tabs);
         if settings.warnings.is_empty() {
@@ -466,6 +470,8 @@ pub(crate) fn options_for(settings: &Settings, profile: &Profile) -> TerminalOpt
             st_settings::CloseOnExit::Never => KeepOpen::Always,
         },
         mark_failed_commands: profile.mark_failed_commands,
+        scrollbar: profile.scrollbar,
+        scrollbar_marks: profile.marks_on_scrollbar,
         padding: st_gtk::Padding {
             left: profile.padding.left as f32,
             top: profile.padding.top as f32,
@@ -565,6 +571,7 @@ pub(crate) fn wire_terminal(tabs: &adw::TabView, pane: &TerminalView) {
         pane,
         move |event| crate::tmux::control_event(&tabs, &pane, event)
     ));
+    pane.set_control_mode_detection(current_settings().tmux_control_mode);
     // A tab shows the title of the pane that has the focus.
     pane.connect_title_changed(glib::clone!(
         #[weak]
@@ -1266,7 +1273,7 @@ fn start_agent_pane(tabs: &adw::TabView, toasts: &adw::ToastOverlay, page: &adw:
     // The chat looks like the terminal it belongs to: the default profile's font and colours.
     // The helper learns its pane's id from `WT_SESSION`, as in Windows Terminal; without it the
     // pane's sessions are not registered and the session list cannot show them.
-    let options = TerminalOptions { id_env: vec!["WT_SESSION".into()], ..options_for(&settings, settings.default_profile()) };
+    let options = TerminalOptions { id_env: vec!["WT_SESSION".into()], scrollbar: false, ..options_for(&settings, settings.default_profile()) };
     let pane = match TerminalView::spawn(&command, &options) {
         Ok(pane) => pane,
         Err(err) => {

@@ -3,9 +3,37 @@
 What happened while Szymon was away. Newest run first. Each entry says what was done, how it was
 verified, what failed or is unverified, and what needs him.
 
-## 2026-11-27 (afternoon, unattended): the model chosen in the settings window; schemes renamed
+## 2026-11-27 (afternoon, unattended): the model chosen in the settings window; schemes renamed; a scrollbar
 
 You said to carry on without you.
+
+- **A scrollbar** now runs down the right edge of every terminal pane, as in Windows Terminal. A red
+  tick on its track marks each failed command, so a failure far back in the history can be found and
+  clicked to. Dragging, clicking the track and the wheel all scroll the view, and the bar follows
+  output, search and the "jump to failed command" actions.
+  - Settings: `scrollbarState` (`"hidden"` leaves it out) and `showMarksOnScrollbar`, as Windows
+    Terminal names them, plus a "Scrollbar" switch in the settings window.
+  - The agent pane has none, since its program scrolls itself.
+  - Your call, in OPEN-QUESTIONS: the ticks are on by default and mark only failures. Windows
+    Terminal's are off by default and mark every prompt.
+  - Checked on a private display (screenshots: the tick a third of the way down for a failure a third
+    of the way into the history; a click on the track scrolled there) and by 2 smoke checks.
+- **Box-drawing and block characters** (U+2500 to U+259F) are now drawn by the terminal: single,
+  heavy, double, dashed and rounded frames join without gaps whatever the font, and blocks, shades
+  and quadrants fill their part of the cell. Written from the Unicode charts, not from another
+  terminal's code. Checked with a sample of all kinds on a private display and 5 geometry tests.
+  This was an M1 leftover.
+- **`"tmuxControlMode": false`** turns off the `tmux -CC` detection, so it is left alone as in a
+  terminal that knows nothing of it. It takes effect live. 2 smoke checks.
+- **`tmux -CC` in a hosted pane** (`keepSessionsRunning`) now opens its session as tabs, as in any
+  other pane, and Escape detaches. 2 smoke checks, plus a try on a private display.
+- **Wide characters** (CJK, emoji, glyphs from a fallback font) are centred in their cells when the
+  font draws them narrower. Looked at on a private display.
+- **Known, cosmetic**: the local model's command card shows the command's reason twice (the
+  helper draws it both as the command's output preview and as its text). Left for now.
+- **The smoke test's permission-card check** failed twice in a row and then passed. The card was
+  there, but its text is cut short at the pane's width, so the check now waits up to 8 s and matches
+  the start of the command.
 
 - **Schemes are renamed** on the Colours page: "Rename" next to Duplicate and Delete, for your own
   schemes. Profiles that use the scheme follow it, whether they name it in `"defaults"`, in their
@@ -18,9 +46,9 @@ You said to carry on without you.
   `stlocal --list-models`, which reads Ollama's `/api/tags`. The model in the file stays on the list
   even when Ollama does not have it or does not answer; the row's subtitle then says why. The row is
   hidden for other agents.
-- **Checks**: 421 unit tests (new: the model list read from `/api/tags`; a scheme renamed with its
-  profiles); smoke 103/103 (3 new: the window asks Ollama, the model chosen is written, a scheme
-  renamed). The Rename button moved Duplicate, so two clicks in the smoke test were moved with it. Screenshots looked at on a private display.
+- **Checks**: 426 unit tests (new: the model list from `/api/tags`, a scheme renamed with its
+  profiles, 5 box-drawing geometry tests, the scrollbar and tmux settings); smoke 109/109 (13 new
+  this afternoon). Clippy clean. The Rename button moved Duplicate, so two clicks in the smoke test were moved with it. Screenshots looked at on a private display.
 - **A slip, nothing harmed**: I first ran the helper's test suite in my own environment, not with
   the scratch home that `VENDORED.md` asks for. It hung for over three hours and I stopped it. That
   suite installs agent hook bundles under the home directory, so I checked `~/.claude`, `~/.codex`,

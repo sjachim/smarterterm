@@ -266,7 +266,7 @@ pub fn control_event(tabs: &adw::TabView, pane: &TerminalView, event: ControlEve
             let size = client_size(tabs, &options);
             match Session::from_streams(output, input) {
                 Ok(session) => {
-                    pane.feed_output(GATEWAY_NOTICE.as_bytes());
+                    pane.show_text(GATEWAY_NOTICE.as_bytes());
                     start(tabs, options, session, size, Some(pane));
                 }
                 Err(err) => {
@@ -288,7 +288,7 @@ pub fn control_event(tabs: &adw::TabView, pane: &TerminalView, event: ControlEve
                     move || {
                         if pane.in_control_mode() {
                             pane.leave_control_mode();
-                            pane.feed_output(b"\r\n[tmux did not answer; the pane was taken back]\r\n");
+                            pane.show_text(b"\r\n[tmux did not answer; the pane was taken back]\r\n");
                         }
                     }
                 ),
@@ -527,7 +527,7 @@ fn said(notification: Notification) {
             let gateway = CLIENT.with_borrow(|client| client.as_ref().and_then(|client| client.gateway.as_ref()?.upgrade()));
             let Some(gateway) = gateway else { return };
             gateway.leave_control_mode();
-            gateway.feed_output(format!("{rest}\r\n").as_bytes());
+            gateway.show_text(format!("{rest}\r\n").as_bytes());
             if let Some(client) = CLIENT.take() {
                 close_tabs(&client, Some("the tmux client in the pane stopped without detaching"));
             }

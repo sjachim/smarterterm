@@ -66,14 +66,18 @@ focused_pane() { # the active pane of the tab in view
 screen_has() { st capture-pane ${2:+-t "$2"} -l 400 | grep -qF -- "$1"; }
 events_have() { grep -qF -- "$1" "$work/events.jsonl"; }
 is() { [ "$1" = "$2" ]; }
-red_pixels() { # red_pixels: how many pixels of the window are the red of a failed command's mark
+red_pixels() { # red_pixels [right]: how many pixels of the window (or of its 16 rightmost columns,
+               # where the scrollbar is) are the red of a failed command's mark
     st screenshot -o "$work/red.png" >/dev/null && convert "$work/red.png" -depth 8 txt:- | python3 -I -c "
 import sys, re
-n = 0
+n, width, right = 0, 0, '${1:-}' == 'right'
 for line in sys.stdin:
-    m = re.search(r'\((\d+),(\d+),(\d+)', line)
-    if m and not line.startswith('#'):
-        r, g, b = map(int, m.groups())
+    if line.startswith('#'):
+        width = int(re.search(r': (\d+),', line).group(1))
+        continue
+    m = re.match(r'(\d+),\d+: \((\d+),(\d+),(\d+)', line)
+    if m and (not right or int(m.group(1)) >= width - 16):
+        r, g, b = map(int, m.groups()[1:])
         n += r > 170 and g < 110 and b < 100
 print(n)"
 }
@@ -143,6 +147,7 @@ check "capture of the last command starts at its prompt" sh -c "'$bin/stctl' cap
 check "and knows how that command ended" sh -c "'$bin/stctl' --json capture-pane --last-prompt | grep -q '\"exit_code\": *2'"
 check "a failed command gets a red mark beside it" test "$(red_pixels)" -ge 20
 x type "seq 1 60" key Return sleep 0.6
+check "out of view, the failed command is still marked on the scrollbar" test "$(red_pixels right)" -ge 4
 x key ctrl+shift+p sleep 0.5 type "previous failed" sleep 0.3 key Return sleep 0.8
 check "Scroll to the previous failed command finds it in the history" sh -c "grep -F 'ScrollToPreviousFailedCommand' '$work/events.jsonl' | grep -q '\"applied\":true'"
 x key ctrl+shift+end sleep 0.3
@@ -158,6 +163,15 @@ sleep 1.5
 x type "stty size > $work/size-bare" key Return sleep 0.5
 check "without padding the same window holds more columns (padding)" \
     sh -c "[ \$(cut -d' ' -f2 '$work/size-bare') -gt \$(cut -d' ' -f2 '$work/size-padded') ]"
+cat > "$home/.config/smarterterm/settings.json" <<JSON
+{ "defaultProfile": "Bash", "acpAgent": "custom:mock",
+  "acpCustomCommand": "python3 -I $repo/docs/research/spike-b/mock_acp_agent.py",
+  "profiles": { "defaults": { "padding": "0", "scrollbarState": "hidden" }, "list": [ { "name": "Python", "hidden": true }, { "name": "IPython", "hidden": true } ] } }
+JSON
+sleep 1.5
+x type "stty size > $work/size-nobar" key Return sleep 0.5
+check "without the scrollbar, more still (scrollbarState hidden)" \
+    sh -c "[ \$(cut -d' ' -f2 '$work/size-nobar') -gt \$(cut -d' ' -f2 '$work/size-bare') ]"
 settings
 sleep 1.5
 mkdir -p "$home/smoke-dir"
@@ -411,6 +425,14 @@ if command -v tmux >/dev/null; then
     x type "echo shell-is-back" key Return sleep 0.6
     check "and the pane is the shell's again" screen_has "shell-is-back" "$gateway"
     tm kill-server; sleep 0.5
+    # Turned off, `tmux -CC` is left alone, as in a terminal that knows nothing of it.
+    settings '"tmuxControlMode": false,'
+    sleep 1.5
+    notices=$("$bin/stctl" capture-pane -t "$gateway" -l 400 | grep -c 'shown in its own tabs')
+    x type "script -qfc 'tmux -S $work/tmux.sock -CC new -A -s off' /dev/null" key Return sleep 3
+    check "with tmuxControlMode off, tmux -CC opens no tab" is "$(count tabs)" "$tabs_before"
+    check "and the pane does not take it over" is "$("$bin/stctl" capture-pane -t "$gateway" -l 400 | grep -c 'shown in its own tabs')" "$notices"
+    tm kill-server; sleep 1
 fi
 
 # ---- the layout comes back ----
@@ -444,7 +466,7 @@ check "and chosen, it runs in the shell" screen_has "local-42" "$(focused_pane)"
 # went to the shell with the command; Ctrl+Shift+. twice hides the pane and brings it back to it.)
 x key ctrl+shift+period sleep 0.5 key ctrl+shift+period sleep 1 type "look around" key Return sleep 3
 check "the local model reads a file with its own tool" sh -c "tail -1 '$work/ollama.log' | grep -q marker-content"
-check "a command it wants to run waits for the permission card" sh -c "for i in 1 2 3 4 5 6 7 8; do '$bin/stctl' capture-pane -t '$(pane_id agent)' | grep -q 'Y/N to answer' && break; sleep 0.5; done; '$bin/stctl' capture-pane -t '$(pane_id agent)' | grep -q 'echo ran-it' && [ ! -e '$work/ran.txt' ]"
+check "a command it wants to run waits for the permission card" sh -c "for i in \$(seq 16); do '$bin/stctl' capture-pane -t '$(pane_id agent)' | grep -q 'Y/N to answer' && break; sleep 0.5; done; '$bin/stctl' capture-pane -t '$(pane_id agent)' | grep -q 'echo ran > ' && [ ! -e '$work/ran.txt' ]"
 x type "y" sleep 2.5
 check "allowed there, it runs and its output goes back to the model" sh -c "[ -e '$work/ran.txt' ] && tail -1 '$work/ollama.log' | grep -q ran-it"
 check "and the model's answer is shown" screen_has "It printed ran-it." "$(pane_id agent)"
@@ -464,7 +486,7 @@ check "and the model carries on from it" screen_has "Hello again" "$(pane_id age
 x key ctrl+shift+period sleep 0.5
 # The settings window offers the models Ollama has (General page, scrolled to the Agent group).
 x key ctrl+comma sleep 2
-for i in $(seq 12); do x click 450 400 5; done
+for i in $(seq 20); do x click 450 400 5; done
 x click 640 196 sleep 1 key Down sleep 0.3 key Return sleep 1
 check "the settings window asks Ollama for its models" grep -qF '"/api/tags"' "$work/ollama.log"
 check "and one chosen there is written to the file" grep -qF '"acpModel": "other-model"' "$home/.config/smarterterm/settings.json"
@@ -485,6 +507,15 @@ attached() { "$bin/sthost" list | grep -c attached; }
 before=$(attached)
 x key ctrl+shift+w sleep 1.5
 check "closing the pane ends its program" is "$(attached)" $((before - 1))
+if command -v tmux >/dev/null; then
+    # `tmux -CC` in a pane a session host keeps: found in the output the host relays.
+    tabs_before=$(count tabs)
+    x type "script -qfc 'tmux -S $work/tmux.sock -CC new -A -s hosted' /dev/null" key Return sleep 4
+    check "tmux -CC in a hosted pane opens the session as a tab" is "$(count tabs)" $((tabs_before + 1))
+    x key ctrl+Page_Up sleep 0.6 key Escape sleep 2.5
+    check "and Escape in that pane detaches it" is "$(count tabs)/$(tmux -S "$work/tmux.sock" list-clients | wc -l)" "$tabs_before/0"
+    tmux -S "$work/tmux.sock" kill-server 2>/dev/null; sleep 0.5
+fi
 
 # ---- a colour of a scheme chosen in the settings window (last: GTK's own chooser, there being no
 # portal here, leaves the display's keyboard focus on a stray window when it closes) ----

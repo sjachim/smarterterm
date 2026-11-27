@@ -3,6 +3,7 @@
 //! [`TerminalView`] runs a program on a PTY, keeps an [`st_core::Emulator`] fed with its output,
 //! and paints the grid with GSK render nodes and Pango text.
 
+mod boxdraw;
 mod control;
 mod render;
 
@@ -120,6 +121,10 @@ pub struct TerminalOptions {
     pub padding: Padding,
     /// More environment variables given the pane's id, besides `$SMARTERTERM_PANE`.
     pub id_env: Vec<String>,
+    /// A scrollbar at the right edge.
+    pub scrollbar: bool,
+    /// Failed commands marked on the scrollbar too (with `mark_failed_commands`).
+    pub scrollbar_marks: bool,
 }
 
 /// Room round the text, in pixels, on each side of the terminal.
@@ -151,6 +156,8 @@ impl Default for TerminalOptions {
             mark_failed_commands: true,
             padding: Padding::default(),
             id_env: Vec::new(),
+            scrollbar: true,
+            scrollbar_marks: true,
         }
     }
 }
@@ -223,6 +230,14 @@ mod imp {
         /// Commands that failed, marked beside their rows; refreshed when a prompt starts.
         pub(super) failed: RefCell<Vec<FailedCommand>>,
         pub(super) mark_failed: Cell<bool>,
+        /// The scrollbar at the right edge, a child of the view; its adjustment counts rows.
+        pub(super) scrollbar: gtk::Scrollbar,
+        pub(super) show_scrollbar: Cell<bool>,
+        pub(super) scrollbar_marks: Cell<bool>,
+        /// Set while the scrollbar is brought up to date, so that this scrolls nothing.
+        pub(super) syncing: Cell<bool>,
+        /// An update of the scrollbar is waiting to run after the frame being drawn.
+        pub(super) sync_queued: Cell<bool>,
         pub(super) padding: Cell<Padding>,
         pub(super) font: RefCell<pango::FontDescription>,
         /// The profile's font size in Pango units, which Ctrl+0 returns to.
@@ -282,6 +297,11 @@ mod imp {
         /// The program runs a tmux control-mode client, whose session is shown elsewhere.
         pub(super) control: Cell<bool>,
         pub(super) on_control: RefCell<Option<ControlCallback>>,
+        /// For a terminal whose output is handed over ([`super::TerminalView::feed_output`]):
+        /// what finds control-mode clients in it, and where their protocol goes. A terminal of
+        /// its own program does this on its reading thread instead.
+        pub(super) fed_gate: RefCell<Gate>,
+        pub(super) fed_client: RefCell<Option<std::io::PipeWriter>>,
     }
 
     impl Default for TerminalView {
@@ -328,6 +348,11 @@ mod imp {
                 keep_open: Cell::new(KeepOpen::default()),
                 failed: RefCell::default(),
                 mark_failed: Cell::new(true),
+                scrollbar: gtk::Scrollbar::new(gtk::Orientation::Vertical, Some(&gtk::Adjustment::new(0.0, 0.0, 1.0, 1.0, 1.0, 1.0))),
+                show_scrollbar: Cell::new(true),
+                scrollbar_marks: Cell::new(true),
+                syncing: Cell::new(false),
+                sync_queued: Cell::new(false),
                 killed: Cell::new(false),
                 ended: Cell::new(false),
                 search: RefCell::new(None),
@@ -335,6 +360,8 @@ mod imp {
                 switch: Arc::new(Switch::default()),
                 control: Cell::new(false),
                 on_control: RefCell::new(None),
+                fed_gate: RefCell::new(Gate::new()),
+                fed_client: RefCell::new(None),
             }
         }
     }
@@ -355,6 +382,7 @@ mod imp {
             obj.set_vexpand(true);
             obj.install_controllers();
             obj.start_blinking();
+            obj.install_scrollbar();
             // The mark beside a failed command says how it ended.
             obj.set_has_tooltip(true);
             obj.connect_query_tooltip(|view, x, y, _keyboard, tooltip| {
@@ -376,6 +404,7 @@ mod imp {
             // The reader thread keeps the PTY open, so the program would outlive its pane
             // unless it is stopped here.
             self.obj().kill();
+            self.scrollbar.unparent();
         }
     }
 
@@ -384,7 +413,7 @@ mod imp {
             let m = self.obj().cell_metrics();
             let pad = self.padding.get();
             let (cell, natural_cells, around) = match orientation {
-                gtk::Orientation::Horizontal => (m.width, INITIAL_COLS, pad.left + pad.right),
+                gtk::Orientation::Horizontal => (m.width, INITIAL_COLS, pad.left + pad.right + self.obj().scrollbar_room() as f32),
                 _ => (m.height, INITIAL_ROWS, pad.top + pad.bottom),
             };
             // The window may shrink to a couple of cells; it opens at 80x24.
@@ -392,6 +421,11 @@ mod imp {
         }
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
+            let room = self.obj().scrollbar_room();
+            if room > 0 {
+                let at = gsk::Transform::new().translate(&gtk::graphene::Point::new((width - room) as f32, 0.0));
+                self.scrollbar.allocate(room, height, -1, Some(at));
+            }
             self.obj().fit_grid(width, height);
             // A popover attached to the terminal (a context menu) is laid out by its parent.
             let mut child = self.obj().first_child();
@@ -410,6 +444,13 @@ mod imp {
             snapshot.save();
             self.obj().paint(snapshot, &frame);
             snapshot.restore();
+            if self.show_scrollbar.get() {
+                let obj = self.obj();
+                obj.snapshot_child(&self.scrollbar, snapshot);
+                let range = obj.scroll_range(&session.emulator);
+                obj.paint_scrollbar_marks(snapshot, &session.emulator, range);
+                obj.queue_scrollbar_sync(range);
+            }
         }
     }
 }
@@ -479,6 +520,7 @@ impl TerminalView {
         imp.keep_open.set(options.keep_open);
         imp.mark_failed.set(options.mark_failed_commands);
         imp.padding.set(options.padding);
+        view.set_scrollbar(options.scrollbar, options.scrollbar_marks);
 
         let Spawned { pty, output, input } = st_pty::spawn(&command, pty_geometry(rows, cols, m))?;
         let input = ProgramInput::new(input);
@@ -506,15 +548,77 @@ impl TerminalView {
         imp.keep_open.set(options.keep_open);
         imp.mark_failed.set(options.mark_failed_commands);
         imp.padding.set(options.padding);
-        let emulator = Emulator::with_options(grid_size(rows, cols, m), input, options.emulator.clone());
+        view.set_scrollbar(options.scrollbar, options.scrollbar_marks);
+        // Held back, as a program's own input is, while a control-mode client reads it.
+        let input = ProgramInput::new(input);
+        imp.program_input.replace(Some(input.clone()));
+        let emulator = Emulator::with_options(grid_size(rows, cols, m), Box::new(input), options.emulator.clone());
         imp.session.replace(Some(Session { emulator, backend }));
         view
     }
 
-    /// Output of what an [attached](Self::attach) terminal shows, in the order it was produced.
-    pub fn feed_output(&self, bytes: &[u8]) {
+    /// Show `bytes` on the screen as they are: a notice of smarterterm's own, written between
+    /// the program's output, which never counts as the program's (nor as tmux's protocol).
+    pub fn show_text(&self, bytes: &[u8]) {
         let (_, nothing_waiting) = async_channel::bounded::<Chunk>(1);
         self.feed(bytes, &nothing_waiting);
+    }
+
+    /// Output of what an [attached](Self::attach) terminal shows, in the order it was produced.
+    /// A tmux control-mode client in it is found as in a terminal's own program.
+    pub fn feed_output(&self, bytes: &[u8]) {
+        let (_, nothing_waiting) = async_channel::bounded::<Chunk>(1);
+        let imp = self.imp();
+        if imp.switch.abandon.swap(false, Ordering::SeqCst) && imp.fed_gate.borrow_mut().abandon() {
+            imp.fed_client.take();
+        }
+        if !imp.fed_gate.borrow().in_control_mode() && !imp.switch.enabled.load(Ordering::SeqCst) {
+            self.feed(bytes, &nothing_waiting);
+            return;
+        }
+        enum Owned {
+            Terminal(Vec<u8>),
+            Started,
+            Control(Vec<u8>),
+            Ended,
+        }
+        // Copied out first: each piece is acted on in turn, the client given its end of the
+        // pipe before any protocol is written to it.
+        let pieces: Vec<Owned> = imp
+            .fed_gate
+            .borrow_mut()
+            .split(bytes)
+            .into_iter()
+            .map(|piece| match piece {
+                Piece::Terminal(bytes) => Owned::Terminal(bytes.to_vec()),
+                Piece::Started => Owned::Started,
+                Piece::Control(bytes) => Owned::Control(bytes.to_vec()),
+                Piece::Ended => Owned::Ended,
+            })
+            .collect();
+        for piece in pieces {
+            match piece {
+                Owned::Terminal(bytes) => {
+                    self.feed(&bytes, &nothing_waiting);
+                }
+                Owned::Started => {
+                    if let Ok((reader, writer)) = std::io::pipe() {
+                        imp.fed_client.replace(Some(writer));
+                        self.control_started(reader);
+                    }
+                }
+                Owned::Control(bytes) => {
+                    let mut client = imp.fed_client.borrow_mut();
+                    if client.as_mut().is_some_and(|client| client.write_all(&bytes).is_err()) {
+                        *client = None;
+                    }
+                }
+                Owned::Ended => {
+                    imp.fed_client.take();
+                    self.control_ended();
+                }
+            }
+        }
     }
 
     /// Replace everything the terminal shows with a picture taken elsewhere: the state of a
@@ -593,7 +697,9 @@ impl TerminalView {
         imp.profile.replace(options.profile.clone());
         imp.keep_open.set(options.keep_open);
         imp.mark_failed.set(options.mark_failed_commands);
-        let padding_changed = imp.padding.replace(options.padding) != options.padding;
+        let scrollbar_changed = imp.show_scrollbar.get() != options.scrollbar;
+        self.set_scrollbar(options.scrollbar, options.scrollbar_marks);
+        let padding_changed = imp.padding.replace(options.padding) != options.padding || scrollbar_changed;
         self.with_emulator(|e| e.set_options(options.emulator.clone()));
         imp.rows.borrow_mut().clear();
         self.refresh_failed();
@@ -1046,6 +1152,7 @@ impl TerminalView {
         let imp = self.imp();
         let m = self.cell_metrics();
         let pad = imp.padding.get();
+        let width = width - self.scrollbar_room();
         let (width, height) = (width as f32 - pad.left - pad.right, height as f32 - pad.top - pad.bottom);
         // A terminal whose size is decided elsewhere keeps it whatever room the widget has.
         let (rows, cols) = imp.fixed_grid.get().unwrap_or((
@@ -1209,6 +1316,14 @@ impl TerminalView {
     pub fn connect_control_mode(&self, f: impl Fn(ControlEvent) + 'static) {
         self.imp().on_control.replace(Some(Box::new(f)));
         self.imp().switch.enabled.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether a control-mode client started from now on is noticed (with
+    /// [`connect_control_mode`](Self::connect_control_mode) set); off, its protocol is shown as
+    /// text. One that already runs carries on.
+    pub fn set_control_mode_detection(&self, on: bool) {
+        let imp = self.imp();
+        imp.switch.enabled.store(on && imp.on_control.borrow().is_some(), Ordering::SeqCst);
     }
 
     /// Whether the program runs a tmux control-mode client.
@@ -1742,6 +1857,89 @@ impl TerminalView {
         }
         self.queue_draw();
         status
+    }
+
+    /// Set up the scrollbar: scrolling it scrolls the view.
+    fn install_scrollbar(&self) {
+        let bar = &self.imp().scrollbar;
+        bar.set_parent(self);
+        // The terminal's text cursor is not for the scrollbar.
+        bar.set_cursor_from_name(Some("default"));
+        bar.adjustment().connect_value_changed(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |adjustment| {
+                if view.imp().syncing.get() {
+                    return;
+                }
+                let limit = view.with_emulator(|e| e.scrollback_len()).unwrap_or(0);
+                view.scroll_to_back((limit as f64 - adjustment.value()).round().max(0.0) as usize);
+            }
+        ));
+    }
+
+    fn set_scrollbar(&self, shown: bool, marks: bool) {
+        let imp = self.imp();
+        imp.show_scrollbar.set(shown);
+        imp.scrollbar_marks.set(marks);
+        imp.scrollbar.set_visible(shown);
+    }
+
+    /// The width the scrollbar takes from the text: none when it is hidden.
+    fn scrollbar_room(&self) -> i32 {
+        let imp = self.imp();
+        if !imp.show_scrollbar.get() {
+            return 0;
+        }
+        imp.scrollbar.measure(gtk::Orientation::Horizontal, -1).1.max(1)
+    }
+
+    /// The scrollbar's measure of the session, in rows: (rows of history, rows on screen, rows
+    /// scrolled back).
+    fn scroll_range(&self, emulator: &Emulator) -> (usize, usize, usize) {
+        let history = emulator.scrollback_len();
+        (history, self.imp().grid.get().0, self.imp().scrolled_back.get().min(history))
+    }
+
+    /// Bring the scrollbar to `range` after the frame being drawn, if it shows something else
+    /// (a frame is no time to change another widget).
+    fn queue_scrollbar_sync(&self, (history, rows, back): (usize, usize, usize)) {
+        let imp = self.imp();
+        let adjustment = imp.scrollbar.adjustment();
+        let (upper, value, page) = ((history + rows) as f64, (history - back) as f64, rows as f64);
+        if (adjustment.upper(), adjustment.value(), adjustment.page_size()) == (upper, value, page) || imp.sync_queued.replace(true) {
+            return;
+        }
+        glib::idle_add_local_once(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move || {
+                let imp = view.imp();
+                imp.sync_queued.set(false);
+                let Some((history, rows, back)) = view.with_emulator(|e| view.scroll_range(e)) else { return };
+                imp.syncing.set(true);
+                imp.scrollbar.adjustment().configure((history - back) as f64, 0.0, (history + rows) as f64, 1.0, rows as f64, rows as f64);
+                imp.syncing.set(false);
+            }
+        ));
+    }
+
+    /// A tick on the scrollbar's track where each failed command is, as Windows Terminal's
+    /// `showMarksOnScrollbar` puts its marks.
+    fn paint_scrollbar_marks(&self, snapshot: &gtk::Snapshot, emulator: &Emulator, (history, rows, _): (usize, usize, usize)) {
+        let imp = self.imp();
+        let failed = imp.failed.borrow();
+        if !imp.scrollbar_marks.get() || failed.is_empty() {
+            return;
+        }
+        let bar = &imp.scrollbar;
+        let (x, width, height) = ((self.width() - bar.width()) as f32, bar.width() as f32, bar.height() as f32);
+        let oldest = emulator.top_row(history);
+        let total = (history + rows).max(1) as f32;
+        for command in failed.iter() {
+            let y = ((command.first_row - oldest) as f32 / total * height).clamp(0.0, height - 2.0);
+            snapshot.append_color(&crate::render::FAILED_MARK, &gtk::graphene::Rect::new(x + 1.0, y, width - 2.0, 2.0));
+        }
     }
 
     /// [`Point::row`] of the first row on screen.

@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session -p stlocal && tools/build-wta.sh --
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 103 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 109 checks
 ```
 
 To have it in the applications menu, `tools/install-local.sh` copies the release programs into
@@ -65,6 +65,9 @@ New tabs and panes start in the directory of the pane you were in. If a profile'
 be started, the window says why and opens your shell instead. A pane closes when its program
 exits; if the program failed, the pane stays with the exit code until you press Enter
 (`"closeOnExit": "always"` in a profile closes it regardless, `"never"` always keeps it).
+Box-drawing characters and block elements (U+2500 to U+259F: lines, corners, double and rounded
+frames, shades, quadrants) are drawn by the terminal rather than taken from the font, so frames
+join without gaps at any font and size.
 
 ## The agent pane
 
@@ -206,6 +209,12 @@ between them; they have no keys of their own, and the settings window's Keys pag
 some. Turn the bars off with `"markFailedCommands": false` in a profile or in
 `profiles.defaults`, or with the switch in the settings window.
 
+A scrollbar runs down the right edge, as in Windows Terminal, with a red tick on its track where
+each failed command is, so one far back in the history can be found and clicked to.
+`"scrollbarState": "hidden"` leaves the scrollbar out (`"visible"`, the default, and `"always"`
+both show it) and `"showMarksOnScrollbar": false` leaves out the ticks; the settings window has a
+switch for the scrollbar. The agent pane has none: its program scrolls itself.
+
 As in Windows Terminal, the text keeps 8 pixels clear of the pane's edges, and the bar sits in
 that margin. `"padding"` changes it per profile or in `profiles.defaults`: `"0"`, one number for
 every side, `"8, 4"` for left and right then top and bottom, or `"left, top, right, bottom"`. The
@@ -296,8 +305,10 @@ detaches, and the shell is back once tmux has gone.
 
 ![A tmux session as a tab with two panes](docs/screenshots/m8-tmux-tabs.png)
 
-Limits: one session at a time (a second `tmux -CC` is detached at once); no copy mode;
-`tmux -CC` is not recognised in a pane kept by a session host (`keepSessionsRunning`). Inline images and shell-integration marks pass through tmux
+`"tmuxControlMode": false` turns this off: `tmux -CC` is then left alone, as in a terminal that
+knows nothing of it (its protocol comes inside an escape sequence, so little or nothing shows).
+
+Limits: one session at a time (a second `tmux -CC` is detached at once); no copy mode. Inline images and shell-integration marks pass through tmux
 only as far as tmux lets them.
 
 ## The Python prompt

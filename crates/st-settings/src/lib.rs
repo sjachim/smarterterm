@@ -189,6 +189,13 @@ pub struct Profile {
     pub mark_failed_commands: bool,
     /// Room between the text and the edges of the pane, in pixels (`padding`).
     pub padding: Padding,
+    /// `scrollbarState`: `"visible"` (the default) or `"always"` show the scrollbar, `"hidden"`
+    /// leaves it out. (Windows 11 hides a "visible" one until the pointer is near; here both
+    /// show it.)
+    pub scrollbar: bool,
+    /// `showMarksOnScrollbar`: failed commands marked on the scrollbar as well. On unless turned
+    /// off (Windows Terminal's is off, but its marks are every prompt; ours only failures).
+    pub marks_on_scrollbar: bool,
     pub close_on_exit: CloseOnExit,
     /// Where a generated profile came from (for example `smarterterm.shells`); `None` for
     /// profiles written by the user.
@@ -293,6 +300,9 @@ pub struct Settings {
     /// `"keepSessionsRunning": true` (experimental): panes run under a session host, so their
     /// programs carry on when the window closes and the next window shows them again.
     pub keep_running: bool,
+    /// `"tmuxControlMode"`: `tmux -CC` typed in a pane opens its session as tabs and panes. On
+    /// unless turned off; off, it is left alone, as in a terminal that knows nothing of it.
+    pub tmux_control_mode: bool,
     /// Problems found while loading, in plain words, for the user to see.
     pub warnings: Vec<String>,
     /// The file could not be read as JSON at all, so none of it is in these settings. While it
@@ -324,6 +334,7 @@ struct RawSettings {
     agent_session_management: Option<bool>,
     first_window_preference: Option<String>,
     keep_sessions_running: Option<bool>,
+    tmux_control_mode: Option<bool>,
 }
 
 /// `profiles` is an object with `defaults` and `list`; very old files have just the list.
@@ -384,6 +395,8 @@ struct RawProfile {
     shell_integration: Option<bool>,
     mark_failed_commands: Option<bool>,
     padding: Option<RawPadding>,
+    scrollbar_state: Option<String>,
+    show_marks_on_scrollbar: Option<bool>,
     close_on_exit: Option<CloseOnExit>,
     hidden: Option<bool>,
     source: Option<String>,
@@ -563,6 +576,8 @@ impl RawProfile {
             shell_integration: self.shell_integration.or(base.shell_integration),
             mark_failed_commands: self.mark_failed_commands.or(base.mark_failed_commands),
             padding: self.padding.or_else(|| base.padding.clone()),
+            scrollbar_state: self.scrollbar_state.or_else(|| base.scrollbar_state.clone()),
+            show_marks_on_scrollbar: self.show_marks_on_scrollbar.or(base.show_marks_on_scrollbar),
             close_on_exit: self.close_on_exit.or(base.close_on_exit),
             hidden: self.hidden.or(base.hidden),
             source: self.source.or_else(|| base.source.clone()),
@@ -592,6 +607,8 @@ impl RawProfile {
             shell_integration: self.shell_integration.unwrap_or(true),
             mark_failed_commands: self.mark_failed_commands.unwrap_or(true),
             padding: self.padding.and_then(|p| p.read()).unwrap_or_default(),
+            scrollbar: !self.scrollbar_state.is_some_and(|state| state.eq_ignore_ascii_case("hidden")),
+            marks_on_scrollbar: self.show_marks_on_scrollbar.unwrap_or(true),
             close_on_exit: self.close_on_exit.unwrap_or_default(),
             source: self.source,
         }
@@ -839,9 +856,10 @@ impl Settings {
 
         // Programs that outlive the window are only of use if the next window finds them again.
         let keep_running = raw.keep_sessions_running.unwrap_or(false);
+        let tmux_control_mode = raw.tmux_control_mode.unwrap_or(true);
         let restore_layout = restore_layout || keep_running;
 
-        Settings { profiles, hidden_profiles, default_profile, schemes, key_bindings, agent, restore_layout, keep_running, warnings, unparsed, file: None }
+        Settings { profiles, hidden_profiles, default_profile, schemes, key_bindings, agent, restore_layout, keep_running, tmux_control_mode, warnings, unparsed, file: None }
     }
 
     pub fn default_profile(&self) -> &Profile {
@@ -916,7 +934,7 @@ mod tests {
             "profiles": {
                 "defaults": { "font": { "face": "JetBrains Mono", "size": 12 }, "colorScheme": "One Half Dark" },
                 "list": [
-                    { "name": "Zsh", "cursorShape": "filledBox", "font": { "size": 14 }, "shellIntegration": false, "markFailedCommands": false, "padding": "4, 2" },
+                    { "name": "Zsh", "cursorShape": "filledBox", "font": { "size": 14 }, "shellIntegration": false, "markFailedCommands": false, "padding": "4, 2", "scrollbarState": "hidden", "showMarksOnScrollbar": false },
                     { "name": "Bash", "hidden": true },
                     {
                         "guid": "{2c4de342-38b7-51cf-b940-2309a097f518}",
@@ -963,6 +981,7 @@ mod tests {
         assert_eq!(build.font.size, 12.0);
         assert!(build.shell_integration, "on unless turned off");
         assert!(build.mark_failed_commands && !zsh.mark_failed_commands, "on unless turned off, as Zsh does");
+        assert!(build.scrollbar && build.marks_on_scrollbar && !zsh.scrollbar && !zsh.marks_on_scrollbar);
         assert_eq!(zsh.padding, Padding { left: 4.0, top: 2.0, right: 4.0, bottom: 2.0 });
         assert_eq!(build.padding, Padding::all(0.0), "a plain number is read too");
         assert_eq!(settings.scheme(&build.color_scheme).background, Color(0x10, 0x10, 0x10));
@@ -1069,5 +1088,6 @@ mod tests {
         let kept = parse(r#"{ "keepSessionsRunning": true }"#);
         assert!(kept.keep_running && kept.restore_layout);
         assert!(!parse("").keep_running);
+        assert!(parse("").tmux_control_mode && !parse(r#"{ "tmuxControlMode": false }"#).tmux_control_mode);
     }
 }
