@@ -2461,6 +2461,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "shell-words",
  "st-gtk",
  "st-proto",
  "st-pty",
@@ -2585,6 +2586,13 @@ dependencies = [
  "base64",
  "png 0.17.16",
  "st-rich",
+]
+
+[[package]]
+name = "stlocal"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

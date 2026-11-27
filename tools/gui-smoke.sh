@@ -16,7 +16,7 @@ set -u
 n=${1:-190}
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 bin="$repo/target/${PROFILE:-debug}"
-for program in smarterterm stctl stex stmd sthost; do
+for program in smarterterm stctl stex stmd sthost stlocal; do
     [ -x "$bin/$program" ] || { echo "not built: $bin/$program (cargo build --workspace)" >&2; exit 2; }
 done
 for tool in Xvfb import convert xclip python3; do
@@ -39,6 +39,11 @@ shot() { DISPLAY=":$n" import -window root -crop 900x560+0+0 +repage "$shots/$1.
 mkdir -p "$work/bin"
 printf '#!/bin/sh\necho "FAKE-AGENT: $*"\nsleep 4\n' > "$work/bin/claude"
 chmod +x "$work/bin/claude"
+# A stand-in for Ollama's program (its presence is what makes the local model selectable) and
+# one for its chat API, which answers with a tool call (tools/fake-ollama.py).
+printf '#!/bin/sh\nexit 0\n' > "$work/bin/ollama"
+chmod +x "$work/bin/ollama"
+ollama_port=$((20000 + n))
 
 failed=0; passed=0
 check() { # check NAME COMMAND...: passes if the command succeeds
@@ -85,7 +90,7 @@ JSON
 launch() {
     ( unset WAYLAND_DISPLAY ZDOTDIR PYTHONSTARTUP; cd "$work"
       DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus HOME="$home" SHELL=/bin/bash DISPLAY=":$n" PATH="$work/bin:$PATH" \
-      SMARTERTERM_TMUX_SOCKET="$work/tmux.sock" \
+      SMARTERTERM_TMUX_SOCKET="$work/tmux.sock" OLLAMA_HOST="127.0.0.1:$ollama_port" \
       GDK_BACKEND=x11 GSK_RENDERER=cairo XDG_RUNTIME_DIR="$runtime" XDG_CONFIG_HOME="$home/.config" \
       XDG_STATE_HOME="$home/.local/state" exec "$bin/smarterterm" > "$work/app.log" 2>&1 ) &
     app=$!
@@ -103,6 +108,7 @@ cleanup() {
     [ -S "$work/tmux.sock" ] && tmux -S "$work/tmux.sock" kill-server 2>/dev/null
     kill "$app" 2>/dev/null; sleep 0.5; kill -9 "$app" 2>/dev/null
     [ -n "${listener:-}" ] && kill "$listener" 2>/dev/null
+    [ -n "${fake_ollama:-}" ] && kill "$fake_ollama" 2>/dev/null
     kill "$xvfb" 2>/dev/null; wait 2>/dev/null
     if [ "${KEEP:-0}" = 1 ]; then echo "kept: $work"; else rm -rf "$work"; fi
 }
@@ -417,6 +423,21 @@ check "no agent helper is left behind" sh -c "! pgrep -f 'wta --(master|connect-
 launch
 check "the next window has the same tabs and panes" is "$(count tabs)/$(shell_panes)" "$before"
 check "and a pane is in the directory it was left in" sh -c "'$bin/stctl' --json list-panes | grep -q '\"cwd\": *\"/tmp\"'"
+
+# ---- a model on this machine: smarterterm's own agent (stlocal), with a stand-in for Ollama ----
+# (In this run of the app no agent helper has started yet, so the agent chosen here is the one used.)
+python3 -I "$repo/tools/fake-ollama.py" "$ollama_port" "$work/ollama.log" & fake_ollama=$!
+cat > "$home/.config/smarterterm/settings.json" <<JSON
+{ "defaultProfile": "Bash", "acpAgent": "ollama", "acpModel": "smoke-model",
+  "profiles": { "list": [ { "name": "Python", "hidden": true }, { "name": "IPython", "hidden": true } ] } }
+JSON
+sleep 1.5
+x key ctrl+shift+period sleep 4 type "print a number" key Return sleep 4
+check "the local model's command is offered in the agent pane (stlocal)" screen_has "echo local-\$((6*7))" "$(pane_id agent)"
+check "the model was offered the agent helper's tools" grep -q '"run_command_in_current_shell"' "$work/ollama.log"
+x key Return sleep 1.5
+check "and chosen, it runs in the shell" screen_has "local-42" "$(focused_pane)"
+x key ctrl+shift+period sleep 0.5
 
 # ---- programs that outlive the window (experimental) ----
 settings '"keepSessionsRunning": true,'

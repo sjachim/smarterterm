@@ -948,6 +948,19 @@ Upstream's chat helper runs docked under each tab's panes.
   in-pane resume is mostly for sessions replaced in a pane. `stctl get-settings` gives the settings
   file as JSON, and with `--custom-acp-commands` the custom agent in use (`{"custom:grok": "grok
   agent stdio"}`); without it the master polled a failing command every 5 seconds.
+- **A model on this machine** (2026-11-27, Szymon's request): `"acpAgent": "ollama"` with
+  `"acpModel"` runs `stlocal` (`crates/stlocal`, no dependencies beyond `serde_json`), an ACP agent
+  of our own that streams Ollama's `/api/chat` (plain HTTP/1.1 over a socket, chunked bodies) and
+  offers the model only the tools of the MCP servers in `session/new`. The helper's own tool server
+  is MCP over Streamable HTTP on 127.0.0.1 with an access header, so the agent must announce
+  `mcpCapabilities.http` or it is given no tools at all; answers may come as JSON or as server-sent
+  events, with an `Mcp-Session-Id` to send back. Tried first and dropped: Codex's ACP adapter with
+  `MODEL_PROVIDER=ollama` and `CODEX_CONFIG={"model": …}` (works for chat; 13.6k tokens of prompt for
+  "say pong", 35 s; MCP tools are always deferred behind Codex's tool search and namespaced, and
+  `gemma4:26b` called `mcp__cua_repl.run_command_in_current_shell` or used Codex's own
+  `exec_command` instead; `non_prefixed_mcp_tool_names` did not change that). With only the
+  helper's four tools Gemma called the right one 3 times in 3, in about 1.5 s, and the whole
+  failed-command loop ran in the app. Ollama 0.21 gave `gemma4:26b` a 32k context on a 24 GB card.
 - **Not done**: `agent-hook` in `stctl` (needed only for the hooks of `agentSessionManagement`). `acpModel` is passed
   to the agent as `--model` but has not been tried with a real agent.
 

@@ -70,6 +70,18 @@ fn locate_stctl() -> Result<PathBuf, String> {
         .ok_or_else(|| "`stctl` was not found next to smarterterm or on PATH; build it with `cargo build -p stctl`".to_string())
 }
 
+/// The agent the settings name, with our own agent program (`stlocal`, for a local model) found
+/// the way our other programs are, since the helper only looks on `PATH`.
+pub fn resolve_agent(settings: &Settings) -> Result<ResolvedAgent, String> {
+    let mut agent = settings.agent.resolve(&Machine::detect())?;
+    if let Some(rest) = agent.command.strip_prefix("stlocal ") {
+        let path = locate("stlocal", "SMARTERTERM_STLOCAL", &[])
+            .ok_or_else(|| "`stlocal`, the agent for local models, was not found next to smarterterm or on PATH; build it with `cargo build -p stlocal`".to_string())?;
+        agent.command = format!("{} {rest}", shell_words::quote(&path.to_string_lossy()));
+    }
+    Ok(agent)
+}
+
 /// What `wta` needs in its environment to reach this terminal. It looks for the variable that
 /// identifies an Intelligent Terminal and for the path of that terminal's control tool; ours is
 /// `stctl`, which speaks the same commands.
@@ -116,7 +128,7 @@ fn ensure_master(settings: &Settings, wta: &Path, stctl: &Path) -> Result<(Strin
                 _ => *slot = None,
             }
         }
-        let agent = settings.agent.resolve(&Machine::detect())?;
+        let agent = resolve_agent(settings)?;
         let name = format!("smarterterm-{}", std::process::id());
         let mut command = std::process::Command::new(wta);
         command.arg("--master").arg(&name).args(agent_arguments(&agent));

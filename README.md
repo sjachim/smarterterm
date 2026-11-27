@@ -21,11 +21,11 @@ failed command. A settings UI, the sidebar and agent session management are stil
 
 ```bash
 sudo apt install libgtk-4-dev libadwaita-1-dev build-essential
-cargo build --release -p stctl -p st-session && tools/build-wta.sh --release   # agent pane, session host
+cargo build --release -p stctl -p st-session -p stlocal && tools/build-wta.sh --release   # agent pane, session host, local models
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 88 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 91 checks
 ```
 
 To have it in the applications menu, `tools/install-local.sh` copies the release programs into
@@ -76,9 +76,9 @@ Protocol and to smarterterm through `stctl`.
 
 | Setting | Meaning |
 |---|---|
-| `"acpAgent"` | `"claude"`, `"codex"`, `"gemini"`, `"grok"`, `"copilot"`, `"opencode"`, or `"custom:<name>"`. Without it, the first of these found installed. Claude and Codex run through their ACP adapters with `npx`; the others speak ACP themselves. |
+| `"acpAgent"` | `"claude"`, `"codex"`, `"gemini"`, `"grok"`, `"copilot"`, `"opencode"`, `"ollama"` (a model on this machine, below), or `"custom:<name>"`. Without it, the first of these found installed, never `"ollama"`. Claude and Codex run through their ACP adapters with `npx`; the others speak ACP themselves. |
 | `"acpCustomCommand"` | The command line of a custom agent that speaks ACP on its standard input and output. |
-| `"acpModel"` | Passed to the agent as `--model`; not tried with a real agent yet. |
+| `"acpModel"` | Passed to the agent as `--model`; not tried with a cloud agent yet. With `"ollama"` it is needed: the Ollama model to run (`ollama list`). |
 | `"agentPanePosition"` | `"bottom"` (default), `"top"`, `"left"` or `"right"`: the side of the tab the pane docks on. |
 | `"autoErrorDetectionEnabled"` | `true` (default): a failed command shows a warning in the status bar. |
 | `"autoFixEnabled"` | `false` (default): the agent is asked about a failure only when you press Ctrl+Alt+. or click the warning. `true`: it is asked about every failed command by itself. |
@@ -110,6 +110,26 @@ The right end of the status bar names the tab's agent, its version and model, an
 that report it, how full the model's context is and what the session has cost so far.
 
 ![The agent's name, model, context use and cost in the status bar](docs/screenshots/m5-agent-usage.png)
+
+### A model on your own machine
+
+The agent pane can run a model on your own GPU through [Ollama](https://ollama.com), with no
+account and nothing sent off the machine:
+
+```json
+{ "acpAgent": "ollama", "acpModel": "gemma4:26b" }
+```
+
+The model needs to be able to call tools (`ollama show MODEL` lists `tools`). smarterterm's own
+small agent, `stlocal`, talks to Ollama (`OLLAMA_HOST`, by default 127.0.0.1:11434) and gives the
+model only the agent pane's own tools: putting a command into the terminal, opening a tab,
+asking you a question. It cannot read files or run commands by itself, as the cloud agents can.
+With `gemma4:26b` on an RTX 3090 a short answer takes a second or two, and the failed-command
+loop works as with the cloud agents: Ctrl+Alt+., the card, Enter, the command runs.
+`--num-ctx N` and `--think` can be added through `"acpAgent": "custom:local"` with
+`"acpCustomCommand": "stlocal --model gemma4:26b --num-ctx 16384"`.
+
+![Gemma on the local GPU suggesting the fix for a mistyped command](docs/screenshots/local-model-fix.png)
 
 Ctrl+Shift+/ switches the agent pane to a list of the agent's sessions, newest first, with a
 search (`/`); Esc goes back to the chat. Enter on a session resumes it in a new tab. A session

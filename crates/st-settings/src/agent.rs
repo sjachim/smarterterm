@@ -31,12 +31,15 @@ pub struct KnownAgent {
     /// What the program, run in a terminal, takes before a session's id to resume that session
     /// (`claude --resume ID`, `codex resume ID`), as upstream's registry and the programs' help say.
     pub resume: &'static str,
+    /// It runs a model on this machine: chosen only by name, never as the first one installed,
+    /// and it needs `acpModel`.
+    pub local: bool,
 }
 
 impl KnownAgent {
     /// The known agent the helper calls `id` (`claude`, or `custom:grok` for one it does not know).
     pub fn by_helper_id(id: &str) -> Option<&'static KnownAgent> {
-        KNOWN_AGENTS.iter().find(|agent| agent.helper_id() == id)
+        KNOWN_AGENTS.iter().find(|agent| !agent.local && agent.helper_id() == id)
     }
 
     /// The command line that resumes session `session` in a terminal, or `None` when the id has
@@ -56,7 +59,7 @@ impl KnownAgent {
 
 /// The agents with built-in support, in the order they are tried when none is chosen.
 /// Commands are the ones upstream uses (its agent registry, pinned adapter versions included).
-pub const KNOWN_AGENTS: [KnownAgent; 6] = [
+pub const KNOWN_AGENTS: [KnownAgent; 7] = [
     KnownAgent {
         id: "claude",
         name: "Claude",
@@ -65,6 +68,7 @@ pub const KNOWN_AGENTS: [KnownAgent; 6] = [
         in_helper_registry: true,
         takes_prompt: true,
         resume: "--resume",
+        local: false,
     },
     KnownAgent {
         id: "codex",
@@ -74,6 +78,7 @@ pub const KNOWN_AGENTS: [KnownAgent; 6] = [
         in_helper_registry: true,
         takes_prompt: true,
         resume: "resume",
+        local: false,
     },
     KnownAgent {
         id: "gemini",
@@ -83,6 +88,7 @@ pub const KNOWN_AGENTS: [KnownAgent; 6] = [
         in_helper_registry: true,
         takes_prompt: true,
         resume: "--resume",
+        local: false,
     },
     // Not in upstream's registry: xAI's own command-line agent speaks ACP on `agent stdio`.
     KnownAgent {
@@ -93,6 +99,7 @@ pub const KNOWN_AGENTS: [KnownAgent; 6] = [
         in_helper_registry: false,
         takes_prompt: true,
         resume: "--resume",
+        local: false,
     },
     KnownAgent {
         id: "copilot",
@@ -102,6 +109,7 @@ pub const KNOWN_AGENTS: [KnownAgent; 6] = [
         in_helper_registry: true,
         takes_prompt: false,
         resume: "--resume",
+        local: false,
     },
     KnownAgent {
         id: "opencode",
@@ -111,6 +119,20 @@ pub const KNOWN_AGENTS: [KnownAgent; 6] = [
         in_helper_registry: true,
         takes_prompt: false,
         resume: "--session",
+        local: false,
+    },
+    // A model on this machine, served by Ollama (`OLLAMA_HOST`, by default localhost:11434),
+    // through smarterterm's own agent `stlocal`. The model is `acpModel`. (Codex's adapter can
+    // also use Ollama, but its large prompt and namespaced tools were too much for a 26B model.)
+    KnownAgent {
+        id: "ollama",
+        name: "Local model (Ollama)",
+        program: "ollama",
+        acp_command: "stlocal",
+        in_helper_registry: false,
+        takes_prompt: false,
+        resume: "",
+        local: true,
     },
 ];
 
@@ -180,11 +202,18 @@ impl AgentSettings {
                 if !installed(agent) {
                     return Err(format!("{} is selected but the `{}` command is not installed", agent.name, agent.program));
                 }
+                if agent.local {
+                    let model = self.model.as_deref().map(str::trim).filter(|model| !model.is_empty()).ok_or_else(|| {
+                        format!("{} needs \"acpModel\" in the settings: an Ollama model that can call tools, such as gemma4:26b (`ollama list` shows yours)", agent.name)
+                    })?;
+                    let command = format!("{} --model {}", agent.acp_command, shell_words::quote(model));
+                    return Ok(ResolvedAgent { id: agent.helper_id(), name: format!("{model} (Ollama)"), command });
+                }
                 Ok(ResolvedAgent { id: agent.helper_id(), name: agent.name.into(), command: with_model(agent.acp_command) })
             }
             None => {
-                let agent = KNOWN_AGENTS.iter().find(|a| installed(a)).ok_or_else(|| {
-                    let programs: Vec<_> = KNOWN_AGENTS.iter().map(|a| a.program).collect();
+                let agent = KNOWN_AGENTS.iter().find(|a| !a.local && installed(a)).ok_or_else(|| {
+                    let programs: Vec<_> = KNOWN_AGENTS.iter().filter(|a| !a.local).map(|a| a.program).collect();
                     format!("no agent is installed; smarterterm looks for {}", programs.join(", "))
                 })?;
                 Ok(ResolvedAgent { id: agent.helper_id(), name: agent.name.into(), command: with_model(agent.acp_command) })
@@ -227,7 +256,7 @@ impl AgentSettings {
             }
             None => KNOWN_AGENTS
                 .iter()
-                .find(|a| a.takes_prompt && machine.has_program(a.program))
+                .find(|a| a.takes_prompt && !a.local && machine.has_program(a.program))
                 .ok_or_else(|| format!("none of {} is installed", able.join(", ")))?,
         };
         let mut args = Vec::new();
@@ -321,6 +350,21 @@ mod tests {
             std::fs::write(dir.join(program), "").unwrap();
         }
         (Machine { path: vec![dir.clone()], ..Default::default() }, dir)
+    }
+
+    #[test]
+    fn a_local_model_runs_through_stlocal_and_is_never_picked_by_itself() {
+        let (machine, dir) = machine_with(&["ollama", "claude"]);
+        // Never picked by itself: with nothing chosen, Claude is.
+        assert_eq!(AgentSettings::default().resolve(&machine).unwrap().id, "claude");
+        let local = AgentSettings { agent: Some("ollama".into()), ..Default::default() };
+        assert!(local.resolve(&machine).unwrap_err().contains("acpModel"));
+        let agent = AgentSettings { model: Some("gemma4:26b".into()), ..local }.resolve(&machine).unwrap();
+        assert_eq!((agent.id.as_str(), agent.name.as_str()), ("custom:ollama", "gemma4:26b (Ollama)"));
+        assert_eq!(agent.command, "stlocal --model gemma4:26b");
+        // Its sessions are not resumed in a terminal: there is no program to resume them with.
+        assert!(KnownAgent::by_helper_id("custom:ollama").is_none());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -3,6 +3,27 @@
 What happened while Szymon was away. Newest run first. Each entry says what was done, how it was
 verified, what failed or is unverified, and what needs him.
 
+## 2026-11-27: a model on your own GPU in the agent pane
+
+You asked for this in passing ("locally hosted agent LLM, e.g. Gemma").
+
+- **How to use it**: `"acpAgent": "ollama", "acpModel": "gemma4:26b"` in the settings. It is never
+  picked by itself and needs the model named.
+- **What runs**: `stlocal`, a small agent of our own (new crate, no new dependencies) that talks to
+  Ollama and gives the model only the agent pane's own tools: suggest a command, open a tab, ask you
+  something. It cannot read files or run commands by itself.
+- **Verified with your `gemma4:26b` on the RTX 3090**, on a private display: a short chat answer in
+  1.3 s; the failed-command loop (`gti status`, Ctrl+Alt+., Gemma's `git status` card, Enter, it ran).
+  No account or quota involved.
+- **Tried first and dropped**: Codex's adapter pointed at Ollama. Chat worked, but its prompt is about
+  13,600 tokens before you say anything, and Gemma got lost among its tools (calling the right tool
+  under the wrong name, or running commands in its own shell instead). The research doc has the
+  details.
+- **Smoke test**: 91/91. The 3 new checks use a stand-in for Ollama (`tools/fake-ollama.py`), so the
+  test needs no GPU.
+- **Not done**: no tools of its own for the local model (reading files, harmless commands), no
+  resuming of its sessions, no model choice in the settings window yet.
+
 ## 2026-11-27: the helper's instructions, rewritten for smarterterm
 
 Szymon picked this next.

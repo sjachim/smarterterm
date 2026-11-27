@@ -64,8 +64,8 @@ Rust comes from rustup (`~/.cargo/bin`; run `. ~/.cargo/env` in a shell that pre
   The app runs the release build of the helper when there is one, so after changing the helper
   rebuild with `--release` before testing through the app.
 - `tools/gui-smoke.sh [display]` — the whole app on a private Xvfb display, driven with synthetic
-  keys and mouse (`tools/xtest.py`) and checked through `stctl`: 88 checks from typing to the agent
-  pane (a mock agent), tmux tabs, layout restore and hosted sessions. Run it after any change to `st-gtk` or `st-app`
+  keys and mouse (`tools/xtest.py`) and checked through `stctl`: 91 checks from typing to the agent
+  pane (a mock agent, and `stlocal` with a stand-in for Ollama), tmux tabs, layout restore and hosted sessions. Run it after any change to `st-gtk` or `st-app`
   (`cargo build --workspace` first: `cargo test` does not rebuild the binaries).
 
 `vendor/intelligent-terminal/` is upstream's agent orchestrator, vendored and being ported to Linux.

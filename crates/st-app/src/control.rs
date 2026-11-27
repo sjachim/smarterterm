@@ -385,7 +385,7 @@ fn handle(method: &str, params: &Value) -> Outcome {
             if params.get("custom_acp_commands").and_then(Value::as_bool) == Some(true) {
                 let settings = window::current_settings();
                 let mut commands = serde_json::Map::new();
-                if let Ok(agent) = settings.agent.resolve(&st_settings::Machine::detect())
+                if let Ok(agent) = crate::agent::resolve_agent(&settings)
                     && agent.id.starts_with("custom:")
                 {
                     commands.insert(agent.id, json!(agent.command));
