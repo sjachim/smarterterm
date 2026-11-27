@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session -p stlocal && tools/build-wta.sh --
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 111 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 113 checks
 ```
 
 To have it in the applications menu, `tools/install-local.sh` copies the release programs into
@@ -393,7 +393,10 @@ Experimental: with `"keepSessionsRunning": true` the programs themselves survive
 runs under a small session host (`sthost`), closing the window only lets go of it, and the next
 window is attached to the same programs, with what they printed in the meantime. Closing a pane
 or its tab still ends its program; `sthost list` shows what is running and `sthost kill ID` ends
-one. Inline images are not carried over, and a program that leaves the alternate screen after a
+one. Programs no window shows (from a window whose layout was not kept, say) are listed in the
+sidebar under "In the background", and one chosen there opens in a new tab. A pane whose session
+another window took says so and waits for Enter. SIGTERM, SIGINT or SIGHUP to a host ends its
+program and removes its socket. Inline images are not carried over, and a program that leaves the alternate screen after a
 re-attach gets its normal screen back without the history from before.
 
 Keys read so far: `defaultProfile`, `firstWindowPreference`, `keepSessionsRunning`; per profile `name`, `guid`, `commandline`, `startingDirectory`,

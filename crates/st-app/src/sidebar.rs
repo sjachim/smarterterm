@@ -27,12 +27,24 @@ pub struct TabSummary {
     pub cwd: Option<PathBuf>,
 }
 
+/// A session that runs under a session host with no window showing it (`keepSessionsRunning`):
+/// a window closed without its layout being kept, or one that crashed.
+pub struct BackgroundSession {
+    pub id: String,
+    /// What the program called itself, or else its command line.
+    pub title: String,
+    pub cwd: Option<PathBuf>,
+}
+
 const WIDTH: i32 = 250;
 const LIST: &str = "st-sidebar-list";
 const FILTER: &str = "st-sidebar-filter";
+const BACKGROUND: &str = "st-sidebar-background";
+const BACKGROUND_HEADING: &str = "st-sidebar-background-heading";
 
-/// The column, hidden until asked for. `refresh` fills it.
-pub fn build(tabs: &adw::TabView) -> gtk::Box {
+/// The column, hidden until asked for. `refresh` fills it; `refresh_background` its list of
+/// background sessions, where choosing one calls `open` with its id.
+pub fn build(tabs: &adw::TabView, open: impl Fn(String) + 'static) -> gtk::Box {
     let filter = gtk::SearchEntry::builder().placeholder_text("Filter tabs").name(FILTER).visible(false).build();
     let search = gtk::ToggleButton::builder()
         .icon_name("system-search-symbolic")
@@ -68,6 +80,26 @@ pub fn build(tabs: &adw::TabView) -> gtk::Box {
     root.append(&header);
     root.append(&filter);
     root.append(&scroller);
+
+    let background_heading = gtk::Label::builder()
+        .label("In the background")
+        .xalign(0.0)
+        .tooltip_text("Programs still running that no window shows; choose one to open it in a new tab")
+        .name(BACKGROUND_HEADING)
+        .visible(false)
+        .css_classes(["heading", "sidebar-header"])
+        .build();
+    let background = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .activate_on_single_click(true)
+        .can_focus(false)
+        .name(BACKGROUND)
+        .visible(false)
+        .css_classes(["navigation-sidebar"])
+        .build();
+    background.connect_row_activated(move |_, row| open(row.widget_name().to_string()));
+    root.append(&background_heading);
+    root.append(&background);
 
     search.connect_toggled(glib::clone!(
         #[weak]
@@ -182,6 +214,43 @@ pub fn refresh(sidebar: &gtk::Box, tabs: &adw::TabView, summaries: Vec<TabSummar
     }
     if let Some(filter) = find(sidebar.upcast_ref(), FILTER).and_downcast::<gtk::SearchEntry>() {
         apply_filter(&list, &filter.text());
+    }
+}
+
+/// Show these background sessions under the tabs; the section is hidden when there are none.
+pub fn refresh_background(sidebar: &gtk::Box, sessions: Vec<BackgroundSession>) {
+    let (Some(list), Some(heading)) = (
+        find(sidebar.upcast_ref(), BACKGROUND).and_downcast::<gtk::ListBox>(),
+        find(sidebar.upcast_ref(), BACKGROUND_HEADING),
+    ) else {
+        return;
+    };
+    list.remove_all();
+    heading.set_visible(!sessions.is_empty());
+    list.set_visible(!sessions.is_empty());
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    for session in sessions {
+        let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(1).build();
+        content.append(
+            &gtk::Label::builder()
+                .label(&session.title)
+                .xalign(0.0)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .css_classes(["sidebar-title"])
+                .build(),
+        );
+        if let Some(cwd) = session.cwd.as_deref() {
+            content.append(
+                &gtk::Label::builder()
+                    .label(place(cwd, home.as_deref()))
+                    .xalign(0.0)
+                    .ellipsize(gtk::pango::EllipsizeMode::Start)
+                    .css_classes(["sidebar-place", "dim-label"])
+                    .build(),
+            );
+        }
+        // The row's name is the session's id, for opening it.
+        list.append(&gtk::ListBoxRow::builder().child(&content).name(&session.id).tooltip_text("Open in a new tab").build());
     }
 }
 

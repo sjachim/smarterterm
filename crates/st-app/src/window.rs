@@ -785,6 +785,69 @@ fn status_line(status: &ProgramStatus) -> (String, Tone) {
     }
 }
 
+/// How often the sidebar looks for background sessions while it shows.
+const BACKGROUND_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Sessions under a session host that nobody is attached to and whose program still runs.
+fn background_sessions() -> Vec<sidebar::BackgroundSession> {
+    let mut sessions: Vec<_> = st_session::list()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|session| !session.attached && session.exit_code.is_none())
+        .map(|session| sidebar::BackgroundSession {
+            title: if session.title.is_empty() { session.command.clone() } else { session.title.clone() },
+            cwd: session.working_directory.as_deref().and_then(path_of_file_url),
+            id: session.id,
+        })
+        .collect();
+    sessions.sort_by(|a, b| a.title.cmp(&b.title).then_with(|| a.id.cmp(&b.id)));
+    sessions
+}
+
+/// The path of a `file://host/path` URL as a shell reports its directory (OSC 7).
+fn path_of_file_url(url: &str) -> Option<std::path::PathBuf> {
+    let rest = url.strip_prefix("file://")?;
+    let path = &rest[rest.find('/')?..];
+    // Percent-escapes, as in a directory name with a space.
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let Some(byte) = path.get(i + 1..i + 3).and_then(|hex| u8::from_str_radix(hex, 16).ok())
+        {
+            out.push(byte);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    use std::os::unix::ffi::OsStringExt;
+    Some(std::path::PathBuf::from(std::ffi::OsString::from_vec(out)))
+}
+
+/// Open the background session `id` in a new tab, with the default profile's look.
+fn open_background_session(tabs: &adw::TabView, id: &str) {
+    let settings = current_settings();
+    let profile = settings.default_profile();
+    match crate::hosted::reattach(id, &options_for(&settings, profile)) {
+        Some(pane) => {
+            wire_terminal(tabs, &pane);
+            add_page(tabs, pane.upcast_ref(), &pane, None, false);
+        }
+        None => {
+            if let Some(toasts) = tabs.ancestor(adw::ToastOverlay::static_type()).and_downcast::<adw::ToastOverlay>() {
+                toast(&toasts, "That session has ended", 4);
+            }
+        }
+    }
+    crate::control::emit("user_action", json!({ "action": "open_background_session", "applied": true, "window_id": window_id(tabs).to_string() }));
+    if let Some(side) = tabs.root().and_then(|root| find_named(root.upcast_ref(), "st-sidebar")).and_downcast::<gtk::Box>() {
+        sidebar::refresh_background(&side, background_sessions());
+    }
+}
+
 /// Bring the sidebar's list up to date, if it is showing.
 fn refresh_sidebar(tabs: &adw::TabView) {
     let Some(root) = tabs.root() else { return };
@@ -1527,6 +1590,9 @@ fn carry_out(ctx: &Ctx, action: Action) -> bool {
             ctx.sidebar.set_visible(show);
             ctx.tab_bar.set_visible(!show);
             refresh_sidebar(tabs);
+            if show {
+                sidebar::refresh_background(&ctx.sidebar, background_sessions());
+            }
         }
         // The rest act on the active terminal.
         _ => {
@@ -1656,8 +1722,32 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
     status.append(&gtk::Label::builder().name("st-agent-label").css_classes(["dim-label"]).build());
 
     // The sidebar, when shown, lists the tabs at the left and the tab strip goes away.
-    let side = sidebar::build(&tabs);
+    let side = sidebar::build(
+        &tabs,
+        glib::clone!(
+            #[weak]
+            tabs,
+            move |id| open_background_session(&tabs, &id)
+        ),
+    );
     side.set_widget_name("st-sidebar");
+    // Background sessions come and go with other windows: looked for every few seconds while
+    // the sidebar shows (asking each session host costs a connection, too much for every change).
+    glib::timeout_add_local(
+        BACKGROUND_EVERY,
+        glib::clone!(
+            #[weak]
+            side,
+            #[upgrade_or]
+            glib::ControlFlow::Break,
+            move || {
+                if side.is_visible() {
+                    sidebar::refresh_background(&side, background_sessions());
+                }
+                glib::ControlFlow::Continue
+            }
+        ),
+    );
     let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     body.append(&side);
     content.set_hexpand(true);
@@ -1927,7 +2017,15 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
 
 #[cfg(test)]
 mod tests {
-    use super::{agent_label, usage_label};
+
+    #[test]
+    fn a_shells_directory_url_is_read_as_a_path() {
+        assert_eq!(path_of_file_url("file://box/home/u/my%20dir"), Some(std::path::PathBuf::from("/home/u/my dir")));
+        assert_eq!(path_of_file_url("file:///tmp"), Some(std::path::PathBuf::from("/tmp")));
+        assert_eq!(path_of_file_url("https://example.com/x"), None);
+    }
+
+    use super::{agent_label, path_of_file_url, usage_label};
     use serde_json::json;
 
     #[test]

@@ -43,6 +43,9 @@ You said to carry on without you.
   the session is shown in another window and its program runs on there, until Enter closes it. A
   small example program takes a session over from outside, for the smoke check and for trying it by
   hand. Checked on a private display (screenshot) and by a smoke check.
+- **Background sessions in the sidebar**: with `keepSessionsRunning`, programs that no window shows
+  are listed under "In the background", by title (or command) and folder, and one chosen there
+  opens in a new tab. Checked with a screenshot and 2 smoke checks.
 - **Known, cosmetic**: the local model's command card shows the command's reason twice (the
   helper draws it both as the command's output preview and as its text). Left for now.
 - **The smoke test's permission-card check** failed twice in a row and then passed. The card was

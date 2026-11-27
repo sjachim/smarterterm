@@ -530,6 +530,14 @@ if [ -x "$repo/target/${PROFILE:-debug}/examples/take" ]; then
     check "a pane whose session another window took says so and stays" sh -c "'$bin/stctl' capture-pane | grep -q 'shown in another window' && '$bin/sthost' list | grep '$taken' | grep -q detached"
     x key Return sleep 1
 fi
+# A session no window shows is listed in the sidebar, and opens in a new tab from there.
+XDG_RUNTIME_DIR="$runtime" setsid "$bin/sthost" --id bgtest -- /bin/sh -c 'printf "\033]0;background job\007"; sleep 300' </dev/null >/dev/null 2>&1 &
+sleep 1
+tabs_before=$(count tabs)
+x key ctrl+shift+s sleep 1.5 click 60 486 sleep 1.5
+check "a background session is listed in the sidebar and opens in a new tab" is "$(count tabs)" $((tabs_before + 1))
+check "attached to that session" sh -c "XDG_RUNTIME_DIR='$runtime' '$bin/sthost' list | grep bgtest | grep -q attached"
+x key ctrl+shift+s sleep 0.5 key ctrl+shift+w sleep 1
 if command -v tmux >/dev/null; then
     # `tmux -CC` in a pane a session host keeps: found in the output the host relays.
     tabs_before=$(count tabs)
