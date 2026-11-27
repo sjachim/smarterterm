@@ -451,6 +451,14 @@ if command -v tmux >/dev/null; then
     check "and the pane says so instead of showing the protocol" sh -c "'$bin/stctl' capture-pane -t '$gateway' | grep -q 'shown in its own tabs' && ! '$bin/stctl' capture-pane -t '$gateway' | grep -q '%begin'"
     x type "echo typed-via-cc" key Return sleep 1
     check "typing reaches that session" sh -c "tmux -S '$work/tmux.sock' capture-pane -p -t typed | grep -q '^typed-via-cc'"
+    # A second session at the same time, from a pane split off beside the first one's.
+    x key ctrl+Page_Up sleep 0.6 key alt+shift+minus sleep 1.2
+    x type "script -qfc 'tmux -S $work/tmux.sock -CC new -A -s second' /dev/null" key Return sleep 4
+    check "a second tmux -CC opens its session as well" is "$(count tabs)/$(tm list-clients | wc -l)" "$((tabs_before + 2))/2"
+    # Back in the first tab, the lower pane is the second session's.
+    x key ctrl+Page_Up sleep 0.4 key ctrl+Page_Up sleep 0.6 key alt+Down sleep 0.4 key Escape sleep 2.5
+    check "Escape in its pane leaves only that session" is "$(count tabs)/$(tm list-clients -F '#{session_name}')" "$((tabs_before + 1))/typed"
+    x key ctrl+shift+w sleep 1 key ctrl+Page_Down sleep 0.6
     x key ctrl+Page_Up sleep 0.6 key Escape sleep 2.5
     check "Escape in the pane detaches: the tab goes, the session stays" is "$(count tabs)/$(tm list-clients | wc -l)/$(tm ls | grep -c typed)" "$tabs_before/0/1"
     x type "echo shell-is-back" key Return sleep 0.6

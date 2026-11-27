@@ -8,12 +8,13 @@
 //! A worker thread owns the connection and passes what tmux says to the main loop; what the
 //! user types goes straight to tmux from whichever thread has it.
 //!
-//! The connection is a tmux client of our own ("Attach to tmux"), or one the user started in a
-//! pane with `tmux -CC`, also on another machine at the end of `ssh -t`. That pane is then the
+//! Several sessions may be shown at once, each through a client of its own. A connection is a
+//! tmux client of ours ("Attach to tmux"), or one the user started in a pane with `tmux -CC`,
+//! also on another machine at the end of `ssh -t`. That pane is then the
 //! gateway: it shows a line saying where the session went, Escape in it detaches, and it shows
 //! the shell again once tmux has gone.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::Write;
 use std::time::Duration;
@@ -43,11 +44,33 @@ const HISTORY: u32 = 2000;
 const SESSION: &str = "smarterterm";
 
 thread_local! {
-    /// The tmux session this process shows, if any. One at a time for now.
-    static CLIENT: RefCell<Option<Client>> = const { RefCell::new(None) };
+    /// The tmux clients this process shows sessions through, by an id of ours: one per session
+    /// in tabs (several may be shown at once, in one window or several).
+    static CLIENTS: RefCell<HashMap<ClientId, Client>> = RefCell::new(HashMap::new());
+    static NEXT_CLIENT: Cell<ClientId> = const { Cell::new(1) };
+}
+
+type ClientId = u64;
+
+/// Do `f` with the client `id`, if it is still there. `f` must not reach for the clients itself.
+fn with_client<R>(id: ClientId, f: impl FnOnce(&mut Client) -> R) -> Option<R> {
+    CLIENTS.with_borrow_mut(|clients| clients.get_mut(&id).map(f))
+}
+
+/// Forget the client `id`, handing it back to whoever closes its tabs.
+fn take_client(id: ClientId) -> Option<Client> {
+    CLIENTS.with_borrow_mut(|clients| clients.remove(&id))
+}
+
+/// The client whose session `pane` shows a pane of.
+fn client_of(pane: &TerminalView) -> Option<ClientId> {
+    CLIENTS.with_borrow(|clients| clients.iter().find(|(_, client)| client.panes.values().any(|view| view == pane)).map(|(id, _)| *id))
 }
 
 struct Client {
+    /// The session's name, when we attached by name ("Attach to tmux"); not known for a client
+    /// started in a pane.
+    name: Option<String>,
     handle: Handle,
     requests: std::sync::mpsc::Sender<Request>,
     tabs: glib::WeakRef<adw::TabView>,
@@ -107,17 +130,18 @@ impl Backend for PaneBackend {
     fn kill(&mut self) {}
 }
 
-/// Whether a terminal shows a pane of the tmux session.
+/// Whether a terminal shows a pane of a tmux session.
 pub fn owns(pane: &TerminalView) -> bool {
-    CLIENT.with_borrow(|client| client.as_ref().is_some_and(|client| client.panes.values().any(|view| view == pane)))
+    client_of(pane).is_some()
 }
 
 fn pane_id(pane: &TerminalView) -> Option<(Handle, PaneId)> {
-    CLIENT.with_borrow(|client| {
-        let client = client.as_ref()?;
-        let id = client.panes.iter().find(|(_, view)| *view == pane)?.0;
-        Some((client.handle.clone(), *id))
+    let id = client_of(pane)?;
+    with_client(id, |client| {
+        let pane = client.panes.iter().find(|(_, view)| *view == pane)?.0;
+        Some((client.handle.clone(), *pane))
     })
+    .flatten()
 }
 
 /// Ask tmux to split a pane; the new pane appears when tmux reports the layout.
@@ -131,14 +155,10 @@ pub fn split(pane: &TerminalView, down: bool) {
 /// Ask tmux for a new window in the session `pane` belongs to; its tab appears when tmux
 /// reports the window.
 pub fn new_window(pane: &TerminalView) {
-    if let Some((handle, _)) = pane_id(pane)
+    if let (Some((handle, _)), Some(id)) = (pane_id(pane), client_of(pane))
         && handle.send(&commands::new_window()).is_ok()
     {
-        CLIENT.with_borrow_mut(|client| {
-            if let Some(client) = client.as_mut() {
-                client.awaiting_window = true;
-            }
-        });
+        with_client(id, |client| client.awaiting_window = true);
     }
 }
 
@@ -149,10 +169,23 @@ pub fn kill_pane(pane: &TerminalView) {
     }
 }
 
-/// Leave the session: its tabs go, its programs stay in tmux. `closing` is a tab that is
-/// already being closed by whoever calls, and is left to them.
-pub fn detach(closing: Option<&adw::TabPage>) {
-    let Some(mut client) = CLIENT.take() else { return };
+/// Leave the session the tab `closing` shows a window of: its tabs go, its programs stay in
+/// tmux. `closing` is already being closed by whoever calls, and is left to them.
+pub fn detach(closing: &adw::TabPage) {
+    let id = CLIENTS.with_borrow(|clients| {
+        clients.iter().find_map(|(id, client)| {
+            let tabs = client.tabs.upgrade()?;
+            client.windows.values().any(|root| window::page_of(&tabs, root).as_ref() == Some(closing)).then_some(*id)
+        })
+    });
+    if let Some(id) = id {
+        detach_client(id, Some(closing));
+    }
+}
+
+/// Leave the session of client `id`; `closing` as for [`detach`].
+fn detach_client(id: ClientId, closing: Option<&adw::TabPage>) {
+    let Some(mut client) = take_client(id) else { return };
     client.requests.send(Request::Detach).ok();
     if let (Some(closing), Some(tabs)) = (closing, client.tabs.upgrade()) {
         client.windows.retain(|_, root| window::page_of(&tabs, root).as_ref() != Some(closing));
@@ -188,17 +221,10 @@ fn sessions() -> Vec<String> {
     sessions.into_iter().map(|(_, name)| name).collect()
 }
 
-/// Show a tmux session in tabs of this window. With one already showing, its first tab is
-/// selected. If the server has sessions, the user chooses among them (or a new one); if it has
-/// none, a session named `smarterterm` is created.
+/// Show a tmux session in tabs of this window. If the server has sessions, the user chooses
+/// among them (or a new one); if it has none, a session named `smarterterm` is created. A
+/// session already shown is not attached to twice: its tab is selected.
 pub fn attach(tabs: &adw::TabView, settings: &Settings) {
-    let showing = CLIENT.with_borrow(|client| client.as_ref().and_then(|client| client.windows.values().next().cloned()));
-    if let Some(root) = showing {
-        if let Some(page) = window::page_of(tabs, &root) {
-            tabs.set_selected_page(&page);
-        }
-        return;
-    }
     let existing = sessions();
     if existing.is_empty() || existing == [SESSION] {
         return attach_to(tabs, settings, SESSION);
@@ -236,28 +262,34 @@ pub fn attach(tabs: &adw::TabView, settings: &Settings) {
 
 /// Attach to the session called `name`, creating it if it does not exist.
 fn attach_to(tabs: &adw::TabView, settings: &Settings, name: &str) {
+    let shown = CLIENTS.with_borrow(|clients| {
+        clients.values().find(|client| client.name.as_deref() == Some(name)).and_then(|client| Some((client.tabs.upgrade()?, client.windows.values().next()?.clone())))
+    });
+    if let Some((tabs, root)) = shown {
+        if let Some(page) = window::page_of(&tabs, &root) {
+            tabs.set_selected_page(&page);
+        }
+        return;
+    }
     let options = window::options_for(settings, settings.default_profile());
     let mut config = Config::new(server(), Attach::NewOrExisting { name: name.into() });
     let size = client_size(tabs, &options);
     config.size = Some(size);
     match Session::spawn(&config) {
-        Ok(session) => start(tabs, options, session, size, None),
+        Ok(session) => start(tabs, options, session, size, None, Some(name)),
         Err(err) => say(tabs, &format!("tmux could not be started: {err}")),
     }
 }
 
 /// What happens to a pane's program as a tmux control-mode client (`tmux -CC`).
 pub fn control_event(tabs: &adw::TabView, pane: &TerminalView, event: ControlEvent) {
-    let is_gateway = |client: &Client| client.gateway.as_ref().and_then(|gateway| gateway.upgrade()).as_ref() == Some(pane);
+    let gateway_of = || {
+        CLIENTS.with_borrow(|clients| {
+            clients.iter().find(|(_, client)| client.gateway.as_ref().and_then(|gateway| gateway.upgrade()).as_ref() == Some(pane)).map(|(id, _)| *id)
+        })
+    };
     match event {
-        ControlEvent::Started(ControlClient { output, mut input }) => {
-            if CLIENT.with_borrow(|client| client.is_some()) {
-                // One session at a time: this one is left at once, and what it says on the
-                // way out is read so that its end reaches the pane.
-                std::thread::spawn(move || std::io::copy(&mut { output }, &mut std::io::sink()));
-                input.write_all(format!("{}\n", commands::detach()).as_bytes()).ok();
-                return say(tabs, "tmux: a session is already shown in tabs, so the one started in this pane was detached");
-            }
+        ControlEvent::Started(ControlClient { output, input }) => {
             let settings = window::current_settings();
             // The tabs look like the pane the session came from.
             let name = pane.profile();
@@ -267,7 +299,7 @@ pub fn control_event(tabs: &adw::TabView, pane: &TerminalView, event: ControlEve
             match Session::from_streams(output, input) {
                 Ok(session) => {
                     pane.show_text(GATEWAY_NOTICE.as_bytes());
-                    start(tabs, options, session, size, Some(pane));
+                    start(tabs, options, session, size, Some(pane), None);
                 }
                 Err(err) => {
                     pane.leave_control_mode();
@@ -276,8 +308,8 @@ pub fn control_event(tabs: &adw::TabView, pane: &TerminalView, event: ControlEve
             }
         }
         ControlEvent::Escape => {
-            if CLIENT.with_borrow(|client| client.as_ref().is_some_and(is_gateway)) {
-                detach(None);
+            if let Some(id) = gateway_of() {
+                detach_client(id, None);
             }
             // A client that does not answer (the connection to it broke) is let go after a while.
             glib::timeout_add_local_once(
@@ -305,7 +337,7 @@ const GATEWAY_NOTICE: &str = "\r\n\x1b[2m[tmux: the session is shown in its own 
 const LEAVE_AFTER: Duration = Duration::from_secs(3);
 
 /// Show the session a tmux client is attached to, in tabs of `tabs`.
-fn start(tabs: &adw::TabView, options: TerminalOptions, session: Session, size: (u32, u32), gateway: Option<&TerminalView>) {
+fn start(tabs: &adw::TabView, options: TerminalOptions, session: Session, size: (u32, u32), gateway: Option<&TerminalView>, name: Option<&str>) {
     // tmux lays its panes out cell by cell, with a one-cell divider between them: padding
     // round each pane would not fit in what it decides.
     let options = TerminalOptions { padding: st_gtk::Padding::default(), ..options };
@@ -316,18 +348,22 @@ fn start(tabs: &adw::TabView, options: TerminalOptions, session: Session, size: 
     if spawned.is_err() {
         return say(tabs, "tmux could not be attached: no thread for it");
     }
-    CLIENT.set(Some(Client {
-        handle,
-        requests,
-        tabs: tabs.downgrade(),
-        options,
-        windows: HashMap::new(),
-        panes: HashMap::new(),
-        active: HashMap::new(),
-        size,
-        awaiting_window: false,
-        gateway: gateway.map(|pane| pane.downgrade()),
-    }));
+    let id = NEXT_CLIENT.replace(NEXT_CLIENT.get() + 1);
+    CLIENTS.with_borrow_mut(|clients| {
+        clients.insert(id, Client {
+            name: name.map(str::to_string),
+            handle,
+            requests,
+            tabs: tabs.downgrade(),
+            options,
+            windows: HashMap::new(),
+            panes: HashMap::new(),
+            active: HashMap::new(),
+            size,
+            awaiting_window: false,
+            gateway: gateway.map(|pane| pane.downgrade()),
+        })
+    });
     glib::spawn_future_local(async move {
         while let Ok(first) = incoming.recv().await {
             // tmux reports output a line or so at a time. Whatever has arrived is taken
@@ -346,15 +382,15 @@ fn start(tabs: &adw::TabView, options: TerminalOptions, session: Session, size: 
                     }
                     // Anything else is about panes and windows as they are after that output.
                     other => {
-                        feed_panes(&mut output);
-                        apply(other);
+                        feed_panes(id, &mut output);
+                        apply(id, other);
                     }
                 }
                 if started.elapsed() < BATCH_BUDGET {
                     next = incoming.try_recv().ok();
                 }
             }
-            feed_panes(&mut output);
+            feed_panes(id, &mut output);
             // More may be waiting already. The window draws and answers first.
             glib::timeout_future_with_priority(glib::Priority::DEFAULT_IDLE, Duration::ZERO).await;
         }
@@ -368,24 +404,25 @@ fn start(tabs: &adw::TabView, options: TerminalOptions, session: Session, size: 
             #[upgrade_or]
             glib::ControlFlow::Break,
             move || {
-                CLIENT.with_borrow_mut(|client| {
-                    let Some(client) = client.as_mut() else { return glib::ControlFlow::Break };
-                    let size = client_size(&tabs, &client.options);
+                let options = with_client(id, |client| client.options.clone());
+                let Some(options) = options else { return glib::ControlFlow::Break };
+                let size = client_size(&tabs, &options);
+                with_client(id, |client| {
                     if size != client.size {
                         client.size = size;
                         client.handle.send(&commands::client_size(size.0, size.1)).ok();
                     }
-                    glib::ControlFlow::Continue
-                })
+                });
+                glib::ControlFlow::Continue
             }
         ),
     );
 }
 
 /// Give each pane the output collected for it, in the order it came.
-fn feed_panes(output: &mut Vec<(PaneId, Vec<u8>)>) {
+fn feed_panes(id: ClientId, output: &mut Vec<(PaneId, Vec<u8>)>) {
     for (pane, bytes) in output.drain(..) {
-        let view = CLIENT.with_borrow(|client| client.as_ref().and_then(|client| client.panes.get(&pane).cloned()));
+        let view = with_client(id, |client| client.panes.get(&pane).cloned()).flatten();
         if let Some(view) = view {
             view.feed_output(&bytes);
         }
@@ -462,39 +499,38 @@ fn worker(mut session: Session, size: (u32, u32), requests: std::sync::mpsc::Rec
 }
 
 /// Carry out on the main loop what the worker reports.
-fn apply(update: Update) {
+fn apply(id: ClientId, update: Update) {
     match update {
         Update::Started(snapshot) => {
             for window in &snapshot.windows {
-                show_window(window);
+                show_window(id, window);
             }
             // What each pane had on screen before we came.
-            CLIENT.with_borrow(|client| {
-                let Some(client) = client.as_ref() else { return };
-                for state in &snapshot.panes {
-                    if let Some(view) = client.panes.get(&state.info.id) {
-                        view.feed_output(&state.replay());
-                    }
-                }
-            });
-            select_active(&snapshot.windows);
+            let views: Vec<(TerminalView, Vec<u8>)> = with_client(id, |client| {
+                snapshot.panes.iter().filter_map(|state| Some((client.panes.get(&state.info.id)?.clone(), state.replay()))).collect()
+            })
+            .unwrap_or_default();
+            for (view, bytes) in views {
+                view.feed_output(&bytes);
+            }
+            select_active(id, &snapshot.windows);
         }
         Update::Windows(windows) => {
-            let known: Vec<WindowId> = CLIENT.with_borrow(|client| client.as_ref().map(|client| client.windows.keys().copied().collect()).unwrap_or_default());
+            let known: Vec<WindowId> = with_client(id, |client| client.windows.keys().copied().collect()).unwrap_or_default();
             for window in &windows {
-                show_window(window);
+                show_window(id, window);
             }
             // A window made elsewhere opens behind the tab in view; one asked for here is
             // what the user wants to see and type into.
             if let Some(new) = windows.iter().find(|window| !known.contains(&window.id))
-                && CLIENT.with_borrow_mut(|client| client.as_mut().is_some_and(|client| std::mem::take(&mut client.awaiting_window)))
+                && with_client(id, |client| std::mem::take(&mut client.awaiting_window)).unwrap_or(false)
             {
-                select_active(std::slice::from_ref(new));
+                select_active(id, std::slice::from_ref(new));
             }
         }
-        Update::Said(notification) => said(notification),
+        Update::Said(notification) => said(id, notification),
         Update::Resynced(state) => {
-            let view = CLIENT.with_borrow(|client| client.as_ref().and_then(|client| client.panes.get(&state.info.id).cloned()));
+            let view = with_client(id, |client| client.panes.get(&state.info.id).cloned()).flatten();
             if let Some(view) = view {
                 // A clean terminal first: the picture is drawn onto an empty one.
                 let mut bytes = b"\x1bc\x1b[3J".to_vec();
@@ -504,16 +540,16 @@ fn apply(update: Update) {
             }
         }
         Update::Closed(reason) => {
-            let Some(client) = CLIENT.take() else { return };
+            let Some(client) = take_client(id) else { return };
             let reason = reason.trim();
             close_tabs(&client, Some(if reason.is_empty() { "the tmux session has ended" } else { reason }));
         }
     }
 }
 
-fn said(notification: Notification) {
+fn said(id: ClientId, notification: Notification) {
     if let Some((pane, data)) = notification.pane_output() {
-        let view = CLIENT.with_borrow(|client| client.as_ref().and_then(|client| client.panes.get(&pane).cloned()));
+        let view = with_client(id, |client| client.panes.get(&pane).cloned()).flatten();
         if let Some(view) = view {
             view.feed_output(data);
         }
@@ -524,83 +560,69 @@ fn said(notification: Notification) {
         // client in a pane has gone without leaving control mode (killed, or the connection
         // behind it broke) and this is what the pane printed next: it gets its screen back.
         Notification::Other { name, rest } if name.is_empty() => {
-            let gateway = CLIENT.with_borrow(|client| client.as_ref().and_then(|client| client.gateway.as_ref()?.upgrade()));
+            let gateway = with_client(id, |client| client.gateway.as_ref()?.upgrade()).flatten();
             let Some(gateway) = gateway else { return };
             gateway.leave_control_mode();
             gateway.show_text(format!("{rest}\r\n").as_bytes());
-            if let Some(client) = CLIENT.take() {
+            if let Some(client) = take_client(id) {
                 close_tabs(&client, Some("the tmux client in the pane stopped without detaching"));
             }
         }
         Notification::LayoutChange { window, layout, .. } => {
             if let Ok(layout) = Layout::parse(&layout) {
-                show_layout(window, &layout);
+                show_layout(id, window, &layout);
             }
         }
         // A new window is only named here; its layout has to be asked for.
         Notification::WindowAdd { .. } => {
-            CLIENT.with_borrow(|client| {
-                if let Some(client) = client.as_ref() {
-                    client.requests.send(Request::Windows).ok();
-                }
-            });
+            with_client(id, |client| client.requests.send(Request::Windows).ok());
         }
         // tmux moved to another pane (after a split, to the new one): the keyboard follows, if
         // that tab is the one in view.
         Notification::WindowPaneChanged { window, pane } => {
-            let view = CLIENT.with_borrow_mut(|client| {
-                let client = client.as_mut()?;
+            let view = with_client(id, |client| {
                 // Remembered too: the pane's terminal may only come with the next layout.
                 client.active.insert(window, pane);
                 let view = client.panes.get(&pane)?.clone();
                 let tabs = client.tabs.upgrade()?;
                 let page = panes::root_of(&view).and_then(|root| window::page_of(&tabs, &root))?;
                 (tabs.selected_page() == Some(page)).then_some(view)
-            });
+            })
+            .flatten();
             if let Some(view) = view {
                 panes::focus_later(&view);
             }
         }
-        Notification::WindowClose { window } | Notification::UnlinkedWindowClose { window } => close_window(window),
+        Notification::WindowClose { window } | Notification::UnlinkedWindowClose { window } => close_window(id, window),
         Notification::WindowRenamed { window, name } => {
-            CLIENT.with_borrow(|client| {
-                let Some(client) = client.as_ref() else { return };
-                if let (Some(root), Some(tabs)) = (client.windows.get(&window), client.tabs.upgrade()) {
-                    window::name_tab(&tabs, root, Some(&name));
-                }
-            });
+            let found = with_client(id, |client| Some((client.windows.get(&window)?.clone(), client.tabs.upgrade()?))).flatten();
+            if let Some((root, tabs)) = found {
+                window::name_tab(&tabs, &root, Some(&name));
+            }
         }
         _ => {}
     }
 }
 
 /// A tab for a tmux window, if it has none yet, then its panes as tmux lays them out.
-fn show_window(info: &WindowInfo) {
-    let known = CLIENT.with_borrow(|client| client.as_ref().is_some_and(|client| client.windows.contains_key(&info.id)));
+fn show_window(id: ClientId, info: &WindowInfo) {
+    let known = with_client(id, |client| client.windows.contains_key(&info.id)).unwrap_or(true);
     if !known {
-        let Some((tabs, first)) = CLIENT.with_borrow_mut(|client| {
-            let client = client.as_mut()?;
+        let Some((tabs, first)) = with_client(id, |client| {
             let tabs = client.tabs.upgrade()?;
             let first = info.layout.panes().first().map(|geometry| pane_view(client, &tabs, geometry.pane))?;
             Some((tabs, first))
-        }) else {
+        })
+        .flatten() else {
             return;
         };
         window::add_page(&tabs, first.upcast_ref(), &first, None, true);
         let Some(root) = panes::root_of(&first) else { return };
         window::name_tab(&tabs, &root, Some(&info.name));
-        CLIENT.with_borrow_mut(|client| {
-            if let Some(client) = client.as_mut() {
-                client.windows.insert(info.id, root);
-            }
-        });
+        with_client(id, |client| client.windows.insert(info.id, root));
     }
-    CLIENT.with_borrow_mut(|client| {
-        if let Some(client) = client.as_mut() {
-            client.active.insert(info.id, info.active_pane);
-        }
-    });
-    show_layout(info.id, &info.layout);
+    with_client(id, |client| client.active.insert(info.id, info.active_pane));
+    show_layout(id, info.id, &info.layout);
 }
 
 /// The terminal for a tmux pane: the one already there, or a new one wired to the window.
@@ -617,9 +639,8 @@ fn pane_view(client: &mut Client, tabs: &adw::TabView, pane: PaneId) -> Terminal
 
 /// Rebuild a tab's pane tree to match tmux's layout, keeping the terminals of panes that are
 /// still there and dropping those of panes that are gone.
-fn show_layout(window: WindowId, layout: &Layout) {
-    let rebuilt = CLIENT.with_borrow_mut(|client| {
-        let client = client.as_mut()?;
+fn show_layout(id: ClientId, window: WindowId, layout: &Layout) {
+    let rebuilt = with_client(id, |client| {
         let tabs = client.tabs.upgrade()?;
         let root = client.windows.get(&window)?.clone();
         let had_focus = panes::terminals(&root).into_iter().find(|pane| pane.has_focus());
@@ -641,7 +662,8 @@ fn show_layout(window: WindowId, layout: &Layout) {
         let current = client.active.get(&window).and_then(|pane| client.panes.get(pane)).cloned();
         let focus = current.or(had_focus).filter(|pane| kept.contains(pane)).or_else(|| kept.first().cloned());
         Some((tabs, focus))
-    });
+    })
+    .flatten();
     if let Some((tabs, Some(pane))) = rebuilt
         && tabs.selected_page().is_some_and(|page| panes::root_of(&pane).and_then(|root| window::page_of(&tabs, &root)) == Some(page))
     {
@@ -696,7 +718,7 @@ fn build(client: &mut Client, tabs: &adw::TabView, layout: &Layout) -> gtk::Widg
                 if let Some(first) = child.panes().first() {
                     let horizontal = orientation == gtk::Orientation::Horizontal;
                     let (cell, now) = if horizontal { (cell_width, child.width) } else { (cell_height, child.height) };
-                    follow_divider(&paned, first.pane, horizontal, cell, now);
+                    follow_divider(&paned, client.handle.clone(), first.pane, horizontal, cell, now);
                 }
                 paned.upcast()
             }
@@ -711,7 +733,7 @@ fn build(client: &mut Client, tabs: &adw::TabView, layout: &Layout) -> gtk::Widg
 ///
 /// Only a drag counts, from button press to release: the position also changes when GTK fits
 /// the divider into a window that is too small, and telling tmux of that would never end.
-fn follow_divider(paned: &gtk::Paned, pane: PaneId, horizontal: bool, cell: f32, cells: u32) {
+fn follow_divider(paned: &gtk::Paned, handle: Handle, pane: PaneId, horizontal: bool, cell: f32, cells: u32) {
     let pressed_at = std::rc::Rc::new(std::cell::Cell::new(None::<i32>));
     let events = gtk::EventControllerLegacy::new();
     // On the way down: the press and release are the divider's own, or an inner divider's.
@@ -733,11 +755,7 @@ fn follow_divider(paned: &gtk::Paned, pane: PaneId, horizontal: bool, cell: f32,
                             paned.set_position((cells as f32 * cell).ceil() as i32);
                         } else {
                             let command = if horizontal { commands::resize_pane_width(pane, wanted) } else { commands::resize_pane_height(pane, wanted) };
-                            CLIENT.with_borrow(|client| {
-                                if let Some(client) = client.as_ref() {
-                                    client.handle.send(&command).ok();
-                                }
-                            });
+                            handle.send(&command).ok();
                         }
                     }
                 }
@@ -750,20 +768,20 @@ fn follow_divider(paned: &gtk::Paned, pane: PaneId, horizontal: bool, cell: f32,
 }
 
 /// The tab of a tmux window that has closed goes; when the last one goes, so does the client.
-fn close_window(window: WindowId) {
-    let left = CLIENT.with_borrow_mut(|client| {
-        let client = client.as_mut()?;
+fn close_window(id: ClientId, window: WindowId) {
+    let left = with_client(id, |client| {
         let root = client.windows.remove(&window)?;
         client.active.remove(&window);
         let gone = panes::terminals(&root);
         client.panes.retain(|_, view| !gone.contains(view));
         let tabs = client.tabs.upgrade()?;
         Some((tabs, root, client.windows.is_empty()))
-    });
+    })
+    .flatten();
     let Some((tabs, root, last)) = left else { return };
     if last {
         // tmux says `%exit` next; nothing of ours is left to close then.
-        CLIENT.take();
+        take_client(id);
     }
     if let Some(page) = window::page_of(&tabs, &root) {
         tabs.close_page(&page);
@@ -791,19 +809,16 @@ fn close_tabs(client: &Client, reason: Option<&str>) {
 }
 
 /// Select the tab of the window tmux has as its current one.
-fn select_active(windows: &[WindowInfo]) {
-    CLIENT.with_borrow(|client| {
-        let Some(client) = client.as_ref() else { return };
-        let Some(tabs) = client.tabs.upgrade() else { return };
-        let active = windows.iter().find(|window| window.active).or(windows.first());
-        let Some(root) = active.and_then(|window| client.windows.get(&window.id)) else { return };
-        if let Some(page) = window::page_of(&tabs, root) {
-            tabs.set_selected_page(&page);
-        }
-        if let Some(pane) = panes::terminals(root).first() {
-            panes::focus_later(pane);
-        }
-    });
+fn select_active(id: ClientId, windows: &[WindowInfo]) {
+    let active = windows.iter().find(|window| window.active).or(windows.first());
+    let found = with_client(id, |client| Some((client.tabs.upgrade()?, client.windows.get(&active?.id)?.clone()))).flatten();
+    let Some((tabs, root)) = found else { return };
+    if let Some(page) = window::page_of(&tabs, &root) {
+        tabs.set_selected_page(&page);
+    }
+    if let Some(pane) = panes::terminals(&root).first() {
+        panes::focus_later(pane);
+    }
 }
 
 /// One cell of a terminal with these options, in pixels.

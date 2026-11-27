@@ -51,6 +51,11 @@ You said to carry on without you.
   Checked with a two-frame red and blue GIF sampled from screenshots, and a smoke check. That check
   first failed: its screenshots were as far apart as the frames, so they kept catching the same one.
   It now takes eight in quick succession.
+- **Several tmux sessions at once.** A second `tmux -CC`, or "Attach to tmux" for another session,
+  now opens alongside the first instead of being detached. Escape in a session's pane, or closing
+  one of its tabs, leaves only that session. 2 smoke checks. The first version of the test checked
+  only counts, and passed while Escape had in fact detached the other session (the keyboard was in
+  the wrong pane). It now checks by session name.
 - **Known, cosmetic**: the local model's command card shows the command's reason twice (the
   helper draws it both as the command's output preview and as its text). Left for now.
 - **The smoke test's permission-card check** failed twice in a row and then passed. The card was

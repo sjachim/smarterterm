@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session -p stlocal && tools/build-wta.sh --
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 114 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 116 checks
 ```
 
 To have it in the applications menu, `tools/install-local.sh` copies the release programs into
@@ -309,7 +309,9 @@ detaches, and the shell is back once tmux has gone.
 `"tmuxControlMode": false` turns this off: `tmux -CC` is then left alone, as in a terminal that
 knows nothing of it (its protocol comes inside an escape sequence, so little or nothing shows).
 
-Limits: one session at a time (a second `tmux -CC` is detached at once); no copy mode. Inline images and shell-integration marks pass through tmux
+Several sessions can be shown at once, each in tabs of its own: "Attach to tmux" again for another
+session (one already shown is only selected), or `tmux -CC` in another pane. Escape in a session's
+pane, or closing one of its tabs, leaves that session alone. Limits: no copy mode. Inline images and shell-integration marks pass through tmux
 only as far as tmux lets them.
 
 ## The Python prompt
