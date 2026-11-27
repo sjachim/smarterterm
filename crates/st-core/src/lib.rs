@@ -155,6 +155,26 @@ impl Image {
     }
 }
 
+impl Image {
+    /// Every frame of the image with how long it shows, for an animated one (a GIF or APNG
+    /// sent through the iTerm2 protocol, or kitty's animation frames); one frame, shown for
+    /// ever (a zero duration), for a still one.
+    pub fn decode_frames(&self) -> Option<Vec<(Pixels, std::time::Duration)>> {
+        let data = self.0.data().clone();
+        match data.decode() {
+            ImageDataType::Rgba8 { data, width, height, .. } => Some(vec![(Pixels { width, height, rgba: data }, std::time::Duration::ZERO)]),
+            ImageDataType::AnimRgba8 { width, height, frames, durations, .. } if !frames.is_empty() => Some(
+                frames
+                    .into_iter()
+                    .zip(durations.into_iter().chain(std::iter::repeat(std::time::Duration::from_millis(100))))
+                    .map(|(rgba, duration)| (Pixels { width, height, rgba }, duration))
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+}
+
 impl PartialEq for Image {
     fn eq(&self, other: &Self) -> bool {
         self.id() == other.id()

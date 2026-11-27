@@ -13,7 +13,36 @@ use st_core::{CursorShape, Frame, Image, RenderCell, RenderRow, Rgb};
 
 use crate::{CellMetrics, TerminalView};
 
-type Textures = HashMap<[u8; 32], Option<gdk::Texture>>;
+type Textures = HashMap<[u8; 32], Option<Picture>>;
+
+/// An image ready to draw: its frames as textures, each with how long it shows. A still image
+/// has one frame.
+pub(crate) struct Picture {
+    frames: Vec<(gdk::Texture, std::time::Duration)>,
+    /// The length of one round of the animation; zero for a still image.
+    cycle: std::time::Duration,
+}
+
+impl Picture {
+    fn animated(&self) -> bool {
+        self.frames.len() > 1 && !self.cycle.is_zero()
+    }
+
+    /// The frame to show `now` (time since the terminal started) and how long until the next.
+    fn frame_at(&self, now: std::time::Duration) -> (&gdk::Texture, Option<std::time::Duration>) {
+        if !self.animated() {
+            return (&self.frames[0].0, None);
+        }
+        let mut into = std::time::Duration::from_nanos((now.as_nanos() % self.cycle.as_nanos()) as u64);
+        for (texture, duration) in &self.frames {
+            if into < *duration {
+                return (texture, Some(*duration - into));
+            }
+            into -= *duration;
+        }
+        (&self.frames[0].0, Some(self.frames[0].1))
+    }
+}
 
 /// The colour of the mark beside a failed command: a red that reads on dark and light schemes.
 pub(crate) const FAILED_MARK: gdk::RGBA = gdk::RGBA::new(0.91, 0.30, 0.24, 0.9);
@@ -42,9 +71,8 @@ fn is_simple(cell: &RenderCell) -> bool {
     cell.width == 1 && cell.text.len() == 1 && cell.text.is_ascii()
 }
 
-/// Upload an image to a texture; `None` if it cannot be decoded.
-fn texture_for(image: &Image) -> Option<gdk::Texture> {
-    let pixels = image.decode()?;
+/// Upload one frame to a texture; `None` if its pixels do not add up.
+fn texture_of(pixels: st_core::Pixels) -> Option<gdk::Texture> {
     let stride = pixels.width as usize * 4;
     if pixels.width == 0 || pixels.rgba.len() < stride * pixels.height as usize {
         return None;
@@ -59,9 +87,21 @@ fn texture_for(image: &Image) -> Option<gdk::Texture> {
     Some(texture.upcast())
 }
 
+/// Upload an image's frames; `None` if it cannot be decoded.
+fn picture_for(image: &Image) -> Option<Picture> {
+    let frames: Vec<_> = image.decode_frames()?.into_iter().filter_map(|(pixels, duration)| Some((texture_of(pixels)?, duration))).collect();
+    if frames.is_empty() {
+        return None;
+    }
+    let cycle = if frames.len() > 1 { frames.iter().map(|(_, d)| *d).sum() } else { std::time::Duration::ZERO };
+    Some(Picture { frames, cycle })
+}
+
 /// What is needed to lay out text for one repaint.
 struct Pen<'a> {
     metrics: CellMetrics,
+    /// Time since the terminal started, which picks an animation's frame.
+    now: std::time::Duration,
     font: &'a pango::FontDescription,
     context: &'a pango::Context,
 }
@@ -149,8 +189,9 @@ impl Pen<'_> {
         }
 
         for slice in &row.images {
-            let texture = textures.entry(slice.image.id()).or_insert_with(|| texture_for(&slice.image));
-            let Some(texture) = texture else { continue };
+            let picture = textures.entry(slice.image.id()).or_insert_with(|| picture_for(&slice.image));
+            let Some(picture) = picture else { continue };
+            let (texture, _) = picture.frame_at(self.now);
             // The part of the cells the slice covers: all of them, except in the last row and
             // column of an image whose size is not a whole number of cells.
             let [pad_left, pad_top, pad_right, pad_bottom] = slice.uncovered;
@@ -237,7 +278,10 @@ impl TerminalView {
         let m = self.cell_metrics();
         let font = imp.font.borrow();
         let context = self.pango_context();
-        let pen = Pen { metrics: m, font: &font, context: &context };
+        let now = imp.started.elapsed();
+        let pen = Pen { metrics: m, now, font: &font, context: &context };
+        // When the next frame of an animation on screen is due.
+        let mut next_frame: Option<std::time::Duration> = None;
 
         snapshot.append_color(
             &rgba(frame.default_bg, 1.0),
@@ -260,11 +304,26 @@ impl TerminalView {
 
             let key = row.fingerprint();
             rows_on_screen.push(key);
-            let node = cache.entry(key).or_insert_with(|| pen.row(row, &mut textures));
+            // A row with an animation is built again for each frame, not kept.
+            let mut animated = false;
+            for slice in &row.images {
+                let picture = textures.entry(slice.image.id()).or_insert_with(|| picture_for(&slice.image));
+                if let Some(wait) = picture.as_ref().and_then(|picture| picture.frame_at(now).1) {
+                    animated = true;
+                    next_frame = Some(next_frame.map_or(wait, |next| next.min(wait)));
+                }
+            }
+            let fresh;
+            let node = if animated {
+                fresh = pen.row(row, &mut textures);
+                &fresh
+            } else {
+                &*cache.entry(key).or_insert_with(|| pen.row(row, &mut textures))
+            };
             if let Some(node) = node {
                 snapshot.save();
                 snapshot.translate(&graphene::Point::new(0.0, top));
-                snapshot.append_node(&*node);
+                snapshot.append_node(node);
                 snapshot.restore();
             }
 
@@ -342,6 +401,9 @@ impl TerminalView {
         // Forget what has scrolled away or been erased.
         cache.retain(|key, _| rows_on_screen.contains(key));
         textures.retain(|id, _| images_on_screen.contains(id));
+        if let Some(wait) = next_frame {
+            self.redraw_in(wait);
+        }
 
         imp.cursor_blinks.set(frame.cursor.is_some() && frame.cursor_blinks);
         let Some(cursor) = frame.cursor else { return };

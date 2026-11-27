@@ -46,6 +46,11 @@ You said to carry on without you.
 - **Background sessions in the sidebar**: with `keepSessionsRunning`, programs that no window shows
   are listed under "In the background", by title (or command) and folder, and one chosen there
   opens in a new tab. Checked with a screenshot and 2 smoke checks.
+- **Animated images play** (the last M1 leftover): a GIF or APNG through the iTerm2 protocol, or
+  kitty's animation frames, cycles through its frames while it is on screen. It stops while hidden.
+  Checked with a two-frame red and blue GIF sampled from screenshots, and a smoke check. That check
+  first failed: its screenshots were as far apart as the frames, so they kept catching the same one.
+  It now takes eight in quick succession.
 - **Known, cosmetic**: the local model's command card shows the command's reason twice (the
   helper draws it both as the command's output preview and as its text). Left for now.
 - **The smoke test's permission-card check** failed twice in a row and then passed. The card was

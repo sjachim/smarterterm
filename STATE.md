@@ -25,7 +25,7 @@ and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode; also f
 pane, locally or over `ssh -t`) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-431 tests and the 113 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+431 tests and the 114 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -65,8 +65,8 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
    sessions listed in the sidebar.
    Then what `?task` in the palette lacks against upstream: the pane's contents as context
    (see `docs/OPEN-QUESTIONS.md`), Copilot and OpenCode (their way of taking a first prompt was not checked).
-6. M1 leftovers, none blocking: animated images. Done 2026-11-27: box-drawing and block characters
-   drawn as shapes (`st-gtk/src/boxdraw.rs`); a character laid out alone is centred in its cells.
+6. M1 leftovers: none. Done 2026-11-27: box-drawing and block characters drawn as shapes
+   (`st-gtk/src/boxdraw.rs`); a character laid out alone is centred in its cells; animated images.
 
 ## Blockers & open questions
 - Should the Linux layer of the WTA port be offered upstream?
@@ -357,6 +357,10 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
   `--read-only` drops the last three. Checked with `gemma4:26b` in the app: a file question answered by
   reading the file, a git question by one allowed `git status`. `stctl` no longer panics when its reader
   goes away (SIGPIPE back to the default). Smoke: 4 checks (95).
+- 2026-11-27 Animated images play: `Image::decode_frames` (WezTerm's `AnimRgba8`), a `Picture` of textures with
+  durations per image; a row with an animation is rebuilt each frame instead of cached, and one redraw is
+  scheduled for the next frame due (at least 15 ms apart); hidden panes stop drawing, so stop animating.
+  Smoke: 1 check (two-frame GIF, red and blue, both seen in 8 quick screenshots).
 - 2026-11-27 Sidebar "In the background": sessions with no client whose program runs (`st_session::list`,
   looked for every 3 s while the sidebar shows and when it opens), by title or command and folder;
   choosing one opens it in a new tab (`open_background_session`). Smoke: 2 checks (113).

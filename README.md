@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session -p stlocal && tools/build-wta.sh --
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 113 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 114 checks
 ```
 
 To have it in the applications menu, `tools/install-local.sh` copies the release programs into
@@ -65,7 +65,8 @@ New tabs and panes start in the directory of the pane you were in. If a profile'
 be started, the window says why and opens your shell instead. A pane closes when its program
 exits; if the program failed, the pane stays with the exit code until you press Enter
 (`"closeOnExit": "always"` in a profile closes it regardless, `"never"` always keeps it).
-Box-drawing characters and block elements (U+2500 to U+259F: lines, corners, double and rounded
+Animated images (a GIF or APNG sent through the iTerm2 protocol, or kitty's animation frames) play
+while they are on screen. Box-drawing characters and block elements (U+2500 to U+259F: lines, corners, double and rounded
 frames, shades, quadrants) are drawn by the terminal rather than taken from the font, so frames
 join without gaps at any font and size.
 

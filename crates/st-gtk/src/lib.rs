@@ -262,7 +262,11 @@ mod imp {
         /// Last pointer position in widget pixels.
         pub(super) pointer: Cell<(f64, f64)>,
         /// One texture per image on screen; `None` for data that could not be decoded.
-        pub(super) textures: RefCell<HashMap<[u8; 32], Option<gdk::Texture>>>,
+        pub(super) textures: RefCell<HashMap<[u8; 32], Option<crate::render::Picture>>>,
+        /// When the terminal was made: animations run from it.
+        pub(super) started: Instant,
+        /// A redraw for an animation's next frame is waiting.
+        pub(super) frame_due: Cell<bool>,
         /// What each visible row looked like last time, by [`st_core::RenderRow::fingerprint`].
         /// Rows that did not change are not laid out again, and GTK repaints only the others.
         pub(super) rows: RefCell<HashMap<u64, Option<gsk::RenderNode>>>,
@@ -334,6 +338,8 @@ mod imp {
                 autoscroll: RefCell::new(None),
                 pointer: Cell::new((0.0, 0.0)),
                 textures: RefCell::new(HashMap::new()),
+                started: Instant::now(),
+                frame_due: Cell::new(false),
                 rows: RefCell::new(HashMap::new()),
                 im: gtk::IMMulticontext::new(),
                 preedit: RefCell::new(String::new()),
@@ -1918,6 +1924,26 @@ impl TerminalView {
         }
         self.queue_draw();
         status
+    }
+
+    /// Draw again after `wait`, for an animation's next frame; one wait at a time.
+    pub(crate) fn redraw_in(&self, wait: Duration) {
+        let imp = self.imp();
+        if imp.frame_due.replace(true) {
+            return;
+        }
+        // At least a few milliseconds apart, however short a frame says it is.
+        glib::timeout_add_local_once(
+            wait.max(Duration::from_millis(15)),
+            glib::clone!(
+                #[weak(rename_to = view)]
+                self,
+                move || {
+                    view.imp().frame_due.set(false);
+                    view.queue_draw();
+                }
+            ),
+        );
     }
 
     /// Set up the scrollbar: scrolling it scrolls the view.

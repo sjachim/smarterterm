@@ -194,6 +194,22 @@ PY
 x type "python3 -I $work/keys.py $work/keys.out" key Return sleep 1 key a sleep 0.2 key shift+a sleep 0.2 key ctrl+a sleep 4.5
 check "kitty keyboard: keys as escape codes, presses and releases, Shift and Ctrl" sh -c "for want in '[97u' '[97;1:3u' '[97;2u' '[97;2:3u' '[97;5u' '[97;5:3u'; do grep -qF \"\$want\" '$work/keys.out' || exit 1; done"
 
+# ---- an animated image (iTerm2 protocol): its frames take turns ----
+convert -size 60x60 -delay 50 xc:red xc:blue -loop 0 "$work/anim.gif"
+printf '#!/bin/sh\nprintf "\\033]1337;File=inline=1:%%s\\007\\n" "$(base64 -w0 %s)"\n' "$work/anim.gif" > "$work/anim.sh"
+chmod +x "$work/anim.sh"
+x type "clear; $work/anim.sh" key Return sleep 1
+# Screenshots first, quickly one after another (a frame shows for half a second), counted after.
+for i in 1 2 3 4 5 6 7 8; do DISPLAY=":$n" import -window root -crop 900x560+0+0 +repage "$shots/anim-$i.png" 2>/dev/null; sleep 0.1; done
+pure() { convert "$1" -depth 8 txt:- | grep -c "($2,$3,$4)"; } # pure FILE R G B: pixels of exactly that colour
+reds=0; blues=0
+for i in 1 2 3 4 5 6 7 8; do
+    [ "$(pure "$shots/anim-$i.png" 255 0 0)" -gt 1000 ] && reds=$((reds + 1))
+    [ "$(pure "$shots/anim-$i.png" 0 0 255)" -gt 1000 ] && blues=$((blues + 1))
+done
+check "an animated image shows its frames in turn" sh -c "[ $reds -gt 0 ] && [ $blues -gt 0 ]"
+x type "clear" key Return sleep 0.3
+
 # ---- selection, clipboard, clearing ----
 x type "echo out-one; echo out-two" key Return sleep 0.5 key ctrl+shift+o sleep 0.3 key ctrl+shift+c sleep 0.3
 check "Ctrl+Shift+O selects the last command's output" is "$(DISPLAY=:$n xclip -o -selection clipboard)" "$(printf 'out-one\nout-two')"
