@@ -356,6 +356,10 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
   `--read-only` drops the last three. Checked with `gemma4:26b` in the app: a file question answered by
   reading the file, a git question by one allowed `git status`. `stctl` no longer panics when its reader
   goes away (SIGPIPE back to the default). Smoke: 4 checks (95).
+- 2026-11-27 `tools/build-deb.sh`: a `.deb` from the release programs (commands in `/usr/bin`, `wta` in
+  `/usr/libexec/smarterterm`, which `agent::locate` now also searches, launcher, icon, `copyright` with
+  LICENSE, NOTICE and the font, tmux and Microsoft licences). Checked by unpacking it into a scratch root
+  and running that smarterterm on Xvfb: its agent pane found the helper. Not installed; no lintian here.
 - 2026-11-27 "Attach to screen" (`Terminal.AttachScreen`, `st-app/src/screen.rs`): `screen -ls` parsed, a picker
   when there are several, the session opened in a new tab with `screen -r` (`-x` if attached elsewhere).
   Tests run with a private `SCREENDIR` (CLAUDE.md), the smoke test too. M8's "screen discovery". Smoke: 2 checks.

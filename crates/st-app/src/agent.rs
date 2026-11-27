@@ -36,6 +36,12 @@ fn locate(program: &str, variable: &str, build_dirs: &[&str]) -> Option<PathBuf>
     if beside.is_file() {
         return Some(beside);
     }
+    // Installed from the package: helpers that are not commands of their own live in
+    // `../libexec/smarterterm` from the executable (`/usr/libexec/smarterterm`).
+    let private = exe.parent()?.parent()?.join("libexec/smarterterm").join(program);
+    if private.is_file() {
+        return Some(private);
+    }
     // Run from a checkout (`target/<profile>/smarterterm`): look in the checkout's build output.
     for root in exe.ancestors().skip(1) {
         for dir in build_dirs {

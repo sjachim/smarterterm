@@ -30,6 +30,9 @@ tools/gui-smoke.sh                       # the whole app on a private display, 1
 
 To have it in the applications menu, `tools/install-local.sh` copies the release programs into
 `~/.local/bin` and a launcher entry and icon into `~/.local/share` (`--uninstall` removes them).
+`tools/build-deb.sh` builds a Debian package from the same programs instead
+(`target/deb/smarterterm_VERSION_ARCH.deb`, installed with `sudo apt install ./target/deb/smarterterm_*.deb`):
+the commands go to `/usr/bin` and the agent helper to `/usr/libexec/smarterterm`.
 
 Keys are Windows Terminal's defaults, and can be changed in the settings file:
 
