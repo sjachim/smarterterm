@@ -123,9 +123,14 @@ fn state_dir() -> Option<PathBuf> {
     Some(base.join("smarterterm"))
 }
 
-/// The options that name the agent, shared by the master and its helpers.
+/// The options that name the agent, shared by the master and its helpers: its command, and the
+/// model to choose over ACP for an agent that takes it that way.
 fn agent_arguments(agent: &ResolvedAgent) -> Vec<String> {
-    vec!["--agent".into(), agent.command.clone(), "--agent-id".into(), agent.id.clone()]
+    let mut args = vec!["--agent".into(), agent.command.clone(), "--agent-id".into(), agent.id.clone()];
+    if let Some(model) = &agent.model {
+        args.extend(["--acp-model".into(), model.clone()]);
+    }
+    args
 }
 
 /// Start the master if it is not running, and return the name helpers connect to.

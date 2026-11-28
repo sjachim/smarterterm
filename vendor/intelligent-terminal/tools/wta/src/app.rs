@@ -5037,8 +5037,14 @@ impl App {
                     let verify_url = device_verify_url(&cmd);
                     let verify_url_stderr = verify_url.clone();
 
-                    let mut child = match std::process::Command::new(&invocation.program)
-                        .args(&invocation.args)
+                    let mut command = std::process::Command::new(&invocation.program);
+                    command.args(&invocation.args);
+                    // smarterterm: on a Linux desktop Copilot CLI signs in through the browser
+                    // by default, which prints no code; the device-code flow prints the
+                    // "enter code" line this screen shows.
+                    #[cfg(not(windows))]
+                    command.arg("--device-code");
+                    let mut child = match command
                         .stdout(std::process::Stdio::piped())
                         .stderr(std::process::Stdio::piped())
                         .stdin(std::process::Stdio::null())

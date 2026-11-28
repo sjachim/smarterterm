@@ -95,7 +95,7 @@ Protocol and to smarterterm through `stctl`.
 |---|---|
 | `"acpAgent"` | `"claude"`, `"codex"`, `"gemini"`, `"grok"`, `"copilot"`, `"opencode"`, `"ollama"` (a model on this machine, below), or `"custom:<name>"`. Without it, the first of these found installed, never `"ollama"`. Claude and Codex run through their ACP adapters with `npx`; the others speak ACP themselves. |
 | `"acpCustomCommand"` | The command line of a custom agent that speaks ACP on its standard input and output. |
-| `"acpModel"` | Passed to the agent as `--model`; not tried with a cloud agent yet. With `"ollama"` it is needed: the Ollama model to run (`ollama list`), also chosen in the settings window from the models Ollama has. |
+| `"acpModel"` | The model the agent uses. Gemini and Copilot get it as `--model` on their command line; Claude, Codex, Grok and OpenCode get it over ACP once the session is open, as upstream does (OpenCode names models `provider/model`, such as `ollama/gemma4:26b`). With `"ollama"` it is needed: the Ollama model to run (`ollama list`), also chosen in the settings window from the models Ollama has. |
 | `"agentPanePosition"` | `"bottom"` (default), `"top"`, `"left"` or `"right"`: the side of the tab the pane docks on. |
 | `"autoErrorDetectionEnabled"` | `true` (default): a failed command shows a warning in the status bar. |
 | `"autoFixEnabled"` | `false` (default): the agent is asked about a failure only when you press Ctrl+Alt+. or click the warning. `true`: it is asked about every failed command by itself. |

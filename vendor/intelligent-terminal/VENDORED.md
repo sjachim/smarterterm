@@ -67,6 +67,12 @@ Why it is here, and what was measured before deciding: `docs/research/spike-b-wt
    And `src/app.rs` (`dispatch_resume_in_agent_pane`, `#[cfg(not(windows))]`) sends such a session's
    `custom:NAME` as the `agent_id` of `resume_in_new_agent_tab` instead of giving up on an agent it
    does not know.
+10. Copilot and OpenCode on Linux (2026-11-28): `src/agent_check.rs` (`find_opencode_in_path`,
+   `cfg(not(windows))`) looks for plain `opencode` on `PATH`; upstream looks for `opencode.exe` and
+   `opencode.cmd` only, so OpenCode was "not installed" on Linux. `src/app.rs` (`spawn_login`,
+   `cfg(not(windows))`) runs `copilot login --device-code`: Copilot CLI 1.0.117 signs in through the
+   browser on a Linux desktop and prints no code, and the sign-in screen waits for its
+   "enter code" line. A test of the first (`opencode_is_found_by_its_plain_name_outside_windows`).
 
 ## Building and testing
 
@@ -83,7 +89,7 @@ locations (setting `XDG_CONFIG_HOME` made 19 more of them fail). The tests also 
 `wta-resume-probe-*` directories in the crate directory; they are git-ignored and safe to delete.
 
 State on 2026-11-23, Rust 1.100: it builds with 91 warnings (unused Windows imports left by the
-stubs); **3,025 tests pass, 90 fail, 6 are ignored**. (2026-11-24, with local change 6 and its test: 3,026 pass, the same 90 fail.) The failing ones are listed in
+stubs); **3,025 tests pass, 90 fail, 6 are ignored**. (2026-11-24, with local change 6 and its test: 3,026 pass, the same 90 fail; 2026-11-28, with local change 10: 3,027 pass, the same 90 fail.) The failing ones are listed in
 `linux-failing-tests.txt`; nearly all need `cmd`, PowerShell or `wtcli` fixtures, Windows path
 rules, or a stubbed Win32 call. The licence and source checks pass against the repository's
 `deny.toml` (copy it next to `Cargo.toml` and run `cargo deny check licenses sources`).

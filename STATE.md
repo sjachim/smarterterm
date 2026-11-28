@@ -1,5 +1,5 @@
 # STATE — smarterterm (Intelligent Terminal for Ubuntu, GTK4 + Rust)
-Updated: 2026-11-27 · by Claude Code (Opus 5.5)
+Updated: 2026-11-28 · by Claude Code (Opus 5.5)
 
 ## Goal
 A Linux (Ubuntu first) terminal emulator in Rust + GTK4 that matches Microsoft's Intelligent Terminal
@@ -25,7 +25,7 @@ and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode; also f
 pane, locally or over `ssh -t`) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-443 tests and the 125 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+444 tests and the 125 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -42,8 +42,8 @@ What is left after the unattended run of 2026-11-27 (done items are under "Done 
 1. Szymon: try on the real desktop the scrollbar and its ticks, box drawing, two `tmux -CC` sessions,
    "Attach to screen", the local model with its Model row, the `.deb` (`sudo apt install
    ./target/deb/smarterterm_*.deb`), and Orca on the terminal; answer the new OPEN-QUESTIONS rows.
-2. `?task` in the palette: the pane's contents as context (Szymon's call, OPEN-QUESTIONS); Copilot and
-   OpenCode (not installed here, their first-prompt form unchecked).
+2. `?task` in the palette: the pane's contents as context (Szymon's call, OPEN-QUESTIONS). Copilot
+   signed in (no Copilot account here; the sign-in screen and its device code work).
 3. M8: SSH domains (WezTerm-style: a profile that is a remote host, its panes over one connection).
    Screen discovery is done.
 4. M10: accessibility beyond reading (selection, text attributes, tried with Orca itself); a crate
@@ -310,6 +310,14 @@ What is left after the unattended run of 2026-11-27 (done items are under "Done 
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-28 Copilot and OpenCode, tried from a scratch npm install (not on `PATH`). OpenCode with a
+  local Ollama provider works in the agent pane down to a suggested command running in the shell;
+  `acpModel` reaches it over ACP. Copilot answers ACP and shows the sign-in screen with its device
+  code; not tried signed in. `?task` hands them a task (`copilot -i`, `opencode --prompt`). A model
+  now goes over ACP (`--acp-model`) for Claude, Codex, Grok and OpenCode and on the command line for
+  Gemini and Copilot, as upstream's registry has it: `opencode acp --model` hung and Grok takes
+  `--model` before `stdio`. Helper: local change 10 (finds `opencode` on Linux, `copilot login
+  --device-code`).
 - 2026-11-28 Images come back when a window re-attaches to a hosted session, history included: the
   snapshot ends with one APC string (`st-core/src/snapshot_images.rs`) holding each image's pixels once
   and every image cell's part, padding, layer and kitty ids; `Emulator::feed_snapshot` puts them back.

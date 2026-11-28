@@ -24,16 +24,40 @@ pub struct KnownAgent {
     /// Whether upstream's helper knows the agent by this id. One it does not know is handed
     /// to it as a custom agent (`custom:<id>`), which it runs just the same.
     pub in_helper_registry: bool,
-    /// Whether the program, run in a terminal, takes a first prompt as its argument and stays
-    /// to talk (`claude "fix the build"`): what handing it a task in a tab of its own needs.
-    /// Set for the programs whose help says so; the others have not been looked at.
-    pub takes_prompt: bool,
+    /// How the program, run in a terminal, takes a first prompt and stays to talk
+    /// (`claude "fix the build"`, `copilot -i "fix the build"`): what handing it a task in a tab
+    /// of its own needs. As the programs' help and upstream's registry say.
+    pub first_prompt: FirstPrompt,
+    /// How a model chosen in the settings (`acpModel`) reaches the agent.
+    pub model: ModelChoice,
     /// What the program, run in a terminal, takes before a session's id to resume that session
     /// (`claude --resume ID`, `codex resume ID`), as upstream's registry and the programs' help say.
     pub resume: &'static str,
     /// It runs a model on this machine: chosen only by name, never as the first one installed,
     /// and it needs `acpModel`.
     pub local: bool,
+}
+
+/// How an agent's own program takes a first prompt when it is started in a terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstPrompt {
+    /// It does not, as far as smarterterm knows.
+    None,
+    /// As its argument: `claude "fix the build"`.
+    Argument,
+    /// After this option: `copilot -i "fix the build"`.
+    Option(&'static str),
+}
+
+/// How a model chosen in the settings reaches an agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelChoice {
+    /// `--model <name>` at the end of its ACP command (`gemini --acp --model pro`).
+    CommandLine,
+    /// Over ACP once the session is open: the helper is given `--acp-model <name>` and sets it.
+    /// For the adapters and for agents whose ACP command takes no `--model` (`opencode acp`
+    /// does not start with one; Grok takes it before `stdio`).
+    Protocol,
 }
 
 impl KnownAgent {
@@ -66,7 +90,8 @@ pub const KNOWN_AGENTS: [KnownAgent; 7] = [
         program: "claude",
         acp_command: "npx -y @agentclientprotocol/claude-agent-acp@0.65.0",
         in_helper_registry: true,
-        takes_prompt: true,
+        first_prompt: FirstPrompt::Argument,
+        model: ModelChoice::Protocol,
         resume: "--resume",
         local: false,
     },
@@ -76,7 +101,8 @@ pub const KNOWN_AGENTS: [KnownAgent; 7] = [
         program: "codex",
         acp_command: "npx -y @agentclientprotocol/codex-acp@1.1.13",
         in_helper_registry: true,
-        takes_prompt: true,
+        first_prompt: FirstPrompt::Argument,
+        model: ModelChoice::Protocol,
         resume: "resume",
         local: false,
     },
@@ -86,7 +112,8 @@ pub const KNOWN_AGENTS: [KnownAgent; 7] = [
         program: "gemini",
         acp_command: "gemini --acp",
         in_helper_registry: true,
-        takes_prompt: true,
+        first_prompt: FirstPrompt::Argument,
+        model: ModelChoice::CommandLine,
         resume: "--resume",
         local: false,
     },
@@ -97,7 +124,8 @@ pub const KNOWN_AGENTS: [KnownAgent; 7] = [
         program: "grok",
         acp_command: "grok agent stdio",
         in_helper_registry: false,
-        takes_prompt: true,
+        first_prompt: FirstPrompt::Argument,
+        model: ModelChoice::Protocol,
         resume: "--resume",
         local: false,
     },
@@ -107,7 +135,8 @@ pub const KNOWN_AGENTS: [KnownAgent; 7] = [
         program: "copilot",
         acp_command: "copilot --acp --stdio",
         in_helper_registry: true,
-        takes_prompt: false,
+        first_prompt: FirstPrompt::Option("-i"),
+        model: ModelChoice::CommandLine,
         resume: "--resume",
         local: false,
     },
@@ -117,7 +146,8 @@ pub const KNOWN_AGENTS: [KnownAgent; 7] = [
         program: "opencode",
         acp_command: "opencode acp",
         in_helper_registry: true,
-        takes_prompt: false,
+        first_prompt: FirstPrompt::Option("--prompt"),
+        model: ModelChoice::Protocol,
         resume: "--session",
         local: false,
     },
@@ -130,7 +160,8 @@ pub const KNOWN_AGENTS: [KnownAgent; 7] = [
         program: "ollama",
         acp_command: "stlocal",
         in_helper_registry: false,
-        takes_prompt: false,
+        first_prompt: FirstPrompt::None,
+        model: ModelChoice::CommandLine,
         resume: "",
         local: true,
     },
@@ -176,15 +207,23 @@ pub struct ResolvedAgent {
     pub id: String,
     pub name: String,
     pub command: String,
+    /// A model for the helper to choose over ACP (`--acp-model`), for an agent that takes it
+    /// that way ([`ModelChoice::Protocol`]).
+    pub model: Option<String>,
 }
 
 impl AgentSettings {
     /// Which agent to start. `Err` says, in words for the user, why none can be.
     pub fn resolve(&self, machine: &Machine) -> Result<ResolvedAgent, String> {
         let installed = |agent: &KnownAgent| machine.has_program(agent.program);
-        let with_model = |command: &str| match &self.model {
-            Some(model) if !model.is_empty() => format!("{command} --model {model}"),
-            _ => command.to_string(),
+        let model = self.model.as_deref().map(str::trim).filter(|model| !model.is_empty());
+        let known = |agent: &KnownAgent| {
+            let (command, model) = match (agent.model, model) {
+                (ModelChoice::CommandLine, Some(model)) => (format!("{} --model {}", agent.acp_command, shell_words::quote(model)), None),
+                (ModelChoice::Protocol, Some(model)) => (agent.acp_command.to_string(), Some(model.to_string())),
+                (_, None) => (agent.acp_command.to_string(), None),
+            };
+            ResolvedAgent { id: agent.helper_id(), name: agent.name.into(), command, model }
         };
         match self.agent.as_deref() {
             Some(id) if id.starts_with("custom:") => {
@@ -192,7 +231,7 @@ impl AgentSettings {
                     format!("the agent \"{id}\" needs \"acpCustomCommand\" in the settings: the command that starts it")
                 })?;
                 let name = id.trim_start_matches("custom:");
-                Ok(ResolvedAgent { id: id.to_string(), name: name.to_string(), command: command.to_string() })
+                Ok(ResolvedAgent { id: id.to_string(), name: name.to_string(), command: command.to_string(), model: None })
             }
             Some(id) => {
                 let agent = KNOWN_AGENTS.iter().find(|a| a.id == id).ok_or_else(|| {
@@ -203,20 +242,20 @@ impl AgentSettings {
                     return Err(format!("{} is selected but the `{}` command is not installed", agent.name, agent.program));
                 }
                 if agent.local {
-                    let model = self.model.as_deref().map(str::trim).filter(|model| !model.is_empty()).ok_or_else(|| {
+                    let model = model.ok_or_else(|| {
                         format!("{} needs \"acpModel\" in the settings: an Ollama model that can call tools, such as gemma4:26b (`ollama list` shows yours)", agent.name)
                     })?;
                     let command = format!("{} --model {}", agent.acp_command, shell_words::quote(model));
-                    return Ok(ResolvedAgent { id: agent.helper_id(), name: format!("{model} (Ollama)"), command });
+                    return Ok(ResolvedAgent { id: agent.helper_id(), name: format!("{model} (Ollama)"), command, model: None });
                 }
-                Ok(ResolvedAgent { id: agent.helper_id(), name: agent.name.into(), command: with_model(agent.acp_command) })
+                Ok(known(agent))
             }
             None => {
                 let agent = KNOWN_AGENTS.iter().find(|a| !a.local && installed(a)).ok_or_else(|| {
                     let programs: Vec<_> = KNOWN_AGENTS.iter().filter(|a| !a.local).map(|a| a.program).collect();
                     format!("no agent is installed; smarterterm looks for {}", programs.join(", "))
                 })?;
-                Ok(ResolvedAgent { id: agent.helper_id(), name: agent.name.into(), command: with_model(agent.acp_command) })
+                Ok(known(agent))
             }
         }
     }
@@ -239,14 +278,14 @@ impl AgentSettings {
         if task.is_empty() {
             return Err("type the task after the question mark".into());
         }
-        let able: Vec<&str> = KNOWN_AGENTS.iter().filter(|a| a.takes_prompt).map(|a| a.name).collect();
+        let able: Vec<&str> = KNOWN_AGENTS.iter().filter(|a| a.first_prompt != FirstPrompt::None).map(|a| a.name).collect();
         let agent = match self.agent.as_deref() {
             Some(id) if id.starts_with("custom:") => {
                 return Err(format!("a custom agent cannot be handed a task in a tab; choose one of {} as \"acpAgent\"", able.join(", ")));
             }
             Some(id) => {
                 let agent = KNOWN_AGENTS.iter().find(|a| a.id == id).ok_or_else(|| format!("\"{id}\" is not an agent smarterterm knows"))?;
-                if !agent.takes_prompt {
+                if agent.first_prompt == FirstPrompt::None {
                     return Err(format!("smarterterm does not know how to hand {} a task in a tab; {} can take one", agent.name, able.join(", ")));
                 }
                 if !machine.has_program(agent.program) {
@@ -256,14 +295,17 @@ impl AgentSettings {
             }
             None => KNOWN_AGENTS
                 .iter()
-                .find(|a| a.takes_prompt && !a.local && machine.has_program(a.program))
+                .find(|a| a.first_prompt != FirstPrompt::None && !a.local && machine.has_program(a.program))
                 .ok_or_else(|| format!("none of {} is installed", able.join(", ")))?,
         };
         let mut args = Vec::new();
         if let Some(model) = self.model.as_deref().filter(|model| !model.is_empty()) {
             args.extend(["--model".to_string(), model.to_string()]);
         }
-        // The task is the program's argument: it must not read as one of its options.
+        if let FirstPrompt::Option(option) = agent.first_prompt {
+            args.push(option.to_string());
+        }
+        // The task must not read as one of the program's options.
         args.push(if task.starts_with('-') { format!("Task: {task}") } else { task.to_string() });
         Ok(Delegation { name: agent.name.to_string(), program: agent.program.to_string(), args })
     }
@@ -406,13 +448,35 @@ mod tests {
         assert!(chosen("claude").resolve(&machine).unwrap_err().contains("`claude` command is not installed"));
         assert!(chosen("clippy").resolve(&machine).unwrap_err().contains("not an agent smarterterm knows"));
         let with_model = AgentSettings { agent: Some("gemini".into()), model: Some("pro".into()), ..Default::default() };
-        assert_eq!(with_model.resolve(&machine).unwrap().command, "gemini --acp --model pro");
+        let gemini = with_model.resolve(&machine).unwrap();
+        assert_eq!((gemini.command.as_str(), gemini.model), ("gemini --acp --model pro", None));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_model_goes_on_the_command_line_or_over_acp_as_the_agent_takes_it() {
+        let (machine, dir) = machine_with(&["claude", "codex", "gemini", "grok", "copilot", "opencode"]);
+        let resolve = |id: &str, model: Option<&str>| {
+            let settings = AgentSettings { agent: Some(id.into()), model: model.map(String::from), ..Default::default() };
+            let agent = settings.resolve(&machine).unwrap();
+            (agent.command, agent.model)
+        };
+        let over_acp = |command: &str, model: &str| (command.to_string(), Some(model.to_string()));
+        let on_line = |command: &str| (command.to_string(), None);
+        assert_eq!(resolve("copilot", Some("gpt-5")), on_line("copilot --acp --stdio --model gpt-5"));
+        // `opencode acp` does not start with `--model`; Grok takes it before `stdio`; the adapters
+        // take it over ACP, as upstream's registry has it.
+        assert_eq!(resolve("opencode", Some("ollama/gemma4:26b")), over_acp("opencode acp", "ollama/gemma4:26b"));
+        assert_eq!(resolve("grok", Some("grok-4.7")), over_acp("grok agent stdio", "grok-4.7"));
+        assert_eq!(resolve("claude", Some("sonnet")), over_acp("npx -y @agentclientprotocol/claude-agent-acp@0.65.0", "sonnet"));
+        assert_eq!(resolve("codex", Some(" ")), on_line("npx -y @agentclientprotocol/codex-acp@1.1.13"));
+        assert_eq!(resolve("opencode", None), on_line("opencode acp"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_task_goes_to_the_agents_own_program() {
-        let (machine, dir) = machine_with(&["gemini", "grok", "copilot"]);
+        let (machine, dir) = machine_with(&["gemini", "grok", "copilot", "opencode"]);
         let settings = |agent: Option<&str>| AgentSettings { agent: agent.map(String::from), ..Default::default() };
         let task = |settings: &AgentSettings, task: &str| settings.delegate(&machine, task);
         // No agent chosen: the first one installed that takes a task.
@@ -425,7 +489,11 @@ mod tests {
         // What cannot be done is said.
         assert!(task(&settings(None), "   ").unwrap_err().contains("after the question mark"));
         assert!(task(&settings(Some("claude")), "x").unwrap_err().contains("not installed"));
-        assert!(task(&settings(Some("copilot")), "x").unwrap_err().contains("does not know how to hand GitHub Copilot a task"));
+        // Copilot and OpenCode take it after an option of theirs.
+        assert_eq!(task(&settings(Some("copilot")), "tidy up").unwrap().args, ["-i", "tidy up"]);
+        let opencode = AgentSettings { agent: Some("opencode".into()), model: Some("ollama/gemma4:26b".into()), ..Default::default() };
+        assert_eq!(task(&opencode, "-x").unwrap().args, ["--model", "ollama/gemma4:26b", "--prompt", "Task: -x"]);
+        assert!(task(&settings(Some("ollama")), "x").unwrap_err().contains("does not know how to hand Local model (Ollama) a task"));
         assert!(task(&settings(Some("custom:mock")), "x").unwrap_err().contains("custom agent"));
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -473,7 +541,7 @@ mod tests {
         std::fs::create_dir_all(home.join(".gemini")).unwrap();
         let trusted = home.join("trusted");
         std::fs::write(home.join(".gemini/trustedFolders.json"), json!({ trusted.to_str().unwrap(): "TRUST_FOLDER" }).to_string()).unwrap();
-        let agent = |id: &str, command: &str| ResolvedAgent { id: id.into(), name: id.into(), command: command.into() };
+        let agent = |id: &str, command: &str| ResolvedAgent { id: id.into(), name: id.into(), command: command.into(), model: None };
         let gemini = agent("gemini", "gemini --acp");
         let home_text = home.to_string_lossy().into_owned();
         let env = |extra: Option<(&'static str, &'static str)>| {

@@ -138,7 +138,12 @@ pub(crate) fn find_opencode_in_path(
         std::env::split_paths(path).filter(|directory| !directory.as_os_str().is_empty())
     {
         let directory = std::path::absolute(cwd.join(directory))?;
-        for name in ["opencode.exe", "opencode.cmd"] {
+        #[cfg(windows)]
+        let names = ["opencode.exe", "opencode.cmd"];
+        // smarterterm: outside Windows the program (and npm's shim for it) is plain `opencode`.
+        #[cfg(not(windows))]
+        let names = ["opencode"];
+        for name in names {
             let candidate = directory.join(name);
             if is_file(&candidate)? {
                 return Ok(Some(candidate));
@@ -1209,6 +1214,23 @@ mod tests {
             .kind(),
             std::io::ErrorKind::PermissionDenied
         );
+    }
+
+    // smarterterm: OpenCode is found by its plain name outside Windows, in the first directory of
+    // PATH that has it.
+    #[cfg(not(windows))]
+    #[test]
+    fn opencode_is_found_by_its_plain_name_outside_windows() {
+        let cwd = Path::new("/work");
+        let path = OsStr::new("/usr/local/bin:relative:/opt/npm/bin");
+        let found = find_opencode_in_path(path, cwd, |candidate| {
+            Ok(candidate == Path::new("/work/relative/opencode") || candidate == Path::new("/opt/npm/bin/opencode"))
+        });
+        assert_eq!(found.unwrap(), Some(PathBuf::from("/work/relative/opencode")));
+        let windows_names = find_opencode_in_path(path, cwd, |candidate| {
+            Ok(candidate.extension().is_some_and(|extension| extension == "exe" || extension == "cmd"))
+        });
+        assert_eq!(windows_names.unwrap(), None);
     }
 
     #[test]

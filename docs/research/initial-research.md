@@ -150,7 +150,7 @@ agent ─► session MCP endpoint (HTTP on loopback, per-session bearer) ─► 
 | Shells | bash 5.2.21, zsh 5.9. fish and nushell not installed |
 | Python | 3.15.2, uv 0.11.6. No IPython |
 | Multiplexers | tmux 3.6a, GNU screen 4.09.01 |
-| Agent CLIs on PATH | `claude`, `codex`, `gemini`. No `copilot`, `opencode` |
+| Agent CLIs on PATH | `claude`, `codex`, `gemini`. No `copilot`, `opencode` (both tried from a scratch install on 2026-11-28, §11.1) |
 | LaTeX / Markdown tools | pandoc 3.1.3. No LaTeX, typst or glow |
 
 Needed before any code: `rustup` (stable toolchain) and
@@ -416,7 +416,21 @@ transports, an `rmcp` (MCP) bridge and a conductor for proxy chains.
 
 Agent CLIs on this machine: `claude` (through `@agentclientprotocol/claude-agent-acp`), `codex`
 (through `@agentclientprotocol/codex-acp`), `gemini` (native ACP). Copilot and OpenCode are not
-installed.
+installed; on 2026-11-28 both were tried from a scratch npm install (`@github/copilot` 1.0.117,
+`opencode-ai` 1.19.6), not on `PATH`:
+
+- **OpenCode** `opencode acp` speaks ACP v1 and needs no account with a local provider in its config
+  (Ollama through `@ai-sdk/openai-compatible`). Verified in the agent pane with `gemma4:26b`, down
+  to a suggested command running in the shell, and `acpModel` choosing `ollama/qwen2.5:0.5b` over
+  ACP. `opencode acp` hangs with `--model`/`-m`: its model is a session config option. Its terminal
+  interface takes a first prompt as `--prompt`, a model as `--model provider/model`, a session as
+  `--session ID`. The helper looked for `opencode.exe`/`.cmd` only (fixed, local change 10).
+- **Copilot** `copilot --acp --stdio` answers `initialize` (ACP v1, `copilot-login` auth method) and
+  refuses `session/new` with -32000 "Authentication required" until signed in; the agent pane then
+  shows upstream's sign-in screen. Version 1.0.117 signs in through the browser on a desktop, which
+  prints no code; the helper now runs `copilot login --device-code`, whose "enter code" line the
+  screen shows (local change 10). Not tried signed in: no Copilot account here. Its terminal
+  interface takes a first prompt as `-i PROMPT`, a model as `--model`, a session as `--resume ID`.
 
 ### 11.2 Model providers
 
@@ -905,6 +919,8 @@ Upstream's chat helper runs docked under each tab's panes.
   publishing needed a two-line change in the vendored crate (it looked for `wtcli.exe` beside itself).
 - **Agents** (`st-settings/src/agent.rs`): Windows Terminal-style keys `acpAgent`, `acpCustomCommand`,
   `acpModel`; Claude and Codex through their npm ACP adapters, Gemini, Copilot and OpenCode natively.
+  A model goes on the command line for Gemini and Copilot and over ACP (`--acp-model`) for the
+  others, after upstream's `acp_model_flags` (2026-11-28).
 - **Failed commands**: the helper hears `vt_sequence` events (`osc:133;D;<code>`) and publishes
   `autofix_state` (`detected`, `pending`, `review`, `cleared`) per tab; the status bar shows that
   state, falling back to its own reading of the last exit code when no helper runs. Ctrl+Alt+. or a
