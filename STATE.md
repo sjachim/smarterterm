@@ -40,7 +40,8 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 ## Next
 What is left after 2026-11-28 (done items are under "Done (recent)"):
 1. Szymon: try on the real desktop the scrollbar and its ticks, box drawing, two `tmux -CC` sessions,
-   "Attach to screen", the local model with its Model row, an "SSH - host" profile with a split, and
+   "Attach to screen", the local model with its Model row, an "SSH - host" profile with a split (his `~/.ssh/config` has `pidp11`, `pve`
+   and `fidopi` since 2026-11-28; the installed build lists all three), and
    Orca on the terminal (reading, selection, bold and colours); answer the OPEN-QUESTIONS rows.
 2. `?task` in the palette: the pane's contents as context (Szymon's call, OPEN-QUESTIONS). Copilot
    signed in (no Copilot account here; the sign-in screen and its device code work).
