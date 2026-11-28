@@ -6,7 +6,8 @@
 #
 # Layout: the commands in /usr/bin (smarterterm, stctl, stex, stmd, sthost, stlocal); the agent helper,
 # not a command of its own, in /usr/libexec/smarterterm/wta, where smarterterm looks for it; the
-# launcher entry and icon under /usr/share; the licence and notices in /usr/share/doc/smarterterm.
+# launcher entry and icon under /usr/share; the licence and notices in /usr/share/doc/smarterterm,
+# with every Rust crate built into the programs and its licence text (tools/crate-licences.py).
 set -eu
 umask 022
 repo="$(cd "$(dirname "$0")/.." && pwd)"
@@ -64,8 +65,17 @@ doc="$stage/usr/share/doc/smarterterm"
     echo "The agent helper (/usr/libexec/smarterterm/wta) is Microsoft's, modified for Linux:"
     echo
     cat "$repo/vendor/intelligent-terminal/LICENSE"
+    echo
+    echo "-----"
+    echo
+    echo "The Rust crates built into these programs, each with its licence, are listed in"
+    echo "/usr/share/doc/smarterterm/crate-licences.txt.gz."
 } > "$doc/copyright"
 chmod 644 "$doc/copyright"
+# In two steps: a pipe would hide the script's failure from `set -e`.
+python3 -I "$repo/tools/crate-licences.py" > "$doc/crate-licences.txt"
+gzip -9n "$doc/crate-licences.txt"
+chmod 644 "$doc/crate-licences.txt.gz"
 
 size=$(du -sk "$stage/usr" | cut -f1)
 cat > "$stage/DEBIAN/control" <<EOF

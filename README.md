@@ -33,7 +33,9 @@ To have it in the applications menu, `tools/install-local.sh` copies the release
 `~/.local/bin` and a launcher entry and icon into `~/.local/share` (`--uninstall` removes them).
 `tools/build-deb.sh` builds a Debian package from the same programs instead
 (`target/deb/smarterterm_VERSION_ARCH.deb`, installed with `sudo apt install ./target/deb/smarterterm_*.deb`):
-the commands go to `/usr/bin` and the agent helper to `/usr/libexec/smarterterm`.
+the commands go to `/usr/bin` and the agent helper to `/usr/libexec/smarterterm`. Its documentation folder
+carries the licence of every Rust crate built into the programs (`tools/crate-licences.py` lists them, from
+the sources cargo has downloaded).
 
 Keys are Windows Terminal's defaults, and can be changed in the settings file:
 
