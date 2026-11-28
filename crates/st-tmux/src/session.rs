@@ -68,11 +68,15 @@ pub struct Config {
     pub env: Vec<(String, String)>,
     /// Working directory of the client, which a new session's panes start in.
     pub cwd: Option<PathBuf>,
+    /// Called on the client's command before it starts, for what this crate leaves to the
+    /// caller: the embedder uses it so that the tmux server, which the first client forks and
+    /// which outlives the terminal, does not keep the terminal's open files.
+    pub prepare: Option<fn(&mut Command)>,
 }
 
 impl Config {
     pub fn new(server: Server, attach: Attach) -> Self {
-        Config { program: "tmux".into(), server, config_file: None, attach, size: None, env: Vec::new(), cwd: None }
+        Config { program: "tmux".into(), server, config_file: None, attach, size: None, env: Vec::new(), cwd: None, prepare: None }
     }
 
     fn command(&self) -> Command {
@@ -119,6 +123,9 @@ impl Config {
         command.envs(self.env.iter().map(|(key, value)| (key, value)));
         if let Some(cwd) = &self.cwd {
             command.current_dir(cwd);
+        }
+        if let Some(prepare) = self.prepare {
+            prepare(&mut command);
         }
         command
     }

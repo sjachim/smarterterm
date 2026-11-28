@@ -206,6 +206,7 @@ fn server() -> Server {
 /// server is running or tmux is not installed.
 fn sessions() -> Vec<String> {
     let mut command = std::process::Command::new("tmux");
+    st_pty::inherit_only_stdio(&mut command);
     if let Server::Path(path) = server() {
         command.arg("-S").arg(path);
     }
@@ -273,6 +274,7 @@ fn attach_to(tabs: &adw::TabView, settings: &Settings, name: &str) {
     }
     let options = window::options_for(settings, settings.default_profile());
     let mut config = Config::new(server(), Attach::NewOrExisting { name: name.into() });
+    config.prepare = Some(st_pty::inherit_only_stdio);
     let size = client_size(tabs, &options);
     config.size = Some(size);
     match Session::spawn(&config) {

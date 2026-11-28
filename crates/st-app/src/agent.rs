@@ -155,6 +155,8 @@ fn ensure_master(settings: &Settings, wta: &Path, stctl: &Path) -> Result<(Strin
         }
         command.envs(environment(stctl));
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        // Nor hand our open files down to the agents it starts.
+        st_pty::inherit_only_stdio(&mut command);
         // The master must not outlive the terminal, however the terminal ends (a crash or a
         // kill runs no shutdown code). Ask the kernel to send it SIGTERM when we die.
         //

@@ -354,6 +354,8 @@ pub fn launch(sthost: &Path, config: &HostConfig) -> Result<Child> {
     // The host must not hold on to the caller's terminal or directory, nor write to a pipe
     // the caller will close.
     host.current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    // Nor keep the caller's other open files for as long as it runs.
+    st_pty::inherit_only_stdio(&mut host);
     let mut child = host.spawn().with_context(|| format!("starting {}", sthost.display()))?;
 
     let started = Instant::now();

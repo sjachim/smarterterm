@@ -2508,6 +2508,7 @@ name = "st-pty"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "libc",
  "portable-pty",
  "st-core",
 ]

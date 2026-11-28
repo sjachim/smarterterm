@@ -66,6 +66,11 @@ focused_pane() { # the active pane of the tab in view
 screen_has() { st capture-pane ${2:+-t "$2"} -l 400 | grep -qF -- "$1"; }
 events_have() { grep -qF -- "$1" "$work/events.jsonl"; }
 is() { [ "$1" = "$2" ]; }
+# The app is started holding a marker file open without close-on-exec, as libraries in a GTK
+# process leave some of their files; the programs it starts must not get it.
+: > "$work/leak-marker"
+holds_marker() { [ -n "$1" ] && ls -l "/proc/$1/fd" 2>/dev/null | grep -q leak-marker; }
+none_hold_marker() { [ -n "$1" ] && for pid in "$@"; do ! holds_marker "$pid" || return 1; done; }
 red_pixels() { # red_pixels [right]: how many pixels of the window (or of its 16 rightmost columns,
                # where the scrollbar is) are the red of a failed command's mark
     st screenshot -o "$work/red.png" >/dev/null && convert "$work/red.png" -depth 8 txt:- | python3 -I -c "
@@ -93,6 +98,12 @@ JSON
 
 launch() {
     ( unset WAYLAND_DISPLAY ZDOTDIR PYTHONSTARTUP; cd "$work"
+      # What keeps the app off the real desktop is exported on lines of its own, so that a
+      # mistake in the long command below cannot drop it.
+      export DISPLAY=":$n" HOME="$home" XDG_RUNTIME_DIR="$runtime" XDG_CONFIG_HOME="$home/.config"
+      export DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus GDK_BACKEND=x11
+      export SMARTERTERM_TMUX_SOCKET="$work/tmux.sock" SCREENDIR="$work/screens"
+      exec 9<"$work/leak-marker"   # a file the app holds open; see holds_marker
       DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus HOME="$home" SHELL=/bin/bash DISPLAY=":$n" PATH="$work/bin:$PATH" \
       SMARTERTERM_TMUX_SOCKET="$work/tmux.sock" SCREENDIR="$work/screens" OLLAMA_HOST="127.0.0.1:$ollama_port" \
       GDK_BACKEND=x11 GSK_RENDERER=cairo XDG_RUNTIME_DIR="$runtime" XDG_CONFIG_HOME="$home/.config" \
@@ -353,6 +364,8 @@ mkdir -p "$home/proj"
 x type "cd proj" key Return sleep 0.4 type "ls /nonexistent-again" key Return sleep 0.6
 x key ctrl+shift+period sleep 5
 check "Ctrl+Shift+. opens the agent pane" sh -c "'$bin/stctl' --json list-panes | grep -q '\"is_agent_pane\": *true'"
+check "the app was started holding the marker file (for the checks of what it passes on)" holds_marker "$app"
+check "the agent helper and the shells get none of the app's other open files" none_hold_marker $(pgrep -f "wta --master smarterterm-$app") $(pgrep -P "$app" -x bash)
 agent=$(pane_id agent 2>/dev/null)
 x type "hello" key Return sleep 3
 check "the agent answers in the pane" screen_has "MOCK-REPLY" "$agent"
@@ -416,6 +429,7 @@ if command -v tmux >/dev/null; then
     tabs_before=$(count tabs)
     x key ctrl+shift+p sleep 0.5 type "attach to tmux" sleep 0.4 key Return sleep 3
     check "attaching to tmux opens its window as a tab" is "$(count tabs)" $((tabs_before + 1))
+    check "nor does the tmux server, which outlives the window" none_hold_marker "$(tm display-message -p '#{pid}')"
     x type "echo typed-into-tmux" key Return sleep 0.8
     check "typing reaches the tmux pane" sh -c "tmux -S '$work/tmux.sock' capture-pane -p -t %0 | grep -q typed-into-tmux"
     check "and its output is shown" screen_has "typed-into-tmux"
@@ -571,6 +585,7 @@ settings '"keepSessionsRunning": true,'
 sleep 1.5
 x key ctrl+shift+t sleep 2.0 type "MARK=kept; echo hosted-pane" key Return sleep 0.6
 check "with sessions kept running, a new pane runs under a session host" sh -c "'$bin/sthost' list | grep -q attached"
+check "nor does the session host" none_hold_marker $(pgrep -f "^$bin/sthost --id")
 # An image in the hosted pane, to see it again after the window is gone (a pure colour no scheme has).
 convert -size 60x60 xc:lime "$work/lime.png"
 printf '#!/bin/sh\nprintf "\\033]1337;File=inline=1:%%s\\007\\n" "$(base64 -w0 %s)"\n' "$work/lime.png" > "$work/lime.sh"

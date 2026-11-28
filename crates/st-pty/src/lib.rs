@@ -191,8 +191,83 @@ impl Pty {
     }
 }
 
+/// Have `command`'s program inherit only its standard input, output and error.
+///
+/// A program started with [`std::process::Command`] keeps every file descriptor of ours that
+/// lacks the close-on-exec flag, and libraries in a GTK process leave some without it (GVfs's
+/// metadata files, PulseAudio's shared memory, pipes). For a program that outlives us, a tmux
+/// server or a session host, that holds deleted files open for as long as it runs. Programs on
+/// a PTY ([`spawn`]) need none of this: portable-pty closes the rest itself.
+///
+/// The descriptors are marked close-on-exec rather than closed, so the pipe through which the
+/// standard library reports a failed `exec` keeps working.
+pub fn inherit_only_stdio(command: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: the closure runs in the child between fork and exec and makes only
+    // async-signal-safe system calls (close_range, getrlimit, fcntl), allocating nothing.
+    unsafe {
+        command.pre_exec(|| {
+            mark_close_on_exec_from(3);
+            Ok(())
+        });
+    }
+}
+
+fn mark_close_on_exec_from(first: libc::c_int) {
+    // close_range(2), Linux 5.11 and later.
+    let marked = unsafe { libc::syscall(libc::SYS_close_range, first as libc::c_uint, libc::c_uint::MAX, libc::CLOSE_RANGE_CLOEXEC) };
+    if marked == 0 {
+        return;
+    }
+    // An older kernel: each descriptor up to the limit, one by one.
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    let last = if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0 {
+        limit.rlim_cur.min(65_536) as libc::c_int
+    } else {
+        1024
+    };
+    for fd in first..last {
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
+            unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    /// A descriptor of ours without close-on-exec, as a library would leave one.
+    fn leaky_descriptor() -> (std::fs::File, i32) {
+        use std::os::fd::AsRawFd;
+        let file = std::fs::File::open("/dev/null").unwrap();
+        let fd = file.as_raw_fd();
+        unsafe { libc::fcntl(fd, libc::F_SETFD, 0) };
+        (file, fd)
+    }
+
+    fn sees(fd: i32, only_stdio: bool) -> String {
+        let mut command = std::process::Command::new("/bin/sh");
+        command.args(["-c", &format!("[ -e /proc/self/fd/{fd} ] && echo open || echo closed")]);
+        if only_stdio {
+            inherit_only_stdio(&mut command);
+        }
+        String::from_utf8(command.output().unwrap().stdout).unwrap().trim().to_string()
+    }
+
+    #[test]
+    fn a_started_program_gets_only_its_standard_streams() {
+        let (_file, fd) = leaky_descriptor();
+        assert_eq!(sees(fd, false), "open", "the test needs a descriptor that leaks");
+        assert_eq!(sees(fd, true), "closed");
+    }
+
+    #[test]
+    fn a_program_that_cannot_be_started_is_still_an_error() {
+        let mut command = std::process::Command::new("/nonexistent/program");
+        inherit_only_stdio(&mut command);
+        assert_eq!(command.spawn().unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    }
     use super::*;
     use st_core::{Color, Emulator, GridSize};
 
