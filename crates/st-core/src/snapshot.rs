@@ -24,7 +24,8 @@
 //! **What it loses**, because the engine does not let it be read or because nothing was done
 //! about it yet:
 //!
-//! - **Images.** The cells they covered come back empty.
+//! - **Images** over a budget, and kitty's list of images by id: see `snapshot_images`, which
+//!   carries the images in a string at the end that [`Emulator::feed_snapshot`] reads.
 //! - **The normal screen and its history while a full-screen program is showing** (the engine
 //!   only shows the screen that is active). The session host sends a second snapshot when the
 //!   program leaves the alternate screen.
@@ -387,10 +388,12 @@ impl Emulator {
         // Written like a program would print them: the rows of history scroll off the top of
         // the reading emulator's screen into its own history.
         let mut continued = false;
+        let mut images = crate::snapshot_images::Collector::default();
         screen.for_each_phys_line(|row, line| {
             if row < first {
                 return;
             }
+            images.row(row - first, line, cols);
             let mut end = written_width(line, cols);
             // (A screen of one row has no row to open below; its wrap marks are not kept.)
             let mut continues = line.last_cell_was_wrapped() && row + 1 < total && rows > 1;
@@ -525,6 +528,9 @@ impl Emulator {
             out.push_str("\x1b\\");
         }
 
+        // Last, so that a reader puts the images on cells that are all there by then.
+        images.finish(total - first, out);
+
         Snapshot { rows, cols, history_rows, alt_screen, cursor: self.cursor(), bytes: replay.out.into_bytes() }
     }
 }
@@ -541,7 +547,7 @@ mod tests {
     /// A new emulator of the snapshot's size that has read it.
     fn rebuilt(snapshot: &Snapshot) -> Emulator {
         let mut copy = emu(snapshot.rows, snapshot.cols);
-        copy.feed(&snapshot.bytes);
+        copy.feed_snapshot(&snapshot.bytes);
         copy
     }
 
@@ -872,19 +878,101 @@ mod tests {
         assert_eq!(used.scrollback_len(), 0);
     }
 
+    const PNG_1X1: &str =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+    /// Every image part on every row, history included, as text: where, which part of which
+    /// pixels, padding, layer and ids. The pixels are compared rather than the engine's id of
+    /// the image, which for a file kept as it was sent is the hash of the file.
+    fn image_views(e: &Emulator) -> Vec<String> {
+        let mut views = Vec::new();
+        e.term.screen().for_each_phys_line(|row, line| {
+            for cell in line.visible_cells() {
+                for part in cell.attrs().images().unwrap_or_default() {
+                    let decoded = part.image_data().data().clone().decode();
+                    let pixels = match decoded {
+                        wezterm_term::image::ImageDataType::Rgba8 { data, .. } => {
+                            wezterm_term::image::ImageDataType::hash_bytes(&data)[..4].to_vec()
+                        }
+                        other => panic!("not an image: {other:?}"),
+                    };
+                    views.push(format!(
+                        "{row}:{} {:?}-{:?} z{} {:?} {:?}/{:?} {pixels:02x?}",
+                        cell.cell_index(),
+                        part.top_left(),
+                        part.bottom_right(),
+                        part.z_index(),
+                        part.padding(),
+                        part.image_id(),
+                        part.placement_id(),
+                    ));
+                }
+            }
+        });
+        views
+    }
+
     #[test]
-    fn images_are_left_out() {
-        const PNG_1X1: &str =
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+    fn images_come_along() {
         let mut host = emu(6, 20);
         host.feed(format!("before\r\n\x1b]1337;File=inline=1;width=4;height=2:{PNG_1X1}\x07after").as_bytes());
         assert!(host.cell(0, 1).unwrap().images > 0);
         let copy = rebuilt(&host.snapshot(100));
-        let images = (0..6).flat_map(|y| (0..20).map(move |x| (x, y))).filter(|&(x, y)| copy.cell(x, y).is_some_and(|c| c.images > 0));
-        assert_eq!(images.count(), 0, "known loss: the cells an image covered come back empty");
+        assert_eq!(image_views(&copy), image_views(&host));
+        assert_eq!(image_views(&copy).len(), 8, "a 4x2-cell image covers 8 cells");
         // The text around it and the cursor are where they were.
         assert_eq!(copy.row_text(0), "before");
         assert_eq!(copy.cursor(), host.cursor());
+        assert_same(&host, &copy);
+    }
+
+    #[test]
+    fn images_in_the_history_and_half_scrolled_off_come_along() {
+        let mut host = emu(4, 20);
+        // 3 rows high: after the scrolling, its top row is in the history and the rest on screen.
+        host.feed(format!("\x1b]1337;File=inline=1;width=5;height=3:{PNG_1X1}\x07\r\none\r\ntwo\r\nthree").as_bytes());
+        assert!(host.scrollback_len() > 0);
+        let copy = rebuilt(&host.snapshot(100));
+        assert_eq!(image_views(&copy), image_views(&host));
+        assert_eq!(image_views(&copy).len(), 15);
+        // With less history than the image needs, the part that would be in it is left out.
+        let short = rebuilt(&host.snapshot(0));
+        let kept = image_views(&short).len();
+        assert!(kept > 0 && kept < 15, "{kept} cells");
+    }
+
+    #[test]
+    fn kitty_placements_keep_their_layer_offset_and_ids() {
+        let mut host = emu(6, 20);
+        // Under the text (z=-1), 3 by 2 cells, 2 pixels in from the cell's corner, ids 7 and 9.
+        host.feed(format!("text\r\n\x1b_Ga=T,f=100,i=7,p=9,z=-1,X=2,Y=2,c=3,r=2;{PNG_1X1}\x1b\\over").as_bytes());
+        let views = image_views(&host);
+        assert_eq!(views.len(), 6);
+        assert!(views[0].contains("z-1") && views[0].contains("Some(7)/Some(9)"), "{}", views[0]);
+        let copy = rebuilt(&host.snapshot(100));
+        assert_eq!(image_views(&copy), views);
+        assert_same(&host, &copy);
+    }
+
+    #[test]
+    fn a_reader_that_knows_no_images_shows_the_rest_as_before() {
+        let mut host = emu(6, 20);
+        host.feed(format!("before\r\n\x1b]1337;File=inline=1;width=4;height=2:{PNG_1X1}\x07after").as_bytes());
+        let snapshot = host.snapshot(100);
+        let mut plain = emu(6, 20);
+        plain.feed(&snapshot.bytes);
+        assert!(image_views(&plain).is_empty());
+        assert_eq!(plain.row_text(0), "before");
+        assert_eq!(plain.cursor(), host.cursor());
+        assert_eq!(plain.title(), host.title());
+    }
+
+    #[test]
+    fn a_snapshot_without_images_has_no_image_string() {
+        let mut host = emu(6, 20);
+        host.feed(b"just text");
+        let bytes = host.snapshot(100).bytes;
+        assert!(!bytes.windows(crate::snapshot_images::PREFIX.len()).any(|w| w == crate::snapshot_images::PREFIX));
     }
 
     #[test]

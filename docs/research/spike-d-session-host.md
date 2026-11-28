@@ -429,6 +429,9 @@ reachable through it.
 6. **Bell, notifications and clipboard writes while detached** are dropped. Should the host keep
    the last notification, or a "something happened" flag in `SessionInfo`, for the sidebar?
 7. **Images** after attaching: worth the work (kitty-protocol re-send), or acceptable to lose?
+   *Done 2026-11-28, without the kitty protocol:* it places whole images at the cursor in the reader's
+   cell size and cannot reach the history, so the snapshot ends with a private APC string carrying
+   each cell's exact image part (`st-core/src/snapshot_images.rs`).
 8. **The wrap guess**: carry a small patch to `wezterm-term` for an accessor, track it in
    `st-core`, or live with it?
 9. **`termwiz` is now a direct dependency of `st-core`** (for one type name). The rule says only

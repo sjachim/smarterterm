@@ -20,6 +20,7 @@ pub mod control_mode;
 mod commands;
 mod search;
 mod snapshot;
+mod snapshot_images;
 
 pub use commands::{CommandBlock, FailedCommand};
 pub use search::{Match, SEARCH_MATCH_LIMIT, SearchError, SearchQuery};

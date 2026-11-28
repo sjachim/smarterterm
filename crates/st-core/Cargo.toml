@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 # The engine's clipboard interface returns anyhow's result type.
 anyhow.workspace = true
+# The images a snapshot carries travel as base64 inside an APC string.
+base64.workspace = true
 regex.workspace = true
 # Only for the type of the keyboard encoding, which wezterm-term returns but does not re-export.
 termwiz.workspace = true

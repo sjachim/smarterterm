@@ -571,12 +571,19 @@ settings '"keepSessionsRunning": true,'
 sleep 1.5
 x key ctrl+shift+t sleep 2.0 type "MARK=kept; echo hosted-pane" key Return sleep 0.6
 check "with sessions kept running, a new pane runs under a session host" sh -c "'$bin/sthost' list | grep -q attached"
+# An image in the hosted pane, to see it again after the window is gone (a pure colour no scheme has).
+convert -size 60x60 xc:lime "$work/lime.png"
+printf '#!/bin/sh\nprintf "\\033]1337;File=inline=1:%%s\\007\\n" "$(base64 -w0 %s)"\n' "$work/lime.png" > "$work/lime.sh"
+chmod +x "$work/lime.sh"
+x type "$work/lime.sh" key Return sleep 0.8
 x key alt+F4 sleep 2.5
 check "closing the window leaves its program running" sh -c "'$bin/sthost' list | grep -q detached"
 launch
 x type "echo mark-is-\$MARK" key Return sleep 0.8
 check "the next window is attached to the same shell" screen_has "mark-is-kept"
 check "and shows what it had printed" screen_has "hosted-pane"
+DISPLAY=":$n" import -window root -crop 900x560+0+0 +repage "$shots/hosted-image.png" 2>/dev/null
+check "and the image it showed" sh -c "[ \$(convert '$shots/hosted-image.png' -depth 8 txt:- | grep -c '(0,255,0)') -gt 1000 ]"
 attached() { "$bin/sthost" list | grep -c attached; }
 before=$(attached)
 x key ctrl+shift+w sleep 1.5

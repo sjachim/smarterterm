@@ -528,7 +528,7 @@ NOTICE file ship with binaries.
 | tiny-skia, tiny-skia-path / ab_glyph, ab_glyph_rasterizer, owned_ttf_parser / ttf-parser | 0.11.4 / 0.2.32, 0.1.10, 0.25.1 / 0.25.1 | BSD-3-Clause / Apache-2.0 / MIT OR Apache-2.0 (RaTeX's rasteriser and glyph outlines) |
 | fontdb, fontconfig-parser / system-fonts, sys-locale, memmap2, roxmltree | 0.23.0, 0.5.8 / 0.1.2, 0.3.2, 0.9.12, 0.20.0 | MIT / MIT OR Apache-2.0 (RaTeX's search for a system font for characters the KaTeX fonts lack) |
 | fancy-regex, phf (with phf_macros, phf_generator, phf_shared), strict-num, core_maths / regex, regex-lite, fastrand, web-sys / arrayref / slotmap | 0.20.2, 0.13.1, 0.1.1, 0.1.1 / 1.13.2, 0.1.9, 2.5.0, 0.3.107 / 0.3.9 / 1.1.1 | MIT / MIT OR Apache-2.0 / BSD-2-Clause / Zlib (the rest of what RaTeX brings in) |
-| png / base64 / nix | 0.17.16 / 0.22.1 / 0.29.0 | MIT OR Apache-2.0 / MIT OR Apache-2.0 / MIT (`st-rich` decodes RaTeX's PNG; `stex` encodes PNG and base64 and talks to the terminal) |
+| png / base64 / nix | 0.17.16 / 0.22.1 / 0.29.0 | MIT OR Apache-2.0 / MIT OR Apache-2.0 / MIT (`st-rich` decodes RaTeX's PNG; `stex` encodes PNG and base64 and talks to the terminal; `st-core` carries a snapshot's images in base64) |
 | libadwaita (bindings) / async-channel / shell-words / serde / serde_json | 0.9.2 / 2.5.0 / 1.1.1 / 1.0 / 1.0 | MIT; the rest MIT OR Apache-2.0 |
 | genai / rig-core / async-openai | 0.7.5 / 0.47.0 / 0.43.0 | MIT OR Apache-2.0 / MIT / MIT |
 | oo7 | 0.7.3 | MIT |

@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session -p stlocal && tools/build-wta.sh --
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 118 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 125 checks
 tools/a11y-check.sh                      # what a screen reader reads, on a private display and bus
 ```
 
@@ -425,7 +425,8 @@ one. Programs no window shows (from a window whose layout was not kept, say) are
 sidebar under "In the background", and one chosen there opens in a new tab. A pane whose session
 another window took says so and waits for Enter. SIGTERM, SIGINT or SIGHUP to a host ends its
 program and removes its socket. A kept tab whose programs run under session hosts is simply let
-go when closed, and shows up among these background sessions. Inline images are not carried over, and a program that leaves the alternate screen after a
+go when closed, and shows up among these background sessions. Inline images come back with the text
+(up to 32 MiB of them per pane), and a program that leaves the alternate screen after a
 re-attach gets its normal screen back without the history from before.
 
 Keys read so far: `defaultProfile`, `firstWindowPreference`, `keepSessionsRunning`; per profile `name`, `guid`, `commandline`, `startingDirectory`,

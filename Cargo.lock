@@ -2475,6 +2475,7 @@ name = "st-core"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "base64",
  "regex",
  "termwiz",
  "wezterm-input-types",

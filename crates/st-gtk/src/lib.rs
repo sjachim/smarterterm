@@ -755,7 +755,7 @@ impl TerminalView {
         let (own_rows, own_cols) = imp.grid.get();
         if let Some(session) = imp.session.borrow_mut().as_mut() {
             session.emulator.resize(grid_size(rows, cols, m));
-            session.emulator.feed(bytes);
+            session.emulator.feed_snapshot(bytes);
             session.emulator.take_shell_marks();
             session.emulator.take_requests();
             session.emulator.resize(grid_size(own_rows, own_cols, m));
