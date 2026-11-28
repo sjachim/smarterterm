@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session -p stlocal && tools/build-wta.sh --
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 147 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 154 checks
 tools/a11y-check.sh                      # what a screen reader reads, on a private display and bus
 ```
 
@@ -377,6 +377,22 @@ destination. With `-F` (a configuration file of its own) or sharing options of y
 
 `stctl split-pane` beside a pane on a host opens on that host as well; with `-p PROFILE` or
 `-c COMMAND` it opens what it names.
+
+### Sessions that outlive the connection
+
+A shell at the end of `ssh` ends when the connection does. "Attach to tmux on this host" (command
+palette, main menu; `Terminal.AttachTmuxOnHost` for a key of your own) keeps the work on the
+host instead: from a pane on a host it opens a tab that runs `tmux -CC new-session -A -s smarterterm`
+there, over the host's shared connection, and the session shows as tabs and panes of the window
+exactly as a local one does (see [tmux](#tmux)). The programs run in tmux on the host. When the
+connection is lost, or the lid is closed, the session's tabs go and the tab that held the
+connection says what `ssh` said; the same command, from that tab or any pane on the host,
+attaches again, in place of that tab, and the session's tabs are back with what they showed. Asked for while the session is
+already shown, it only goes to it. Escape in the connection's tab detaches on purpose.
+
+It needs tmux on the host and nothing of ours. A host whose SSH configuration gives it a
+`RemoteCommand` cannot be asked to run tmux this way, and with `"tmuxControlMode": false` the
+command is off.
 
 Limits: a profile you write yourself (`"commandline": "ssh build"`) is run as written, without
 connection sharing, and a split from it is a local shell. A login shell on the host that reads

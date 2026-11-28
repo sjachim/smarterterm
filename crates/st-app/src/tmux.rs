@@ -44,6 +44,9 @@ const HISTORY: u32 = 2000;
 const SESSION: &str = "smarterterm";
 
 thread_local! {
+    /// The panes opened by "Attach to tmux on this host", each with the host it is for: a
+    /// session already shown, or still on its way, is not attached to a second time.
+    static HOST_GATEWAYS: RefCell<Vec<(glib::WeakRef<TerminalView>, String)>> = const { RefCell::new(Vec::new()) };
     /// The tmux clients this process shows sessions through, by an id of ours: one per session
     /// in tabs (several may be shown at once, in one window or several).
     static CLIENTS: RefCell<HashMap<ClientId, Client>> = RefCell::new(HashMap::new());
@@ -280,6 +283,74 @@ fn attach_to(tabs: &adw::TabView, settings: &Settings, name: &str) {
     match Session::spawn(&config) {
         Ok(session) => start(tabs, options, session, size, None, Some(name)),
         Err(err) => say(tabs, &format!("tmux could not be started: {err}")),
+    }
+}
+
+/// What runs on a host to show its session here: tmux as a control-mode client, attached to
+/// our session there, which is made if the host has none.
+fn remote_client() -> String {
+    format!("tmux -CC new-session -A -s {SESSION}")
+}
+
+/// Show the tmux session on the SSH host of `pane` as tabs: a new tab runs `tmux -CC` there
+/// at the end of `ssh -t`, over the connection the host's panes share, and becomes the
+/// session's gateway as a `tmux -CC` typed by hand does. The programs run in tmux on the host,
+/// so they outlive the connection; attaching again brings their tabs back.
+pub fn attach_on_host(tabs: &adw::TabView, settings: &Settings, pane: Option<&TerminalView>) {
+    let Some(pane) = pane else { return };
+    if owns(pane) {
+        return say(tabs, "This tab already shows a tmux session.");
+    }
+    let Some(profile) = window::host_profile_of(settings, pane) else {
+        return say(tabs, "Attach to tmux on this host: this pane is not on an SSH host. Open one from an \"SSH - host\" profile first.");
+    };
+    let Some(host) = profile.ssh.as_ref() else { return };
+    if !settings.tmux_control_mode {
+        return say(tabs, "tmux sessions as tabs are turned off (\"tmuxControlMode\": false).");
+    }
+    // The gateway of this host, if it is still there and its ssh still runs: go to it. One
+    // whose ssh has ended (the connection broke) is left behind by the new one, and closed.
+    let (known, ended) = HOST_GATEWAYS.with_borrow_mut(|gateways| {
+        let mut ended = Vec::new();
+        gateways.retain(|(gateway, name)| match gateway.upgrade().filter(|gateway| panes::root_of(gateway).is_some()) {
+            Some(gateway) if gateway.exit_code().is_some() => {
+                if *name == host.name {
+                    ended.push(gateway);
+                }
+                false
+            }
+            Some(_) => true,
+            None => false,
+        });
+        (gateways.iter().find(|(_, name)| *name == host.name).and_then(|(gateway, _)| gateway.upgrade()), ended)
+    });
+    if let Some(gateway) = known {
+        let shown = CLIENTS.with_borrow(|clients| {
+            let client = clients.values().find(|client| client.gateway.as_ref().and_then(|g| g.upgrade()).as_ref() == Some(&gateway))?;
+            Some((client.tabs.upgrade()?, client.windows.values().next()?.clone()))
+        });
+        // Its session's first tab; while it is still logging in, the gateway's own.
+        let (tabs_of, root) = shown.map_or_else(|| (tabs.clone(), panes::root_of(&gateway)), |(tabs_of, root)| (tabs_of, Some(root)));
+        if let Some(page) = root.and_then(|root| window::page_of(&tabs_of, &root)) {
+            tabs_of.set_selected_page(&page);
+        }
+        return;
+    }
+    let Some(arguments) = crate::ssh::arguments_running(host, &remote_client()) else {
+        return say(tabs, &format!("The SSH configuration already gives {} a RemoteCommand, so tmux cannot be started there from here.", host.name));
+    };
+    let Some((program, _)) = profile.command() else { return };
+    let mut command = st_pty::Command::new(program).args(arguments);
+    command.cwd = pane.working_directory().or_else(|| profile.starting_directory.clone());
+    let command = window::with_control_socket(command);
+    let title = format!("tmux on {}", host.name);
+    match window::open_tab(tabs, &command, &window::options_for(settings, profile), Some(&title), false) {
+        Some(gateway) => HOST_GATEWAYS.with_borrow_mut(|gateways| gateways.push((gateway.downgrade(), host.name.clone()))),
+        None => return say(tabs, "ssh could not be started."),
+    }
+    // What the ended ones said (why the connection closed) has been seen by whoever asks again.
+    for gateway in ended {
+        window::close_pane(tabs, &gateway);
     }
 }
 

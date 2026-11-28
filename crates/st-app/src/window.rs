@@ -1708,6 +1708,7 @@ fn carry_out(ctx: &Ctx, action: Action) -> bool {
             }
         }
         Action::AttachTmux => crate::tmux::attach(tabs, settings),
+        Action::AttachTmuxOnHost => crate::tmux::attach_on_host(tabs, settings, pane.as_ref()),
         Action::AttachScreen => crate::screen::attach(tabs, settings),
         Action::ClosePane => match pane {
             Some(pane) => close_pane(tabs, &pane),
@@ -1841,6 +1842,7 @@ fn main_menu() -> gio::Menu {
     item(&sessions, "Keep Tab Running in the Background", Action::ToggleKeepRunning);
     item(&sessions, "Close Background Tabs", Action::CloseBackgroundTabs);
     item(&sessions, "Attach to tmux", Action::AttachTmux);
+    item(&sessions, "Attach to tmux on This Host", Action::AttachTmuxOnHost);
     item(&sessions, "Attach to screen", Action::AttachScreen);
     menu.append_section(None, &sessions);
     let settings = gio::Menu::new();

@@ -64,8 +64,8 @@ Rust comes from rustup (`~/.cargo/bin`; run `. ~/.cargo/env` in a shell that pre
   The app runs the release build of the helper when there is one, so after changing the helper
   rebuild with `--release` before testing through the app.
 - `tools/gui-smoke.sh [display]` — the whole app on a private Xvfb display, driven with synthetic
-  keys and mouse (`tools/xtest.py`) and checked through `stctl`: 147 checks from typing to the agent
-  pane (a mock agent, and `stlocal` with a stand-in for Ollama), tmux tabs, SSH host profiles (a stand-in `ssh`), layout restore and hosted sessions. Run it after any change to `st-gtk` or `st-app`
+  keys and mouse (`tools/xtest.py`) and checked through `stctl`: 154 checks from typing to the agent
+  pane (a mock agent, and `stlocal` with a stand-in for Ollama), tmux tabs, SSH host profiles and tmux on a host (a stand-in `ssh`), layout restore and hosted sessions. Run it after any change to `st-gtk` or `st-app`
   (`cargo build --workspace` first, and `cargo build -p st-session --example take` for its takeover
   check: `cargo test` does not rebuild the binaries).
 - `tools/a11y-check.sh [display]` — what a screen reader reads, sees selected and is told of the text's look (AT-SPI, 18 checks), on a private Xvfb display inside a private

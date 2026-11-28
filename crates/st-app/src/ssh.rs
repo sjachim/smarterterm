@@ -94,12 +94,25 @@ pub fn arguments(host: &SshHost, remote_dir: Option<&Path>) -> Vec<String> {
     arguments_with(host, remote_dir, control_dir.as_deref())
 }
 
+/// The arguments for `ssh` to run `command` in a terminal on `host`, over the connection the
+/// host's panes share. `None` for a host whose configuration gives it a `RemoteCommand`:
+/// `ssh` refuses a second command.
+pub fn arguments_running(host: &SshHost, command: &str) -> Option<Vec<String>> {
+    let control_dir = if host.own_sharing { None } else { control_dir() };
+    (!host.remote_command).then(|| assemble(host, Some(command.into()), control_dir.as_deref()))
+}
+
 fn arguments_with(host: &SshHost, remote_dir: Option<&Path>, control_dir: Option<&Path>) -> Vec<String> {
+    // A host with a RemoteCommand of its own takes no command from us.
+    let command = remote_dir.filter(|_| !host.remote_command).and_then(remote_shell_in);
+    assemble(host, command, control_dir)
+}
+
+/// `ssh`'s arguments in their order: sharing, the user's own options, the host, the command.
+fn assemble(host: &SshHost, command: Option<String>, control_dir: Option<&Path>) -> Vec<String> {
     let mut arguments = control_dir.map(sharing_options).unwrap_or_default();
     // What a command line written by hand asks for (a port, a key) holds for every pane.
     arguments.extend(host.options.iter().cloned());
-    // A host with a RemoteCommand of its own takes no command from us.
-    let command = remote_dir.filter(|_| !host.remote_command).and_then(remote_shell_in);
     if command.is_some() {
         // A command would otherwise run without a terminal.
         arguments.push("-t".into());
@@ -148,6 +161,18 @@ mod tests {
         // The host's own RemoteCommand and a command of ours cannot both be given.
         let mux = SshHost { remote_command: true, ..host("mux") };
         assert_eq!(arguments_with(&mux, Some(Path::new("/srv")), None), ["mux"]);
+    }
+
+    #[test]
+    fn a_command_on_a_host_runs_in_a_terminal_over_the_shared_connection() {
+        let hand = SshHost { options: vec!["-p".into(), "2222".into()], ..host("me@box") };
+        let dir = Path::new("/run/x");
+        assert_eq!(assemble(&hand, Some("tmux -CC new -A -s work".into()), Some(dir))[6..], ["-p", "2222", "-t", "me@box", "tmux -CC new -A -s work"]);
+        // Where the configuration already runs a command there, ours cannot be given.
+        let mux = SshHost { remote_command: true, ..host("mux") };
+        assert_eq!(arguments_running(&mux, "tmux -CC new"), None);
+        let own = SshHost { own_sharing: true, ..host("own") };
+        assert_eq!(arguments_running(&own, "tmux -CC new").unwrap(), ["-t", "own", "tmux -CC new"]);
     }
 
     #[test]

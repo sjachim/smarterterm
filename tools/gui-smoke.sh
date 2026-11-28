@@ -45,14 +45,27 @@ printf '#!/bin/sh\nexit 0\n' > "$work/bin/ollama"
 chmod +x "$work/bin/ollama"
 ollama_port=$((20000 + n))
 # A stand-in for ssh: it writes down what it was given (one line per run, each argument between
-# angle brackets) and is a shell on this machine. No connection is made to anywhere.
-printf '#!/bin/sh\nfor a in "$@"; do printf "<%%s>" "$a"; done >> "%s"\necho >> "%s"\nexec /bin/bash --noprofile\n' "$work/ssh.log" "$work/ssh.log" > "$work/bin/ssh"
+# angle brackets) and is a shell on this machine. No connection is made to anywhere. Asked to
+# run tmux as a control-mode client "on the host", it runs it here on a server of this run's own.
+cat > "$work/bin/ssh" <<SSH
+#!/bin/sh
+for a in "\$@"; do printf "<%s>" "\$a"; done >> "$work/ssh.log"
+echo >> "$work/ssh.log"
+for last in "\$@"; do :; done
+case "\$last" in
+    "tmux -CC "*) exec tmux -S "$work/remote.sock" \${last#tmux } ;;
+esac
+exec /bin/bash --noprofile
+SSH
 chmod +x "$work/bin/ssh"
 
 failed=0; passed=0
 check() { # check NAME COMMAND...: passes if the command succeeds
     local name=$1; shift
-    if "$@" >/dev/null 2>&1; then passed=$((passed + 1)); echo "ok    $name"; else failed=$((failed + 1)); echo "FAIL  $name"; fi
+    if "$@" >/dev/null 2>&1; then passed=$((passed + 1)); echo "ok    $name"; return; fi
+    failed=$((failed + 1)); echo "FAIL  $name"
+    # A comparison that failed says what it found.
+    if [ "$1" = is ]; then echo "      found:    $2"; echo "      expected: $3"; fi
 }
 count() { # count KIND: number of panes or tabs
     st --json "list-$1" | python3 -I -c "import sys,json; d=json.load(sys.stdin); print(len(d['$1'] if isinstance(d,dict) else d))"
@@ -66,6 +79,9 @@ pane_id() { # pane_id shell|agent [index]
 focused_pane() { # the active pane of the tab in view
     local tab; tab=$(st --json list-tabs | python3 -I -c "import sys,json; d=json.load(sys.stdin); d=d['tabs'] if isinstance(d,dict) else d; print([t['tab_id'] for t in d if t['is_active']][0])")
     st --json list-panes | python3 -I -c "import sys,json; p=[p for p in json.load(sys.stdin)['panes'] if str(p['tab_id'])=='$tab' and not p['is_agent_pane']]; print(([q for q in p if q['is_active']] or p)[0]['session_id'])"
+}
+pane_ids() { # the panes that are not agent panes, by id
+    st --json list-panes | python3 -I -c "import sys,json; print(' '.join(p['session_id'] for p in json.load(sys.stdin)['panes'] if not p['is_agent_pane']))"
 }
 profile_of() { # profile_of PANE: the name of the profile the pane runs
     st --json list-panes | python3 -I -c "import sys,json; print([p['profile'] for p in json.load(sys.stdin)['panes'] if p['session_id']=='$1'][0])"
@@ -128,6 +144,7 @@ cleanup() {
     done
     # Only ever the server on our own socket, and screens in our own directory.
     [ -S "$work/tmux.sock" ] && tmux -S "$work/tmux.sock" kill-server 2>/dev/null
+    [ -S "$work/remote.sock" ] && tmux -S "$work/remote.sock" kill-server 2>/dev/null
     for screen in $(SCREENDIR="$work/screens" screen -ls 2>/dev/null | awk '/^\t/ { print $1 }'); do
         SCREENDIR="$work/screens" screen -S "$screen" -X quit 2>/dev/null
     done
@@ -569,14 +586,46 @@ st split-pane -t "$own" -p Bash >/dev/null; sleep 1.2
 check "and the profile it names, when it names one" is "$(wc -l < "$work/ssh.log")/$(profile_of "$(focused_pane)")" "5/Bash"
 st kill-pane -t "$(focused_pane)" >/dev/null; st kill-pane -t "$by_ctl" >/dev/null; sleep 0.8
 # A profile whose own command line is ssh to a host is a host too, with the options it gives.
+panes_before_hand=$(pane_ids)
 st new-tab -p "Hand box" >/dev/null; sleep 1.5
 check "a profile written by hand as ssh to a host shares one connection too" is "$(sed -n 6p "$work/ssh.log")" "$sharing<-p><2222><me@handbox>"
 x key alt+shift+plus sleep 1.2
 check "and a split from its pane opens there, with the options it was given" is "$(sed -n 7p "$work/ssh.log")" "$sharing<-p><2222><me@handbox>"
-x key ctrl+shift+w sleep 0.8 key ctrl+shift+w sleep 0.8
+ssh_runs=7
+if command -v tmux >/dev/null; then
+    # The session on the host: tmux there, as a control-mode client at the end of ssh -t.
+    rt() { tmux -S "$work/remote.sock" "$@"; }
+    tabs_now=$(count tabs)
+    x key ctrl+shift+p sleep 0.5 type "attach to tmux on this host" sleep 0.4 key Return sleep 4
+    check "Attach to tmux on this host runs tmux there, over the host's connection" \
+        is "$(sed -n 8p "$work/ssh.log")" "$sharing<-p><2222><-t><me@handbox><tmux -CC new-session -A -s smarterterm>"
+    check "and its session is a tab beside the one that holds the connection" is "$(count tabs)/$(rt list-clients | wc -l)" "$((tabs_now + 2))/1"
+    x type "echo on-remote-tmux" key Return sleep 1
+    check "typing reaches the session on the host" sh -c "tmux -S '$work/remote.sock' capture-pane -p -t smarterterm | grep -q '^on-remote-tmux'"
+    # Asked for again from a pane on the host, the session already shown is gone to.
+    x key ctrl+Page_Up sleep 0.4 key ctrl+Page_Up sleep 0.6
+    x key ctrl+shift+p sleep 0.5 type "attach to tmux on this host" sleep 0.4 key Return sleep 1.5
+    check "a session already shown is not attached to twice" is "$(count tabs)/$(wc -l < "$work/ssh.log")/$(rt list-clients | wc -l)" "$((tabs_now + 2))/8/1"
+    # The connection breaks: the client there dies without a word. The session stays on the host.
+    kill -9 "$(rt list-clients -F '#{client_pid}')"; sleep 2.5
+    check "when the connection breaks, the session's tab goes and the session stays on the host" \
+        is "$(count tabs)/$(rt list-clients | wc -l)/$(rt ls | grep -c '^smarterterm:')" "$((tabs_now + 1))/0/1"
+    x key ctrl+shift+p sleep 0.5 type "attach to tmux on this host" sleep 0.4 key Return sleep 4
+    check "attaching again runs tmux there once more, in place of the tab whose connection ended" \
+        is "$(count tabs)/$(wc -l < "$work/ssh.log")/$(rt list-clients | wc -l)" "$((tabs_now + 2))/9/1"
+    check "with what it showed" screen_has "on-remote-tmux"
+    rt kill-server; sleep 2
+    ssh_runs=9
+fi
+# What was opened for "Hand box" is closed by name, wherever the keyboard is by now.
+for pane in $(pane_ids); do
+    case " $panes_before_hand " in *" $pane "*) ;; *) st kill-pane -t "$pane" >/dev/null 2>&1 ;; esac
+done
+sleep 1
+st focus-pane -t "$own" >/dev/null; sleep 0.6
 # The four panes on "hosts" are closed from the keyboard, the last tab first.
 x key ctrl+shift+w sleep 0.8 key ctrl+shift+w sleep 0.8 key ctrl+shift+w sleep 0.8 key ctrl+shift+w sleep 0.8
-check "closing them leaves the tabs there were" is "$(count tabs)/$(wc -l < "$work/ssh.log")" "$tabs_before/7"
+check "closing them leaves the tabs there were" is "$(count tabs)/$(wc -l < "$work/ssh.log")" "$tabs_before/$ssh_runs"
 settings '"disabledProfileSources": ["Windows.Terminal.SSH"],'
 sleep 1.5
 check "disabledProfileSources turns the SSH profiles off" sh -c "'$bin/stctl' list-profiles > '$work/profiles' && grep -q Bash '$work/profiles' && ! grep -q 'SSH - ' '$work/profiles'"

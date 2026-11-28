@@ -25,7 +25,7 @@ and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode; also f
 pane, locally or over `ssh -t`) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-470 tests, the 147 checks of `tools/gui-smoke.sh` and the 18 of `tools/a11y-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
+471 tests, the 154 checks of `tools/gui-smoke.sh` and the 18 of `tools/a11y-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -45,10 +45,10 @@ What is left after 2026-11-28 (done items are under "Done (recent)"):
    Orca on the terminal (reading, selection, bold and colours); answer the OPEN-QUESTIONS rows.
 2. `?task` in the palette: the pane's contents as context (Szymon's call, OPEN-QUESTIONS). Copilot
    signed in (no Copilot account here; the sign-in screen and its device code work).
-3. M8, what is left: sessions on a host that survive a disconnect. Two ways: a remote `sthost`
-   (WezTerm's mux-server idea; needs our program on the host, for its architecture), or tmux on
-   the host through `ssh -t HOST tmux -CC new -A` (works today when typed; could be offered as
-   "Attach to tmux on this host" with nothing to install). Not started: Szymon's call.
+3. M8, what is left: Szymon trying "Attach to tmux on this host" on a real machine (none of
+   `pidp11`, `pve`, `fidopi` has tmux installed: `sudo apt install tmux` there is his to do). Ideas
+   not started: a profile setting that opens a host's profile in its tmux session every time;
+   our own remote helper (`sthost` on the host) for hosts without tmux.
 4. M10: text extents for screen readers once the baseline is GTK 4.16; a maintainer for the package.
 5. M7: a built-in agent's cloud back ends (needs API keys: not for an unattended run).
 6. Agent pane: `stctl agent-hook` (only for `agentSessionManagement`, off by default; waits for the
@@ -137,6 +137,15 @@ What is left after 2026-11-28 (done items are under "Done (recent)"):
 - 2026-11-23 Rust installed with rustup (stable 1.100) at Szymon's approval; apt's newest is 1.89.
 
 ## Gotchas
+- Tests with private directories deep under a scratch folder hit socket-path limits (about 107
+  bytes): the control socket ("path must be shorter than SUN_LEN"), ssh's `ControlPath`, and tmux,
+  which resolves a symlinked `TMUX_TMPDIR` to its long real path. Use a short real directory.
+- `pgrep -f PATTERN` in a clean-up line matches the shell running that line (the pattern is in its
+  own command line) and `kill` then ends the script. List with `ps` and filter, or kill by PID.
+- OpenSSH's client reads `~/.ssh` of the account (passwd), not of `$HOME`: a test with a private
+  `HOME` still reads the real `~/.ssh/config`. Give test hosts everything as options
+  (`-i`, `-o UserKnownHostsFile=…`, `-o IdentityAgent=none`), never `-F` (a `-F` profile gets no
+  sharing and no command of ours).
 - **A line added inside a multi-line command in `tools/gui-smoke.sh`** (2026-11-28): `exec 9<file`
   put between the continued `VAR=… \` lines of `launch` ended the assignments there, so the app
   started with the session's own `DISPLAY`, `HOME` and D-Bus: one window on the real desktop for a
@@ -321,6 +330,19 @@ What is left after 2026-11-28 (done items are under "Done (recent)"):
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-28 (late evening) "Attach to tmux on this host" (`Terminal.AttachTmuxOnHost`; palette and
+  main menu): Szymon chose tmux on the host over a remote helper of ours for sessions that outlive
+  the connection. From a pane on an SSH host a new tab runs `ssh -t HOST tmux -CC new-session -A -s
+  smarterterm` over the host's shared connection (`ssh::arguments_running`) and becomes the
+  session's gateway, as a typed `tmux -CC` does (`tmux::attach_on_host`). A session already shown is
+  only gone to; after the connection has broken, asking again attaches anew and closes the tab
+  whose `ssh` ended. Refused with a message: a pane not on a host, a tab that already shows tmux, a
+  host with a `RemoteCommand`, `tmuxControlMode` off. 7 smoke checks with a stand-in `ssh` that
+  runs a private tmux (154), 1 unit test (471). Also run over real OpenSSH against a private sshd
+  on 127.0.0.1 (scratch keys, `SetEnv HOME=… TMUX_TMPDIR=…` so nothing of the user's is touched):
+  one login for the pane and tmux, typing and a split reach tmux there, the master killed with
+  -9 leaves the session on the host, and attaching again brings back both panes and their text.
+  `check` in the smoke test now prints what a failed comparison found.
 - 2026-11-28 (evening) Hand-written `ssh` profiles are hosts, and `stctl split-pane` stays on the host.
   A profile whose `commandline` is `ssh`, options and one destination (`ssh -p 2222 me@box`) gets
   `Profile.ssh` like a generated one, with its options kept for every pane (`SshHost.options`,
