@@ -44,9 +44,9 @@ const HISTORY: u32 = 2000;
 const SESSION: &str = "smarterterm";
 
 thread_local! {
-    /// The panes opened by "Attach to tmux on this host", each with the host it is for: a
-    /// session already shown, or still on its way, is not attached to a second time.
-    static HOST_GATEWAYS: RefCell<Vec<(glib::WeakRef<TerminalView>, String)>> = const { RefCell::new(Vec::new()) };
+    /// The panes opened by "Attach to tmux on this host": a session already shown, or still
+    /// on its way, is not attached to a second time.
+    static HOST_GATEWAYS: RefCell<Vec<HostGateway>> = const { RefCell::new(Vec::new()) };
     /// The tmux clients this process shows sessions through, by an id of ours: one per session
     /// in tabs (several may be shown at once, in one window or several).
     static CLIENTS: RefCell<HashMap<ClientId, Client>> = RefCell::new(HashMap::new());
@@ -54,6 +54,117 @@ thread_local! {
 }
 
 type ClientId = u64;
+
+/// A pane opened by "Attach to tmux on this host": `ssh` to the host, and tmux there as a
+/// control-mode client. It is a tab while it logs in, and out of view once the session's own
+/// tabs are there; how it ended is then said in the window.
+struct HostGateway {
+    pane: glib::WeakRef<TerminalView>,
+    /// The pane itself while it is out of view: nothing else holds it then.
+    hidden: Option<TerminalView>,
+    host: String,
+    /// The profile it was opened with: what "Attach Again" opens.
+    profile: String,
+    /// The window it was opened in.
+    tabs: glib::WeakRef<adw::TabView>,
+    /// The user left the session (closed its tabs): its end is no news.
+    left: bool,
+    /// tmux's side has ended, with what it said; `ssh`'s exit code is still to come.
+    closed: Option<String>,
+    /// `ssh` has ended with this code; tmux's side is still to be heard of.
+    exited: Option<u32>,
+}
+
+/// `ssh`'s own exit code for a connection that failed or broke (anything else is the code
+/// of the program it ran).
+const SSH_CONNECTION_ENDED: u32 = 255;
+
+/// Do `f` with the entry of a gateway that is out of view.
+fn with_hidden_gateway<R>(pane: &TerminalView, f: impl FnOnce(&mut HostGateway) -> R) -> Option<R> {
+    HOST_GATEWAYS.with_borrow_mut(|gateways| gateways.iter_mut().find(|entry| entry.hidden.as_ref() == Some(pane)).map(f))
+}
+
+/// Once the session's tabs are there, the tab that holds the connection to the host goes: it
+/// has nothing to show. Its `ssh` runs on, out of view.
+fn hide_host_gateway(id: ClientId) {
+    let Some((tabs, gateway)) = with_client(id, |client| Some((client.tabs.upgrade()?, client.gateway.as_ref()?.upgrade()?))).flatten() else { return };
+    let ours = HOST_GATEWAYS.with_borrow_mut(|gateways| {
+        let entry = gateways.iter_mut().find(|entry| entry.pane.upgrade().as_ref() == Some(&gateway));
+        entry.map(|entry| entry.hidden = Some(gateway.clone())).is_some()
+    });
+    if ours {
+        window::take_out(&tabs, &gateway);
+    }
+}
+
+/// tmux's side of a session on a host has ended, saying `reason`. Returns whether the
+/// session's gateway is one out of view: its end is then reported here, once `ssh`'s exit
+/// code tells a lost connection from a session that ended.
+fn host_gateway_closed(gateway: Option<&TerminalView>, reason: &str) -> bool {
+    let Some(gateway) = gateway else { return false };
+    let Some(exited) = with_hidden_gateway(gateway, |entry| {
+        entry.closed = Some(reason.to_string());
+        entry.exited
+    }) else {
+        return false;
+    };
+    if let Some(code) = exited {
+        report_host_gateway(gateway, code);
+    }
+    true
+}
+
+/// The program of `pane` has ended with `code`. Returns whether the pane is a gateway out of
+/// view, which has no tab to show that in or to close.
+pub fn host_gateway_exited(pane: &TerminalView, code: u32) -> bool {
+    let Some(closed) = with_hidden_gateway(pane, |entry| {
+        entry.exited = Some(code);
+        entry.closed.is_some() || entry.left
+    }) else {
+        return false;
+    };
+    // If tmux's side has not been heard of yet, it is about to be: its output has ended.
+    if closed {
+        report_host_gateway(pane, code);
+    }
+    true
+}
+
+/// Say how a session on a host ended, and forget its gateway.
+fn report_host_gateway(pane: &TerminalView, code: u32) {
+    let entry = HOST_GATEWAYS.with_borrow_mut(|gateways| {
+        let at = gateways.iter().position(|entry| entry.hidden.as_ref() == Some(pane))?;
+        Some(gateways.remove(at))
+    });
+    let Some(entry) = entry else { return };
+    let Some(tabs) = entry.tabs.upgrade() else { return };
+    if entry.left {
+        return;
+    }
+    if code != SSH_CONNECTION_ENDED {
+        let reason = entry.closed.as_deref().map(str::trim).filter(|reason| !reason.is_empty()).unwrap_or("the session has ended");
+        return say(&tabs, &format!("tmux on {}: {reason}", entry.host));
+    }
+    // What ssh said last is in the pane nobody sees: it goes to the log.
+    if let Some(last) = pane.tail_text(8).lines().rev().find(|line| !line.trim().is_empty()) {
+        eprintln!("smarterterm: ssh to {}: {}", entry.host, last.trim());
+    }
+    let text = format!("The connection to {} was lost. Its tmux session keeps running there.", entry.host);
+    eprintln!("smarterterm: {text}");
+    let Some(toasts) = tabs.ancestor(adw::ToastOverlay::static_type()).and_downcast::<adw::ToastOverlay>() else { return };
+    let (host, profile) = (entry.host, entry.profile);
+    window::toast_with_button(&toasts, &text, "Attach Again", glib::clone!(
+        #[weak]
+        tabs,
+        move || {
+            let settings = window::current_settings();
+            match settings.profiles.iter().chain(&settings.hidden_profiles).find(|candidate| candidate.name == profile) {
+                Some(profile) => attach_to_host(&tabs, &settings, profile, None),
+                None => say(&tabs, &format!("The profile of {host} is no longer in the settings.")),
+            }
+        }
+    ));
+}
 
 /// Do `f` with the client `id`, if it is still there. `f` must not reach for the clients itself.
 fn with_client<R>(id: ClientId, f: impl FnOnce(&mut Client) -> R) -> Option<R> {
@@ -189,6 +300,17 @@ pub fn detach(closing: &adw::TabPage) {
 /// Leave the session of client `id`; `closing` as for [`detach`].
 fn detach_client(id: ClientId, closing: Option<&adw::TabPage>) {
     let Some(mut client) = take_client(id) else { return };
+    if let Some(gateway) = client.gateway.as_ref().and_then(|gateway| gateway.upgrade())
+        && with_hidden_gateway(&gateway, |entry| entry.left = true).is_some()
+    {
+        // Out of view, a connection that does not answer the request to leave (it hangs)
+        // would stay for good: it is ended after a while.
+        glib::timeout_add_local_once(LEAVE_AFTER, move || {
+            if gateway.exit_code().is_none() {
+                gateway.kill();
+            }
+        });
+    }
     client.requests.send(Request::Detach).ok();
     if let (Some(closing), Some(tabs)) = (closing, client.tabs.upgrade()) {
         client.windows.retain(|_, root| window::page_of(&tabs, root).as_ref() != Some(closing));
@@ -304,25 +426,31 @@ pub fn attach_on_host(tabs: &adw::TabView, settings: &Settings, pane: Option<&Te
     let Some(profile) = window::host_profile_of(settings, pane) else {
         return say(tabs, "Attach to tmux on this host: this pane is not on an SSH host. Open one from an \"SSH - host\" profile first.");
     };
+    attach_to_host(tabs, settings, profile, pane.working_directory());
+}
+
+/// Show the tmux session on the host of `profile`, a profile that is an SSH host. `cwd` is
+/// where `ssh` starts on this machine.
+fn attach_to_host(tabs: &adw::TabView, settings: &Settings, profile: &st_settings::Profile, cwd: Option<std::path::PathBuf>) {
     let Some(host) = profile.ssh.as_ref() else { return };
     if !settings.tmux_control_mode {
         return say(tabs, "tmux sessions as tabs are turned off (\"tmuxControlMode\": false).");
     }
-    // The gateway of this host, if it is still there and its ssh still runs: go to it. One
-    // whose ssh has ended (the connection broke) is left behind by the new one, and closed.
+    // The gateway of this host, if its ssh still runs: go to its session. One that ended
+    // while still a tab (the login failed, tmux is missing there) is closed by the new one.
     let (known, ended) = HOST_GATEWAYS.with_borrow_mut(|gateways| {
         let mut ended = Vec::new();
-        gateways.retain(|(gateway, name)| match gateway.upgrade().filter(|gateway| panes::root_of(gateway).is_some()) {
-            Some(gateway) if gateway.exit_code().is_some() => {
-                if *name == host.name {
-                    ended.push(gateway);
-                }
-                false
+        gateways.retain(|entry| {
+            let Some(pane) = entry.pane.upgrade() else { return false };
+            let shown = panes::root_of(&pane).is_some();
+            // One the user has left is on its way out.
+            let runs = pane.exit_code().is_none() && !entry.left && (shown || entry.hidden.is_some());
+            if !runs && shown && entry.host == host.name {
+                ended.push(pane);
             }
-            Some(_) => true,
-            None => false,
+            runs
         });
-        (gateways.iter().find(|(_, name)| *name == host.name).and_then(|(gateway, _)| gateway.upgrade()), ended)
+        (gateways.iter().find(|entry| entry.host == host.name).and_then(|entry| entry.pane.upgrade()), ended)
     });
     if let Some(gateway) = known {
         let shown = CLIENTS.with_borrow(|clients| {
@@ -341,14 +469,25 @@ pub fn attach_on_host(tabs: &adw::TabView, settings: &Settings, pane: Option<&Te
     };
     let Some((program, _)) = profile.command() else { return };
     let mut command = st_pty::Command::new(program).args(arguments);
-    command.cwd = pane.working_directory().or_else(|| profile.starting_directory.clone());
+    command.cwd = cwd.or_else(|| profile.starting_directory.clone());
     let command = window::with_control_socket(command);
     let title = format!("tmux on {}", host.name);
     match window::open_tab(tabs, &command, &window::options_for(settings, profile), Some(&title), false) {
-        Some(gateway) => HOST_GATEWAYS.with_borrow_mut(|gateways| gateways.push((gateway.downgrade(), host.name.clone()))),
+        Some(gateway) => HOST_GATEWAYS.with_borrow_mut(|gateways| {
+            gateways.push(HostGateway {
+                pane: gateway.downgrade(),
+                hidden: None,
+                host: host.name.clone(),
+                profile: profile.name.clone(),
+                tabs: tabs.downgrade(),
+                left: false,
+                closed: None,
+                exited: None,
+            })
+        }),
         None => return say(tabs, "ssh could not be started."),
     }
-    // What the ended ones said (why the connection closed) has been seen by whoever asks again.
+    // What the ended ones said (why they failed) has been seen by whoever asks again.
     for gateway in ended {
         window::close_pane(tabs, &gateway);
     }
@@ -587,6 +726,7 @@ fn apply(id: ClientId, update: Update) {
                 view.feed_output(&bytes);
             }
             select_active(id, &snapshot.windows);
+            hide_host_gateway(id);
         }
         Update::Windows(windows) => {
             let known: Vec<WindowId> = with_client(id, |client| client.windows.keys().copied().collect()).unwrap_or_default();
@@ -615,6 +755,10 @@ fn apply(id: ClientId, update: Update) {
         Update::Closed(reason) => {
             let Some(client) = take_client(id) else { return };
             let reason = reason.trim();
+            let gateway = client.gateway.as_ref().and_then(|gateway| gateway.upgrade());
+            if host_gateway_closed(gateway.as_ref(), reason) {
+                return close_tabs(&client, None);
+            }
             close_tabs(&client, Some(if reason.is_empty() { "the tmux session has ended" } else { reason }));
         }
     }
@@ -638,7 +782,8 @@ fn said(id: ClientId, notification: Notification) {
             gateway.leave_control_mode();
             gateway.show_text(format!("{rest}\r\n").as_bytes());
             if let Some(client) = take_client(id) {
-                close_tabs(&client, Some("the tmux client in the pane stopped without detaching"));
+                let hidden = host_gateway_closed(Some(&gateway), "the tmux client there stopped without detaching");
+                close_tabs(&client, (!hidden).then_some("the tmux client in the pane stopped without detaching"));
             }
         }
         Notification::LayoutChange { window, layout, .. } => {
@@ -873,10 +1018,11 @@ fn close_tabs(client: &Client, reason: Option<&str>) {
             tabs.close_page(&page);
         }
     }
-    if let Some(gateway) = client.gateway.as_ref().and_then(|gateway| gateway.upgrade()) {
-        if let Some(page) = panes::root_of(&gateway).and_then(|root| window::page_of(&tabs, &root)) {
-            tabs.set_selected_page(&page);
-        }
+    // Back to the pane the session was started from, unless that pane is out of view.
+    if let Some(gateway) = client.gateway.as_ref().and_then(|gateway| gateway.upgrade())
+        && let Some(page) = panes::root_of(&gateway).and_then(|root| window::page_of(&tabs, &root))
+    {
+        tabs.set_selected_page(&page);
         panes::focus_later(&gateway);
     }
 }

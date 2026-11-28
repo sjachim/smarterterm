@@ -25,7 +25,7 @@ and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode; also f
 pane, locally or over `ssh -t`) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-471 tests, the 154 checks of `tools/gui-smoke.sh` and the 18 of `tools/a11y-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
+471 tests, the 156 checks of `tools/gui-smoke.sh` and the 18 of `tools/a11y-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -45,8 +45,8 @@ What is left after 2026-11-28 (done items are under "Done (recent)"):
    Orca on the terminal (reading, selection, bold and colours); answer the OPEN-QUESTIONS rows.
 2. `?task` in the palette: the pane's contents as context (Szymon's call, OPEN-QUESTIONS). Copilot
    signed in (no Copilot account here; the sign-in screen and its device code work).
-3. M8, what is left: Szymon trying "Attach to tmux on this host" on a real machine (none of
-   `pidp11`, `pve`, `fidopi` has tmux installed: `sudo apt install tmux` there is his to do). Ideas
+3. M8, what is left: Szymon trying the hidden-connection build of "Attach to tmux on this host"
+   on `pidp11` (tmux is there now; a lost connection, "Attach Again", leaving by closing the tab). Ideas
    not started: a profile setting that opens a host's profile in its tmux session every time;
    our own remote helper (`sthost` on the host) for hosts without tmux.
 4. M10: text extents for screen readers once the baseline is GTK 4.16; a maintainer for the package.
@@ -330,6 +330,16 @@ What is left after 2026-11-28 (done items are under "Done (recent)"):
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-28 (night) The connection's tab of a tmux session on a host is hidden (Szymon, on seeing
+  it on `pidp11`: yes to hiding it). It is a tab while `ssh` logs in; when the session's tabs show
+  it is taken out of its tab with its program running (`window::take_out`, `HostGateway` in
+  `tmux.rs`, which holds the pane then). How it ends is said once both tmux's side and `ssh`'s exit
+  code are known: 255 is a lost connection (a notice that stays, with "Attach Again"), anything
+  else is tmux's own reason, and a session the user left by closing its tabs says nothing (its
+  `ssh` is ended after 3 s if it hangs). 9 smoke checks for tmux on a host in all (156); run again
+  over real OpenSSH against the private sshd: attach, break, notice, attach again, leave by
+  "Close tab", no `ssh` left behind. Szymon's own first try on `pidp11` (tmux installed there by
+  him) showed the session; the hidden-tab build is not installed yet.
 - 2026-11-28 (late evening) "Attach to tmux on this host" (`Terminal.AttachTmuxOnHost`; palette and
   main menu): Szymon chose tmux on the host over a remote helper of ours for sessions that outlive
   the connection. From a pane on an SSH host a new tab runs `ssh -t HOST tmux -CC new-session -A -s

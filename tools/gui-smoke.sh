@@ -46,14 +46,16 @@ chmod +x "$work/bin/ollama"
 ollama_port=$((20000 + n))
 # A stand-in for ssh: it writes down what it was given (one line per run, each argument between
 # angle brackets) and is a shell on this machine. No connection is made to anywhere. Asked to
-# run tmux as a control-mode client "on the host", it runs it here on a server of this run's own.
+# run tmux as a control-mode client "on the host", it runs it here on a server of this run's
+# own, and ends as ssh does when its connection breaks (255) if that client is killed.
 cat > "$work/bin/ssh" <<SSH
 #!/bin/sh
 for a in "\$@"; do printf "<%s>" "\$a"; done >> "$work/ssh.log"
 echo >> "$work/ssh.log"
 for last in "\$@"; do :; done
 case "\$last" in
-    "tmux -CC "*) exec tmux -S "$work/remote.sock" \${last#tmux } ;;
+    "tmux -CC "*) tmux -S "$work/remote.sock" \${last#tmux }; status=\$?
+                  [ \$status -gt 128 ] && exit 255; exit \$status ;;
 esac
 exec /bin/bash --noprofile
 SSH
@@ -599,21 +601,27 @@ if command -v tmux >/dev/null; then
     x key ctrl+shift+p sleep 0.5 type "attach to tmux on this host" sleep 0.4 key Return sleep 4
     check "Attach to tmux on this host runs tmux there, over the host's connection" \
         is "$(sed -n 8p "$work/ssh.log")" "$sharing<-p><2222><-t><me@handbox><tmux -CC new-session -A -s smarterterm>"
-    check "and its session is a tab beside the one that holds the connection" is "$(count tabs)/$(rt list-clients | wc -l)" "$((tabs_now + 2))/1"
+    check "and its session is a tab; the tab that held the connection has gone out of view" is "$(count tabs)/$(rt list-clients | wc -l)" "$((tabs_now + 1))/1"
     x type "echo on-remote-tmux" key Return sleep 1
     check "typing reaches the session on the host" sh -c "tmux -S '$work/remote.sock' capture-pane -p -t smarterterm | grep -q '^on-remote-tmux'"
     # Asked for again from a pane on the host, the session already shown is gone to.
-    x key ctrl+Page_Up sleep 0.4 key ctrl+Page_Up sleep 0.6
+    x key ctrl+Page_Up sleep 0.6
     x key ctrl+shift+p sleep 0.5 type "attach to tmux on this host" sleep 0.4 key Return sleep 1.5
-    check "a session already shown is not attached to twice" is "$(count tabs)/$(wc -l < "$work/ssh.log")/$(rt list-clients | wc -l)" "$((tabs_now + 2))/8/1"
+    check "a session already shown is not attached to twice" is "$(count tabs)/$(wc -l < "$work/ssh.log")/$(rt list-clients | wc -l)" "$((tabs_now + 1))/8/1"
     # The connection breaks: the client there dies without a word. The session stays on the host.
     kill -9 "$(rt list-clients -F '#{client_pid}')"; sleep 2.5
     check "when the connection breaks, the session's tab goes and the session stays on the host" \
-        is "$(count tabs)/$(rt list-clients | wc -l)/$(rt ls | grep -c '^smarterterm:')" "$((tabs_now + 1))/0/1"
+        is "$(count tabs)/$(rt list-clients | wc -l)/$(rt ls | grep -c '^smarterterm:')" "$tabs_now/0/1"
+    check "and the window says so, with a way back" sh -c "grep -F 'The connection to me@handbox was lost' '$work/events.jsonl' | grep -q 'Attach Again'"
     x key ctrl+shift+p sleep 0.5 type "attach to tmux on this host" sleep 0.4 key Return sleep 4
-    check "attaching again runs tmux there once more, in place of the tab whose connection ended" \
-        is "$(count tabs)/$(wc -l < "$work/ssh.log")/$(rt list-clients | wc -l)" "$((tabs_now + 2))/9/1"
+    check "attaching again runs tmux there once more and brings the session's tab back" \
+        is "$(count tabs)/$(wc -l < "$work/ssh.log")/$(rt list-clients | wc -l)" "$((tabs_now + 1))/9/1"
     check "with what it showed" screen_has "on-remote-tmux"
+    # Left on purpose (the session's tab is closed): it runs on there, and that is no news.
+    toasts=$(grep -c '"toast"' "$work/events.jsonl")
+    x key ctrl+shift+p sleep 0.5 type "close tab" sleep 0.4 key Return sleep 4.5
+    check "closing the session's tab leaves it running on the host, and nothing is said" \
+        is "$(count tabs)/$(rt list-clients | wc -l)/$(rt ls | grep -c '^smarterterm:')/$(grep -c '"toast"' "$work/events.jsonl")" "$tabs_now/0/1/$toasts"
     rt kill-server; sleep 2
     ssh_runs=9
 fi

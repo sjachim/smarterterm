@@ -307,6 +307,14 @@ pub(crate) fn toast(toasts: &adw::ToastOverlay, text: &str, seconds: u32) {
     crate::control::emit("toast", json!({ "text": text }));
 }
 
+/// Say something that stays until it is dismissed, with a button that does `act`.
+pub(crate) fn toast_with_button(toasts: &adw::ToastOverlay, text: &str, button: &str, act: impl Fn() + 'static) {
+    let toast = adw::Toast::builder().title(text).button_label(button).timeout(0).build();
+    toast.connect_button_clicked(move |_| act());
+    toasts.add_toast(toast);
+    crate::control::emit("toast", json!({ "text": text, "button": button }));
+}
+
 /// Problems in the settings file are shown, not just logged: the user may never see stderr.
 fn show_warnings(toasts: &adw::ToastOverlay, settings: &Settings) {
     let file = settings.file.as_deref().map(|path| path.display().to_string()).unwrap_or_default();
@@ -621,6 +629,10 @@ pub(crate) fn wire_terminal(tabs: &adw::TabView, pane: &TerminalView) {
         #[weak]
         pane,
         move |code| {
+            // The connection behind a tmux session on a host, out of view: tmux reports it.
+            if crate::tmux::host_gateway_exited(&pane, code) {
+                return;
+            }
             crate::control::emit("connection_state", pane_event(&tabs, &pane, json!({ "state": "closed" })));
             // A program that failed leaves its pane up with the exit code, if the profile says
             // so (`closeOnExit`), so that what it printed last can still be read.
@@ -1317,10 +1329,18 @@ fn split_active(tabs: &adw::TabView, settings: &Settings, how: Split) {
 /// Remove a pane and stop its program; a tab left without panes is closed.
 pub(crate) fn close_pane(tabs: &adw::TabView, pane: &TerminalView) {
     // Already taken out of the tree: this is the program's exit arriving after the pane closed.
-    let Some(page) = panes::root_of(pane).and_then(|root| page_of(tabs, &root)) else { return };
-    let removed = panes::remove(pane);
+    if panes::root_of(pane).and_then(|root| page_of(tabs, &root)).is_none() {
+        return;
+    }
+    take_out(tabs, pane);
     pane.kill();
-    match removed {
+}
+
+/// Take a pane out of its tab and leave its program running; a tab left without panes is
+/// closed. The pane is then the caller's to keep or to end.
+pub(crate) fn take_out(tabs: &adw::TabView, pane: &TerminalView) {
+    let Some(page) = panes::root_of(pane).and_then(|root| page_of(tabs, &root)) else { return };
+    match panes::remove(pane) {
         // In the tab in view the keyboard moves to the pane beside it. In a tab out of view
         // (closed from outside, or its program ended) the keyboard stays where it is: focus
         // given to a pane that is not shown would leave it in no pane at all. That tab only

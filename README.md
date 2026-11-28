@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session -p stlocal && tools/build-wta.sh --
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 154 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 156 checks
 tools/a11y-check.sh                      # what a screen reader reads, on a private display and bus
 ```
 
@@ -382,13 +382,17 @@ destination. With `-F` (a configuration file of its own) or sharing options of y
 
 A shell at the end of `ssh` ends when the connection does. "Attach to tmux on this host" (command
 palette, main menu; `Terminal.AttachTmuxOnHost` for a key of your own) keeps the work on the
-host instead: from a pane on a host it opens a tab that runs `tmux -CC new-session -A -s smarterterm`
-there, over the host's shared connection, and the session shows as tabs and panes of the window
-exactly as a local one does (see [tmux](#tmux)). The programs run in tmux on the host. When the
-connection is lost, or the lid is closed, the session's tabs go and the tab that held the
-connection says what `ssh` said; the same command, from that tab or any pane on the host,
-attaches again, in place of that tab, and the session's tabs are back with what they showed. Asked for while the session is
-already shown, it only goes to it. Escape in the connection's tab detaches on purpose.
+host instead: from a pane on a host it runs `tmux -CC new-session -A -s smarterterm` there, over
+the host's shared connection, and the session shows as tabs and panes of the window exactly as a
+local one does (see [tmux](#tmux)). The programs run in tmux on the host.
+
+The connection itself is a tab only while it logs in (it may ask for a password); once the
+session's tabs are there it goes out of view. When the connection is lost, or the lid is
+closed, the session's tabs go and the window says so, with an "Attach Again" button; the
+command itself, from any pane on the host, does the same. The tabs come back with what they
+showed. Asked for while the session is already shown, the command only goes to it. To leave on
+purpose, close the session's tabs (the × of a tab, or "Close tab"): the session runs on, and
+nothing is said. Ctrl+Shift+W in such a tab closes the pane in tmux, as in any tmux tab.
 
 It needs tmux on the host and nothing of ours. A host whose SSH configuration gives it a
 `RemoteCommand` cannot be asked to run tmux this way, and with `"tmuxControlMode": false` the
