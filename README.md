@@ -79,8 +79,9 @@ be started, the window says why and opens your shell instead. A pane closes when
 exits; if the program failed, the pane stays with the exit code until you press Enter
 (`"closeOnExit": "always"` in a profile closes it regardless, `"never"` always keeps it).
 A screen reader (Orca) sees the terminal as a terminal and reads its screen, with the cursor as
-its caret (GTK's accessible text interface; `tools/a11y-check.sh` reads it over AT-SPI on a private
-display and bus). Animated images (a GIF or APNG sent through the iTerm2 protocol, or kitty's animation frames) play
+its caret; it is told what is selected and how text looks: bold, italic, underlined, struck through
+and in which colours (GTK's accessible text interface; `tools/a11y-check.sh` reads it all over AT-SPI
+on a private display and bus). Animated images (a GIF or APNG sent through the iTerm2 protocol, or kitty's animation frames) play
 while they are on screen. Box-drawing characters and block elements (U+2500 to U+259F: lines, corners, double and rounded
 frames, shades, quadrants) are drawn by the terminal rather than taken from the font, so frames
 join without gaps at any font and size.

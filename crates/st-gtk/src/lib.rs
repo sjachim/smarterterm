@@ -22,7 +22,7 @@ use gtk::{gdk, glib, gsk, pango};
 use st_core::{Emulator, GridSize, Key, KeyAction, Modifiers, MouseAction, MouseButton, Point, Request};
 pub use st_core::FailedCommand;
 pub use st_core::{CursorShape, Options as EmulatorOptions, Palette, ProgramState, ProgramStatus, Rgb, SearchQuery};
-use st_core::{Match, SEARCH_MATCH_LIMIT};
+use st_core::{Match, SEARCH_MATCH_LIMIT, TextAttributes, UnderlineKind};
 use st_pty::{Command, Pty, PtyGeometry, Spawned};
 
 pub use control::{ControlClient, ControlEvent};
@@ -266,6 +266,8 @@ mod imp {
         /// The screen as text and the cursor's place in it, as assistive technology was last
         /// told (see `AccessibleTextImpl`).
         pub(super) a11y_text: RefCell<(String, usize)>,
+        /// The part of the selection that is in that text, as a range of its characters.
+        pub(super) a11y_selection: Cell<Option<(usize, usize)>>,
         /// A refresh of that text is waiting.
         pub(super) a11y_queued: Cell<bool>,
         /// When the terminal was made: animations run from it.
@@ -344,6 +346,7 @@ mod imp {
                 pointer: Cell::new((0.0, 0.0)),
                 textures: RefCell::new(HashMap::new()),
                 a11y_text: RefCell::default(),
+                a11y_selection: Cell::new(None),
                 a11y_queued: Cell::new(false),
                 started: Instant::now(),
                 frame_due: Cell::new(false),
@@ -398,8 +401,12 @@ mod imp {
         }
     }
 
-    /// What a screen reader is given: the visible screen as text, with the cursor as caret.
-    /// Offsets are in characters.
+    /// What a screen reader is given: the visible screen as text, with the cursor as caret, the
+    /// part of the selection that is on the screen, and how runs of the text look (bold, italic,
+    /// underlined, struck through, in which colours). Offsets are in characters.
+    ///
+    /// Where text is on the widget (`get_extents`, `get_offset`) is not answered: GTK asks for it
+    /// from 4.16 on, and the baseline is 4.14.
     impl AccessibleTextImpl for TerminalView {
         fn contents(&self, start: u32, end: u32) -> Option<glib::Bytes> {
             let text = self.a11y_text.borrow();
@@ -417,11 +424,43 @@ mod imp {
         }
 
         fn selection(&self) -> Vec<gtk::AccessibleTextRange> {
-            Vec::new()
+            let selection = self.a11y_selection.get();
+            selection.map(|(start, end)| gtk::AccessibleTextRange::new(start, end - start)).into_iter().collect()
+        }
+
+        /// How the text at `offset` looks and how far it looks so, worked out when asked from the
+        /// one row the offset is in. Every attribute is named each time, with the one range for
+        /// all: an empty answer would say nothing of where the run starts and ends.
+        fn attributes(&self, offset: u32) -> Vec<(gtk::AccessibleTextRange, glib::GString, glib::GString)> {
+            let text = self.a11y_text.borrow();
+            let (y, row_start, len) = super::text_row(&text.0, offset as usize);
+            let last_row = row_start + len >= text.0.chars().count();
+            // A line break looks like the text it ends.
+            let at = (offset as usize).saturating_sub(row_start).min(len.saturating_sub(1));
+            let run = self.read_emulator(|e| match e.text_run_at(y, at, len) {
+                Some(run) => (run.start, run.end, run.attributes),
+                None => (0, len, e.default_text_attributes()),
+            });
+            let Some((start, end, attributes)) = run else { return Vec::new() };
+            let end = if end == len && !last_row { end + 1 } else { end };
+            super::attribute_strings(&attributes)
+                .into_iter()
+                .map(|(name, value)| (gtk::AccessibleTextRange::new(row_start + start, end - start), name, value))
+                .collect()
         }
 
         fn default_attributes(&self) -> Vec<(glib::GString, glib::GString)> {
-            Vec::new()
+            let plain = self.read_emulator(|e| e.default_text_attributes());
+            plain.map(|plain| super::attribute_strings(&plain)).unwrap_or_default()
+        }
+    }
+
+    impl TerminalView {
+        /// Ask the emulator something on behalf of assistive technology, whose questions come
+        /// from outside at any time: there is no answer while there is no program, or while the
+        /// emulator is being changed.
+        fn read_emulator<R>(&self, ask: impl FnOnce(&Emulator) -> R) -> Option<R> {
+            self.session.try_borrow().ok()?.as_ref().map(|session| ask(&session.emulator))
         }
     }
 
@@ -548,6 +587,45 @@ fn char_slice(text: &str, start: usize, end: usize) -> &str {
     let at = |n: usize| text.char_indices().nth(n).map_or(text.len(), |(i, _)| i);
     let (from, to) = (at(start), at(end.max(start)));
     &text[from..to]
+}
+
+/// The row of `text` that character `offset` is in, a line break being the last character of
+/// the row it ends: which row it is, the offset of its first character, and how many characters
+/// it has without its line break. An offset past the end is in the last row.
+fn text_row(text: &str, offset: usize) -> (usize, usize, usize) {
+    let mut start = 0;
+    let mut rows = text.split('\n').enumerate().peekable();
+    while let Some((y, row)) = rows.next() {
+        let len = row.chars().count();
+        if offset <= start + len || rows.peek().is_none() {
+            return (y, start, len);
+        }
+        start += len + 1;
+    }
+    (0, 0, 0)
+}
+
+/// How text looks, in the names and values GTK documents for the attributes of accessible text
+/// (`GTK_ACCESSIBLE_ATTRIBUTE_*`), which are the ones a screen reader knows: a weight of 700 is
+/// bold and 400 is not, a colour is its red, green and blue from 0 to 255.
+fn attribute_strings(attributes: &TextAttributes) -> Vec<(glib::GString, glib::GString)> {
+    let color = |Rgb(r, g, b): Rgb| format!("{r},{g},{b}");
+    let style = if attributes.italic { gtk::ACCESSIBLE_ATTRIBUTE_STYLE_ITALIC } else { gtk::ACCESSIBLE_ATTRIBUTE_STYLE_NORMAL };
+    let underline = match attributes.underline {
+        UnderlineKind::None => gtk::ACCESSIBLE_ATTRIBUTE_UNDERLINE_NONE,
+        UnderlineKind::Single => gtk::ACCESSIBLE_ATTRIBUTE_UNDERLINE_SINGLE,
+        UnderlineKind::Double => gtk::ACCESSIBLE_ATTRIBUTE_UNDERLINE_DOUBLE,
+        // GTK's name for a wavy line, after what it is drawn under.
+        UnderlineKind::Curly => gtk::ACCESSIBLE_ATTRIBUTE_UNDERLINE_ERROR,
+    };
+    vec![
+        (gtk::ACCESSIBLE_ATTRIBUTE_WEIGHT.into(), if attributes.bold { "700" } else { "400" }.into()),
+        (gtk::ACCESSIBLE_ATTRIBUTE_STYLE.into(), style.into()),
+        (gtk::ACCESSIBLE_ATTRIBUTE_UNDERLINE.into(), underline.into()),
+        (gtk::ACCESSIBLE_ATTRIBUTE_STRIKETHROUGH.into(), if attributes.strikethrough { "true" } else { "false" }.into()),
+        (gtk::ACCESSIBLE_ATTRIBUTE_FOREGROUND.into(), color(attributes.fg).into()),
+        (gtk::ACCESSIBLE_ATTRIBUTE_BACKGROUND.into(), color(attributes.bg).into()),
+    ]
 }
 
 /// The character, word or line of `text` around character `offset`, as a range of characters.
@@ -769,6 +847,7 @@ impl TerminalView {
         imp.rows.borrow_mut().clear();
         self.refresh_failed();
         self.queue_draw();
+        self.queue_accessible_text();
     }
 
     /// The program of an [attached](Self::attach) terminal has ended, with this exit code.
@@ -1164,6 +1243,7 @@ impl TerminalView {
         imp.selection.set(None);
         imp.search.take();
         imp.failed.take();
+        self.queue_accessible_text();
         self.text_typed("\x0c");
     }
 
@@ -1304,6 +1384,8 @@ impl TerminalView {
         }
         // Rewrapped lines move the blocks.
         self.refresh_failed();
+        // And they are another text to a screen reader, without a selection.
+        self.queue_accessible_text();
     }
 
     /// Change the font size by `points`; 0 restores the profile's size.
@@ -1808,6 +1890,8 @@ impl TerminalView {
         imp.selected.replace(text);
         if imp.selection.replace(selection) != selection {
             self.queue_draw();
+            // A screen reader is told of the new selection.
+            self.queue_accessible_text();
         }
     }
 
@@ -2022,8 +2106,11 @@ impl TerminalView {
     }
 
     fn refresh_accessible_text(&self) {
-        let Some((text, caret)) = self.with_emulator(|e| e.screen_text()) else { return };
         let imp = self.imp();
+        let selected = imp.selection.get();
+        // Both from the emulator as it is at one moment, so that the selection's place is one in this text.
+        let read = self.with_emulator(|e| (e.screen_text(), selected.and_then(|(a, b)| e.screen_selection(a, b))));
+        let Some(((text, caret), selection)) = read else { return };
         let (old_text, old_caret) = imp.a11y_text.borrow().clone();
         if text != old_text {
             let old_len = old_text.chars().count() as u32;
@@ -2041,6 +2128,9 @@ impl TerminalView {
         }
         if caret != old_caret {
             self.update_caret_position();
+        }
+        if imp.a11y_selection.replace(selection) != selection {
+            self.update_selection_bound();
         }
     }
 
@@ -2287,6 +2377,72 @@ mod tests {
         assert_eq!(super::text_unit(text, 2, G::Line), (0, 8));
         assert_eq!(super::text_unit(text, 10, G::Line), (8, 18));
         assert_eq!(super::text_unit(text, 17, G::Character), (17, 18));
+    }
+
+    #[test]
+    fn an_offset_is_found_in_its_row() {
+        let text = "one two\n\né漢x";
+        assert_eq!(super::text_row(text, 0), (0, 0, 7));
+        assert_eq!(super::text_row(text, 6), (0, 0, 7));
+        assert_eq!(super::text_row(text, 7), (0, 0, 7), "a line break is in the row it ends");
+        assert_eq!(super::text_row(text, 8), (1, 8, 0), "an empty row is its line break");
+        assert_eq!(super::text_row(text, 9), (2, 9, 3));
+        assert_eq!(super::text_row(text, 11), (2, 9, 3), "characters, not bytes");
+        assert_eq!(super::text_row(text, 12), (2, 9, 3), "the end of the text");
+        assert_eq!(super::text_row(text, 500), (2, 9, 3));
+        assert_eq!(super::text_row("", 0), (0, 0, 0));
+    }
+
+    #[test]
+    fn a_screen_reader_gets_the_look_of_text_in_the_words_gtk_uses() {
+        use st_core::{Rgb, TextAttributes, UnderlineKind};
+        let strings = |attributes: &TextAttributes| -> Vec<(String, String)> {
+            super::attribute_strings(attributes).into_iter().map(|(name, value)| (name.into(), value.into())).collect()
+        };
+        let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            list.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect()
+        };
+        let plain = TextAttributes {
+            bold: false,
+            italic: false,
+            underline: UnderlineKind::None,
+            strikethrough: false,
+            fg: Rgb(248, 248, 242),
+            bg: Rgb(39, 40, 34),
+        };
+        assert_eq!(
+            strings(&plain),
+            pairs(&[
+                ("weight", "400"),
+                ("style", "normal"),
+                ("underline", "none"),
+                ("strikethrough", "false"),
+                ("fg-color", "248,248,242"),
+                ("bg-color", "39,40,34"),
+            ])
+        );
+        let loud = TextAttributes {
+            bold: true,
+            italic: true,
+            underline: UnderlineKind::Curly,
+            strikethrough: true,
+            fg: Rgb(255, 0, 0),
+            bg: Rgb(0, 0, 255),
+        };
+        assert_eq!(
+            strings(&loud),
+            pairs(&[
+                ("weight", "700"),
+                ("style", "italic"),
+                ("underline", "error"),
+                ("strikethrough", "true"),
+                ("fg-color", "255,0,0"),
+                ("bg-color", "0,0,255"),
+            ])
+        );
+        let underlined = |underline| strings(&TextAttributes { underline, ..plain })[2].1.clone();
+        assert_eq!(underlined(UnderlineKind::Single), "single");
+        assert_eq!(underlined(UnderlineKind::Double), "double");
     }
 
     use super::quote_for_shell;

@@ -11,7 +11,7 @@ use wezterm_term::color::{ColorAttribute, ColorPalette, SrgbaTuple};
 use wezterm_term::image::{ImageData, ImageDataType};
 use wezterm_surface::{CursorShape as EngineCursorShape, CursorVisibility};
 use wezterm_term::{
-    Alert, AlertHandler, Clipboard, ClipboardSelection, Intensity, KeyCode, KeyModifiers, Line,
+    Alert, AlertHandler, CellAttributes, Clipboard, ClipboardSelection, Intensity, KeyCode, KeyModifiers, Line,
     MouseButton as EngineMouseButton, MouseEvent as EngineMouseEvent, MouseEventKind, SemanticType, Terminal,
     TerminalConfiguration, TerminalSize, Underline,
 };
@@ -103,6 +103,39 @@ pub struct Style {
     pub italic: bool,
     pub underline: bool,
     pub strikethrough: bool,
+}
+
+/// How text is underlined, as someone who cannot see it is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UnderlineKind {
+    #[default]
+    None,
+    /// One line; dotted and dashed lines count as this, and so does a hyperlink (OSC 8), which is
+    /// drawn underlined.
+    Single,
+    Double,
+    /// A wavy line, which programs draw under a mistake.
+    Curly,
+}
+
+/// What the look of some text says, for assistive technology (a screen reader). Colours are
+/// resolved against the palette with reverse video applied, as they are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextAttributes {
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: UnderlineKind,
+    pub strikethrough: bool,
+    pub fg: Rgb,
+    pub bg: Rgb,
+}
+
+/// A stretch of one row that looks the same throughout: characters `start..end` of the row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextRun {
+    pub start: usize,
+    pub end: usize,
+    pub attributes: TextAttributes,
 }
 
 /// One cell as the renderer draws it: colours resolved against the palette, reverse video applied.
@@ -262,6 +295,22 @@ pub struct Frame {
     pub default_fg: Rgb,
     pub default_bg: Rgb,
     pub cursor_color: Rgb,
+}
+
+/// The characters in the cells of `line` that start left of column `col`.
+fn chars_before(line: &Line, col: usize) -> usize {
+    line.visible_cells().filter(|cell| cell.cell_index() < col).map(|cell| cell.str().chars().count()).sum()
+}
+
+/// The colours a cell is drawn in: resolved against the palette, swapped for reverse video.
+/// No background means the default one.
+fn drawn_colors(palette: &ColorPalette, attrs: &CellAttributes, default_bg: Rgb) -> (Rgb, Option<Rgb>) {
+    let fg: Rgb = palette.resolve_fg(attrs.foreground()).into();
+    let bg = match attrs.background() {
+        ColorAttribute::Default => None,
+        other => Some(Rgb::from(palette.resolve_bg(other))),
+    };
+    if attrs.reverse() { (bg.unwrap_or(default_bg), Some(fg)) } else { (fg, bg) }
 }
 
 /// `CSI key[:shifted] ; modifiers[:event] [; text] u` for a printable key, as the kitty
@@ -836,27 +885,130 @@ impl Emulator {
     /// by newlines, blanks at their ends left out except up to the cursor, and where the cursor
     /// is in that text, counted in characters.
     pub fn screen_text(&self) -> (String, usize) {
-        let lines = self.visible_lines();
         let cursor = self.cursor();
         let mut text = String::new();
         let mut caret = 0;
-        for (y, line) in lines.iter().enumerate() {
+        for (y, (line, row)) in self.reader_rows().iter().enumerate() {
             if y > 0 {
                 text.push('\n');
             }
-            let row = line.as_str();
-            let row = row.trim_end();
             if y == cursor.y {
-                let before: usize = line.visible_cells().filter(|cell| cell.cell_index() < cursor.x).map(|cell| cell.str().chars().count()).sum();
-                caret = text.chars().count() + before;
-                text.push_str(row);
-                // The cursor may sit past the last character (after a prompt's space).
-                text.extend(std::iter::repeat_n(' ', before.saturating_sub(row.chars().count())));
-            } else {
-                text.push_str(row);
+                caret = text.chars().count() + chars_before(line, cursor.x);
             }
+            text.push_str(row);
         }
         (text, caret)
+    }
+
+    /// The visible rows as a screen reader is given them: each with its text, blanks at its end
+    /// left out except up to the cursor.
+    fn reader_rows(&self) -> Vec<(Line, String)> {
+        let cursor = self.cursor();
+        self.visible_lines()
+            .into_iter()
+            .enumerate()
+            .map(|(y, line)| {
+                let mut text = line.as_str().trim_end().to_string();
+                if y == cursor.y {
+                    // The cursor may sit past the last character (after a prompt's space).
+                    let before = chars_before(&line, cursor.x);
+                    text.extend(std::iter::repeat_n(' ', before.saturating_sub(text.chars().count())));
+                }
+                (line, text)
+            })
+            .collect()
+    }
+
+    /// Where a selection from cell `a` to cell `b` (both included, in either order) lies in
+    /// [`screen_text`](Self::screen_text), as a range of characters: the part of it that is on
+    /// the screen, with the line breaks between its rows. `None` when none of it is, which is so
+    /// for one in the history only and for one of nothing but the blanks after a line's end.
+    ///
+    /// A cell is selected when its first column is, as in [`text_between`](Self::text_between).
+    pub fn screen_selection(&self, a: Point, b: Point) -> Option<(usize, usize)> {
+        let (start, end) = if a <= b { (a, b) } else { (b, a) };
+        let top = self.top_row(0);
+        let rows = self.reader_rows();
+        let mut offset = 0;
+        let mut range: Option<(usize, usize)> = None;
+        for (y, (line, text)) in rows.iter().enumerate() {
+            let row = top + y as i64;
+            let len = text.chars().count();
+            if (start.row..=end.row).contains(&row) {
+                let from = if row == start.row { chars_before(line, start.col).min(len) } else { 0 };
+                let to = if row == end.row { chars_before(line, end.col.saturating_add(1)).min(len) } else { len };
+                // A selection that goes on in the next row takes the line break with it.
+                let line_break = usize::from(row < end.row && y + 1 < rows.len());
+                range = Some((range.map_or(offset + from, |r| r.0), offset + to + line_break));
+            }
+            offset += len + 1;
+        }
+        range.filter(|(from, to)| from < to)
+    }
+
+    /// How plain text looks: the default colours and no decoration.
+    pub fn default_text_attributes(&self) -> TextAttributes {
+        let palette = self.term.palette();
+        TextAttributes {
+            bold: false,
+            italic: false,
+            underline: UnderlineKind::None,
+            strikethrough: false,
+            fg: palette.foreground.into(),
+            bg: palette.background.into(),
+        }
+    }
+
+    /// The stretch of visible row `y` around its character `at` that looks the same throughout,
+    /// for a screen reader asking how the text there looks. Characters are counted as in
+    /// [`screen_text`](Self::screen_text) and `len` is the row's length there: text after the
+    /// row's last cell is plain, and nothing is reported past `len`. Only this one row is looked
+    /// at, so the answer costs the same however long the history is.
+    pub fn text_run_at(&self, y: usize, at: usize, len: usize) -> Option<TextRun> {
+        let screen = self.term.screen();
+        if y >= screen.physical_rows || at >= len {
+            return None;
+        }
+        let phys = screen.phys_range(&(0..screen.physical_rows as i64)).start + y;
+        let line = screen.lines_in_phys_range(phys..phys + 1).pop()?;
+        let palette = self.term.palette();
+        let plain = self.default_text_attributes();
+        let mut runs: Vec<TextRun> = Vec::new();
+        let mut add = |chars: usize, attributes: TextAttributes| {
+            let start = runs.last().map_or(0, |run| run.end);
+            match runs.last_mut() {
+                Some(run) if run.attributes == attributes => run.end += chars,
+                _ if chars > 0 => runs.push(TextRun { start, end: start + chars, attributes }),
+                _ => {}
+            }
+        };
+        let mut chars = 0;
+        for cell in line.visible_cells() {
+            let attrs = cell.attrs();
+            let (fg, bg) = drawn_colors(&palette, attrs, plain.bg);
+            let underline = match attrs.underline() {
+                Underline::None if attrs.hyperlink().is_some() => UnderlineKind::Single,
+                Underline::None => UnderlineKind::None,
+                Underline::Double => UnderlineKind::Double,
+                Underline::Curly => UnderlineKind::Curly,
+                _ => UnderlineKind::Single,
+            };
+            let attributes = TextAttributes {
+                bold: attrs.intensity() == Intensity::Bold,
+                italic: attrs.italic(),
+                underline,
+                strikethrough: attrs.strikethrough(),
+                fg,
+                bg: bg.unwrap_or(plain.bg),
+            };
+            let n = cell.str().chars().count();
+            add(n, attributes);
+            chars += n;
+        }
+        add(len.saturating_sub(chars), plain);
+        runs.into_iter()
+            .find(|run| (run.start..run.end).contains(&at))
+            .map(|run| TextRun { end: run.end.min(len), ..run })
     }
 
     /// The cell that starts at column `x` of visible row `y`.
@@ -986,16 +1138,7 @@ impl Emulator {
                             _ => images.push(ImageSlice { col, cols: 1, image, left, top, right, bottom, uncovered }),
                         }
                     }
-                    let mut fg: Rgb = palette.resolve_fg(attrs.foreground()).into();
-                    let mut bg = match attrs.background() {
-                        ColorAttribute::Default => None,
-                        other => Some(Rgb::from(palette.resolve_bg(other))),
-                    };
-                    if attrs.reverse() {
-                        let old_fg = fg;
-                        fg = bg.unwrap_or(default_bg);
-                        bg = Some(old_fg);
-                    }
+                    let (fg, bg) = drawn_colors(&palette, attrs, default_bg);
                     let style = Style {
                         bold: attrs.intensity() == Intensity::Bold,
                         dim: attrs.intensity() == Intensity::Half,
@@ -1618,6 +1761,86 @@ mod tests {
         let (text, caret) = e.screen_text();
         assert!(text.starts_with("one\nprompt$ é漢x"));
         assert_eq!(caret, "one\nprompt$ é漢x".chars().count(), "a wide character is one character, not two cells");
+    }
+
+    #[test]
+    fn a_selection_is_placed_in_the_text_a_screen_reader_reads() {
+        let mut e = Emulator::new(GridSize::new(4, 20), Box::new(std::io::sink()));
+        e.feed("one two\r\né漢x end\r\n$ ".as_bytes());
+        let (text, _) = e.screen_text();
+        assert_eq!(text, "one two\né漢x end\n$ \n");
+        let top = e.top_row(0);
+        let at = |row: i64, col: usize| Point { row: top + row, col };
+        let selected = |a: Point, b: Point| {
+            e.screen_selection(a, b).map(|(from, to)| text.chars().skip(from).take(to - from).collect::<String>())
+        };
+        assert_eq!(selected(at(0, 4), at(0, 6)).as_deref(), Some("two"));
+        assert_eq!(selected(at(0, 6), at(0, 4)).as_deref(), Some("two"), "dragged backwards");
+        // é is in column 0, 漢 in columns 1 and 2, x in column 3.
+        assert_eq!(e.screen_selection(at(1, 1), at(1, 3)), Some((9, 11)), "a wide character is one character");
+        assert_eq!(selected(at(1, 1), at(1, 3)).as_deref(), Some("漢x"));
+        assert_eq!(selected(at(1, 2), at(1, 3)).as_deref(), Some("x"), "its second half alone selects nothing, as when copying");
+        assert_eq!(selected(at(1, 0), at(1, 1)).as_deref(), Some("é漢"));
+        // A whole row, as a triple click selects it: the blanks after its end are not text.
+        assert_eq!(selected(at(0, 0), at(0, 19)).as_deref(), Some("one two"));
+        assert_eq!(selected(at(2, 0), at(2, 19)).as_deref(), Some("$ "), "up to the cursor");
+        assert_eq!(e.screen_selection(at(0, 10), at(0, 15)), None, "nothing but blanks after the line's end");
+        assert_eq!(selected(at(0, 4), at(1, 0)).as_deref(), Some("two\né"), "the line break between rows is part of it");
+        assert_eq!(e.screen_selection(at(-5, 0), at(3, 19)), Some((0, text.chars().count())), "everything");
+
+        // With history: only what is on the screen is reported.
+        for n in 0..10 {
+            e.feed(format!("\r\nline {n}").as_bytes());
+        }
+        let (text, _) = e.screen_text();
+        assert_eq!(text, "line 6\nline 7\nline 8\nline 9");
+        let (first, top) = (e.top_row(e.scrollback_len()), e.top_row(0));
+        assert!(first < top);
+        assert_eq!(e.screen_selection(Point { row: first, col: 0 }, Point { row: top - 1, col: 19 }), None, "in the history only");
+        assert_eq!(e.screen_selection(Point { row: first, col: 0 }, Point { row: top + 1, col: 3 }), Some((0, 11)));
+        assert_eq!(e.screen_selection(Point { row: first, col: 0 }, Point { row: top + 3, col: 19 }), Some((0, 27)));
+    }
+
+    #[test]
+    fn a_screen_reader_is_told_how_a_run_of_text_looks() {
+        let mut e = Emulator::new(GridSize::new(4, 40), Box::new(std::io::sink()));
+        e.feed("ab \x1b[1;31mBOLD\x1b[0m \x1b[3;4;9;48;2;0;0;255m漢z\x1b[0m end\r\n".as_bytes());
+        e.feed(b"\x1b[7mrev\x1b[0m\x1b[4:3mwavy\x1b[0m\x1b[21mtwo\x1b[0m");
+        let plain = e.default_text_attributes();
+        assert!(!plain.bold && !plain.italic && !plain.strikethrough && plain.underline == UnderlineKind::None);
+        assert_eq!((plain.fg, plain.bg), (e.frame(0).default_fg, e.frame(0).default_bg));
+
+        // Row 0 is "ab BOLD 漢z end": 14 characters in 15 columns.
+        let len = e.row_text(0).chars().count();
+        assert_eq!(len, 14);
+        let run = |at: usize| e.text_run_at(0, at, len).unwrap();
+        assert_eq!(run(1), TextRun { start: 0, end: 3, attributes: plain });
+        let bold = run(4);
+        assert_eq!((bold.start, bold.end), (3, 7));
+        let drawn = e.frame(0).rows[0].cells.iter().find(|cell| cell.col == 3).unwrap().fg;
+        assert_eq!(bold.attributes, TextAttributes { bold: true, fg: drawn, ..plain }, "the colour is the one drawn");
+        assert_ne!(drawn, plain.fg);
+        assert_eq!(run(7), TextRun { start: 7, end: 8, attributes: plain });
+        let fancy = TextAttributes { italic: true, underline: UnderlineKind::Single, strikethrough: true, bg: Rgb(0, 0, 255), ..plain };
+        assert_eq!(run(8), TextRun { start: 8, end: 10, attributes: fancy }, "a wide character is one character");
+        assert_eq!(run(9), run(8));
+        assert_eq!(run(13), TextRun { start: 10, end: 14, attributes: plain }, "it ends where the row's text ends");
+        assert_eq!(e.text_run_at(0, 14, len), None);
+        assert_eq!(e.text_run_at(0, 1, 2), Some(TextRun { start: 0, end: 2, attributes: plain }), "nothing past the given length");
+
+        // Row 1 is "revwavytwo".
+        let run = |at: usize| e.text_run_at(1, at, 10).unwrap();
+        assert_eq!(run(0), TextRun { start: 0, end: 3, attributes: TextAttributes { fg: plain.bg, bg: plain.fg, ..plain } });
+        assert_eq!(run(5), TextRun { start: 3, end: 7, attributes: TextAttributes { underline: UnderlineKind::Curly, ..plain } });
+        assert_eq!(run(9), TextRun { start: 7, end: 10, attributes: TextAttributes { underline: UnderlineKind::Double, ..plain } });
+        // Past the row's cells (the blanks up to a cursor, say) text is plain.
+        assert_eq!(e.text_run_at(1, 12, 14), Some(TextRun { start: 10, end: 14, attributes: plain }));
+        assert_eq!(e.text_run_at(2, 0, 0), None, "an empty row");
+        assert_eq!(e.text_run_at(9, 0, 5), None, "no such row");
+
+        // A hyperlink is drawn underlined, so it is reported so.
+        e.feed(b"\r\n\x1b]8;;https://example.org\x1b\\link\x1b]8;;\x1b\\ x");
+        assert_eq!(e.text_run_at(2, 0, 6), Some(TextRun { start: 0, end: 4, attributes: TextAttributes { underline: UnderlineKind::Single, ..plain } }));
     }
 
     #[test]
