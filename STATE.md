@@ -1,5 +1,5 @@
 # STATE — smarterterm (Intelligent Terminal for Ubuntu, GTK4 + Rust)
-Updated: 2026-11-28 (evening) · by Claude Code (Fable 5.2)
+Updated: 2026-11-28 (late evening) · by Claude Code (Fable 5.2)
 
 ## Goal
 A Linux (Ubuntu first) terminal emulator in Rust + GTK4 that matches Microsoft's Intelligent Terminal
@@ -25,7 +25,7 @@ and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode; also f
 pane, locally or over `ssh -t`) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-466 tests, the 143 checks of `tools/gui-smoke.sh` and the 18 of `tools/a11y-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
+470 tests, the 147 checks of `tools/gui-smoke.sh` and the 18 of `tools/a11y-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -45,8 +45,10 @@ What is left after 2026-11-28 (done items are under "Done (recent)"):
    Orca on the terminal (reading, selection, bold and colours); answer the OPEN-QUESTIONS rows.
 2. `?task` in the palette: the pane's contents as context (Szymon's call, OPEN-QUESTIONS). Copilot
    signed in (no Copilot account here; the sign-in screen and its device code work).
-3. M8, what is left: sessions on a host that survive a disconnect (a remote `sthost`, WezTerm's
-   mux-server idea); hand-written `ssh` profiles as hosts; `stctl split-pane` beside an SSH pane.
+3. M8, what is left: sessions on a host that survive a disconnect. Two ways: a remote `sthost`
+   (WezTerm's mux-server idea; needs our program on the host, for its architecture), or tmux on
+   the host through `ssh -t HOST tmux -CC new -A` (works today when typed; could be offered as
+   "Attach to tmux on this host" with nothing to install). Not started: Szymon's call.
 4. M10: text extents for screen readers once the baseline is GTK 4.16; a maintainer for the package.
 5. M7: a built-in agent's cloud back ends (needs API keys: not for an unattended run).
 6. Agent pane: `stctl agent-hook` (only for `agentSessionManagement`, off by default; waits for the
@@ -319,6 +321,14 @@ What is left after 2026-11-28 (done items are under "Done (recent)"):
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-28 (evening) Hand-written `ssh` profiles are hosts, and `stctl split-pane` stays on the host.
+  A profile whose `commandline` is `ssh`, options and one destination (`ssh -p 2222 me@box`) gets
+  `Profile.ssh` like a generated one, with its options kept for every pane (`SshHost.options`,
+  `SshConfig::host_of_command`, `Written::read` in `st-settings/src/ssh.rs`); a remote command, port
+  forwarding, `-N`/`-T`/`-f`/`-W`, options after the destination or an unknown option leave it an
+  ordinary profile; `-F` or own sharing options mean none of ours. `split_pane` on the control socket
+  uses the host's profile when the request names neither a profile nor a command. 4 unit tests (470),
+  4 smoke checks (147), all passing; clippy clean. Not tried against a real host.
 - 2026-11-28 SSH hosts as profiles (M8; subagent, branch merged). Each concrete `Host` of
   `~/.ssh/config` (and its `Include`s) is a generated profile "SSH - host" (source
   `Windows.Terminal.SSH`, as Windows Terminal's generator; `disabledProfileSources` turns any

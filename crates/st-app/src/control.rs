@@ -598,8 +598,17 @@ fn handle(method: &str, params: &Value) -> Outcome {
             if located.is_agent {
                 return Err("the agent pane cannot be split".into());
             }
-            let profile = profile_for(&located.window, params)?;
-            let command = command_for(profile, params, Some(&located.pane))?;
+            // Beside a pane on an SSH host, a split that names neither a profile nor a command
+            // opens on that host, as the split made with the keyboard does.
+            let named = text_param(params, "profile").is_some() || text_param(params, "commandline").is_some();
+            let host = if named { None } else { window::host_profile_of(&located.window.settings, &located.pane) };
+            let (profile, command) = match host {
+                Some(profile) => (profile, window::command_beside(profile, &located.pane)),
+                None => {
+                    let profile = profile_for(&located.window, params)?;
+                    (profile, command_for(profile, params, Some(&located.pane))?)
+                }
+            };
             let how = match text_param(params, "direction").unwrap_or("auto") {
                 "down" | "up" | "horizontal" => Split::Down,
                 "right" | "left" | "vertical" => Split::Right,

@@ -202,8 +202,10 @@ pub struct Profile {
     /// Where a generated profile came from (for example `smarterterm.shells`); `None` for
     /// profiles written by the user.
     pub source: Option<String>,
-    /// The host a profile generated from the SSH configuration connects to, as long as its
-    /// command line is the generated one (`ssh HOST`); `None` for every other profile.
+    /// The SSH host this profile is a shell on: a profile generated from the SSH configuration
+    /// (`ssh HOST`), or one whose own command line is `ssh`, options and a destination. Its
+    /// panes share one connection. `None` for every other profile, also for `ssh` with a
+    /// command to run there.
     pub ssh: Option<SshHost>,
 }
 
@@ -613,6 +615,11 @@ impl RawProfile {
 
     fn resolve(self, machine: &Machine) -> Profile {
         let font = self.font.unwrap_or_default();
+        // A command line written by hand that only opens a shell on a host is a host too.
+        let ssh = self.ssh.or_else(|| {
+            let (program, arguments) = split_command_line(self.commandline.as_deref()?)?;
+            machine.ssh.host_of_command(&program, &arguments)
+        });
         Profile {
             name: self.name.unwrap_or_else(|| "Profile".into()),
             guid: self.guid,
@@ -638,7 +645,7 @@ impl RawProfile {
             marks_on_scrollbar: self.show_marks_on_scrollbar.unwrap_or(true),
             close_on_exit: self.close_on_exit.unwrap_or_default(),
             source: self.source,
-            ssh: self.ssh,
+            ssh,
         }
     }
 }
@@ -969,7 +976,7 @@ mod tests {
         let build = &settings.profiles[2];
         assert_eq!(build.source.as_deref(), Some("Windows.Terminal.SSH"));
         assert_eq!(build.command(), Some((ssh.clone(), vec!["build".into()])));
-        assert_eq!(build.ssh, Some(SshHost { name: "build".into(), own_sharing: false, remote_command: false }));
+        assert_eq!(build.ssh, Some(SshHost { name: "build".into(), options: Vec::new(), own_sharing: false, remote_command: false }));
         // A name a shell would trip over is quoted in the command line.
         assert_eq!(settings.profiles[3].command(), Some((ssh.clone(), vec!["my;box".into()])));
         assert!(settings.profiles[4].ssh.as_ref().unwrap().own_sharing);
@@ -1012,6 +1019,34 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+
+    #[test]
+    fn a_profile_whose_command_line_is_ssh_to_a_host_is_a_host() {
+        let (machine, dir) = machine_with_ssh("Host build\nHost shared\n    ControlPath ~/.ssh/cm-%C\n", "written");
+        let settings = Settings::parse(
+            r#"{ "profiles": { "list": [
+            { "name": "Box", "commandline": "ssh -p 2222 me@box" },
+            { "name": "Logs", "commandline": "ssh box journalctl -f" },
+            { "name": "Shared", "commandline": "ssh shared" },
+            { "name": "SSH - build", "commandline": "ssh -A build" },
+            { "name": "Tunnel", "commandline": "ssh -N -L 8080:localhost:80 box" },
+            { "name": "Mosh", "commandline": "mosh box" }
+        ] } }"#,
+            &machine,
+        );
+        let by_name = |name: &str| settings.profiles.iter().find(|p| p.name == name).unwrap();
+        let hand = by_name("Box").ssh.clone().unwrap();
+        assert_eq!((hand.name.as_str(), hand.options.join(" "), hand.own_sharing), ("me@box", "-p 2222".into(), false));
+        // The command line itself is kept as written: it is what the profile shows and runs.
+        assert_eq!(by_name("Box").command(), Some(("ssh".into(), vec!["-p".into(), "2222".into(), "me@box".into()])));
+        assert!(by_name("Shared").ssh.as_ref().unwrap().own_sharing);
+        // A generated profile given options of the user's stays a host, with them.
+        assert_eq!(by_name("SSH - build").ssh.as_ref().unwrap().options, ["-A"]);
+        for other in ["Logs", "Tunnel", "Mosh", "Bash"] {
+            assert_eq!(by_name(other).ssh, None, "{other}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn colours_parse() {
         assert_eq!(Color::parse("#0C0C0C"), Some(Color(12, 12, 12)));

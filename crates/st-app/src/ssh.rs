@@ -96,6 +96,8 @@ pub fn arguments(host: &SshHost, remote_dir: Option<&Path>) -> Vec<String> {
 
 fn arguments_with(host: &SshHost, remote_dir: Option<&Path>, control_dir: Option<&Path>) -> Vec<String> {
     let mut arguments = control_dir.map(sharing_options).unwrap_or_default();
+    // What a command line written by hand asks for (a port, a key) holds for every pane.
+    arguments.extend(host.options.iter().cloned());
     // A host with a RemoteCommand of its own takes no command from us.
     let command = remote_dir.filter(|_| !host.remote_command).and_then(remote_shell_in);
     if command.is_some() {
@@ -112,7 +114,7 @@ mod tests {
     use super::*;
 
     fn host(name: &str) -> SshHost {
-        SshHost { name: name.into(), own_sharing: false, remote_command: false }
+        SshHost { name: name.into(), options: Vec::new(), own_sharing: false, remote_command: false }
     }
 
     #[test]
@@ -124,6 +126,10 @@ mod tests {
         );
         // Without a private directory, or with sharing the user set up, it is plain `ssh HOST`.
         assert_eq!(arguments_with(&host("build"), None, None), ["build"]);
+        // A command line written by hand keeps its options, in every pane of the host.
+        let hand = SshHost { options: vec!["-p".into(), "2222".into()], ..host("me@box") };
+        assert_eq!(arguments_with(&hand, None, Some(dir))[6..], ["-p", "2222", "me@box"]);
+        assert_eq!(arguments_with(&hand, Some(Path::new("/srv")), None), ["-p", "2222", "-t", "me@box", "cd '/srv'; exec \"$SHELL\" -l"]);
     }
 
     #[test]

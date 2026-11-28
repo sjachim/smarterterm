@@ -1264,14 +1264,14 @@ fn add_profile_tab(tabs: &adw::TabView, settings: &Settings, profile: &Profile) 
 
 /// The profile of a pane that is a connection to an SSH host: what a split or a new tab made
 /// from it runs, so that they open on the same host (over the same connection).
-fn host_profile_of<'a>(settings: &'a Settings, pane: &TerminalView) -> Option<&'a Profile> {
+pub(crate) fn host_profile_of<'a>(settings: &'a Settings, pane: &TerminalView) -> Option<&'a Profile> {
     let name = pane.profile();
     settings.profiles.iter().chain(&settings.hidden_profiles).find(|profile| profile.name == name).filter(|profile| profile.ssh.is_some())
 }
 
 /// What a new pane made from `beside`, a pane on an SSH host, runs: the same profile, in the
 /// folder the shell there last reported, if it reports one.
-fn command_beside(profile: &Profile, beside: &TerminalView) -> Command {
+pub(crate) fn command_beside(profile: &Profile, beside: &TerminalView) -> Command {
     let remote = beside.reported_directory().map(|(_, dir)| dir);
     command_in(profile, beside.working_directory(), remote.as_deref())
 }

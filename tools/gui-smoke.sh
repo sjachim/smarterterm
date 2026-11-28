@@ -67,6 +67,9 @@ focused_pane() { # the active pane of the tab in view
     local tab; tab=$(st --json list-tabs | python3 -I -c "import sys,json; d=json.load(sys.stdin); d=d['tabs'] if isinstance(d,dict) else d; print([t['tab_id'] for t in d if t['is_active']][0])")
     st --json list-panes | python3 -I -c "import sys,json; p=[p for p in json.load(sys.stdin)['panes'] if str(p['tab_id'])=='$tab' and not p['is_agent_pane']]; print(([q for q in p if q['is_active']] or p)[0]['session_id'])"
 }
+profile_of() { # profile_of PANE: the name of the profile the pane runs
+    st --json list-panes | python3 -I -c "import sys,json; print([p['profile'] for p in json.load(sys.stdin)['panes'] if p['session_id']=='$1'][0])"
+}
 screen_has() { st capture-pane ${2:+-t "$2"} -l 400 | grep -qF -- "$1"; }
 events_have() { grep -qF -- "$1" "$work/events.jsonl"; }
 is() { [ "$1" = "$2" ]; }
@@ -91,12 +94,12 @@ for line in sys.stdin:
 print(n)"
 }
 
-settings() { # settings EXTRA-JSON-MEMBERS
+settings() { # settings [EXTRA-JSON-MEMBERS [MORE-PROFILES]]
     cat > "$home/.config/smarterterm/settings.json" <<JSON
 { "defaultProfile": "Bash", "acpAgent": "custom:mock",
   "acpCustomCommand": "python3 -I $repo/docs/research/spike-b/mock_acp_agent.py",
   ${1:-}
-  "profiles": { "list": [ { "name": "Python", "hidden": true }, { "name": "IPython", "hidden": true } ] } }
+  "profiles": { "list": [ { "name": "Python", "hidden": true }, { "name": "IPython", "hidden": true }${2:-} ] } }
 JSON
 }
 
@@ -532,7 +535,7 @@ Host ownbox
     ControlPath ~/.ssh/cm-%C
 CONF
 printf 'Host included\n' > "$home/.ssh/conf.d/10-more.conf"
-settings
+settings '' ', { "name": "Hand box", "commandline": "ssh -p 2222 me@handbox" }'
 sleep 1.5
 tabs_before=$(count tabs)
 st list-profiles > "$work/profiles"
@@ -557,9 +560,23 @@ check "a new tab from a host's pane is on that host, in the folder its shell rep
 check "and it is a pane of the host's profile" is "$(st --json list-panes | python3 -I -c "import sys,json; print([p['profile'] for p in json.load(sys.stdin)['panes'] if p['session_id']=='$(focused_pane)'][0])")" "SSH - smokebox"
 st new-tab -p "SSH - ownbox" >/dev/null; sleep 1.5
 check "a host with its own ControlPath in the configuration gets no options of ours" is "$(sed -n 4p "$work/ssh.log")" "<ownbox>"
+# stctl's split beside a host's pane stays on the host, unless it names a profile.
+own=$(focused_pane)
+st split-pane -t "$own" >/dev/null; sleep 1.2
+by_ctl=$(focused_pane)
+check "stctl split-pane beside a host's pane opens on that host" is "$(sed -n 5p "$work/ssh.log")/$(profile_of "$by_ctl")" "<ownbox>/SSH - ownbox"
+st split-pane -t "$own" -p Bash >/dev/null; sleep 1.2
+check "and the profile it names, when it names one" is "$(wc -l < "$work/ssh.log")/$(profile_of "$(focused_pane)")" "5/Bash"
+st kill-pane -t "$(focused_pane)" >/dev/null; st kill-pane -t "$by_ctl" >/dev/null; sleep 0.8
+# A profile whose own command line is ssh to a host is a host too, with the options it gives.
+st new-tab -p "Hand box" >/dev/null; sleep 1.5
+check "a profile written by hand as ssh to a host shares one connection too" is "$(sed -n 6p "$work/ssh.log")" "$sharing<-p><2222><me@handbox>"
+x key alt+shift+plus sleep 1.2
+check "and a split from its pane opens there, with the options it was given" is "$(sed -n 7p "$work/ssh.log")" "$sharing<-p><2222><me@handbox>"
+x key ctrl+shift+w sleep 0.8 key ctrl+shift+w sleep 0.8
 # The four panes on "hosts" are closed from the keyboard, the last tab first.
 x key ctrl+shift+w sleep 0.8 key ctrl+shift+w sleep 0.8 key ctrl+shift+w sleep 0.8 key ctrl+shift+w sleep 0.8
-check "closing them leaves the tabs there were" is "$(count tabs)/$(wc -l < "$work/ssh.log")" "$tabs_before/4"
+check "closing them leaves the tabs there were" is "$(count tabs)/$(wc -l < "$work/ssh.log")" "$tabs_before/7"
 settings '"disabledProfileSources": ["Windows.Terminal.SSH"],'
 sleep 1.5
 check "disabledProfileSources turns the SSH profiles off" sh -c "'$bin/stctl' list-profiles > '$work/profiles' && grep -q Bash '$work/profiles' && ! grep -q 'SSH - ' '$work/profiles'"

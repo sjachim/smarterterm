@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session -p stlocal && tools/build-wta.sh --
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 143 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 147 checks
 tools/a11y-check.sh                      # what a screen reader reads, on a private display and bus
 ```
 
@@ -363,8 +363,20 @@ closed. If your SSH configuration already sets `ControlMaster`, `ControlPath` or
 where the host can be reached by it (its own `Host` block, a pattern that matches it, `Host *`,
 the top of the file, any `Match` block, or `/etc/ssh/ssh_config`), smarterterm adds none of
 these options and `ssh` shares, or does not, as you configured it. A host with a `RemoteCommand`
-is never given a folder to start in. A generated profile whose `commandline` you replace is an
-ordinary profile of yours: none of this applies to it.
+is never given a folder to start in.
+
+A profile of your own is a host too when its `commandline` only opens a shell there: `ssh`,
+options and one destination, as in `"commandline": "ssh -p 2222 -i ~/.ssh/box me@box"`. Its
+panes share a connection the same way and keep the options you wrote, and so does a generated
+profile whose `commandline` you replace with such a line. Anything else runs exactly as written
+and a split beside it opens the default profile: a command to run on the host
+(`ssh build tmux new -A`), port forwarding (`-L`, `-R`, `-D`, which a second pane could not
+repeat), a session without a terminal or a shell (`-N`, `-T`, `-f`, `-W`), options after the
+destination. With `-F` (a configuration file of its own) or sharing options of your own (`-M`,
+`-S`, `-o ControlPath=…`) the line is repeated for a split without our sharing options.
+
+`stctl split-pane` beside a pane on a host opens on that host as well; with `-p PROFILE` or
+`-c COMMAND` it opens what it names.
 
 Limits: a profile you write yourself (`"commandline": "ssh build"`) is run as written, without
 connection sharing, and a split from it is a local shell. A login shell on the host that reads

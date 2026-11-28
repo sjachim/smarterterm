@@ -20,8 +20,12 @@ const MAX_FILES: usize = 64;
 /// A host named in the SSH configuration, and what the configuration already decides for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SshHost {
-    /// The name as written after `Host`, and as given to `ssh`.
+    /// The name as written after `Host`, and as given to `ssh`; for a command line written
+    /// by hand, its destination as written (`me@box`).
     pub name: String,
+    /// The options a command line written by hand gives before the destination, kept for
+    /// every pane of the host; none for a host of the configuration.
+    pub options: Vec<String>,
     /// The configuration sets `ControlMaster`, `ControlPath` or `ControlPersist` where this
     /// host can be reached by it: connection sharing is then the user's, and left alone.
     pub own_sharing: bool,
@@ -111,9 +115,32 @@ impl SshConfig {
         let applying = || self.sections.iter().filter(|section| section.scope.may_apply(name));
         SshHost {
             name: name.to_string(),
+            options: Vec::new(),
             own_sharing: applying().any(|section| section.sharing),
             remote_command: applying().any(|section| section.remote_command),
         }
+    }
+
+    /// The host a command line written by hand connects to, if all it does is open a shell
+    /// there: `ssh`, options that leave it that, and one destination (`ssh -p 2222 me@box`).
+    /// Its panes can then share a connection like those of a host of the configuration.
+    ///
+    /// `None` for anything else, which is then run as written and never repeated: a remote
+    /// command, port forwarding, a session without a terminal or a shell, an option this
+    /// does not know. With a configuration file of its own (`-F`) nothing is known of what
+    /// that file sets, so the host is treated as having its own sharing and command.
+    pub fn host_of_command(&self, program: &str, arguments: &[String]) -> Option<SshHost> {
+        if Path::new(program).file_name().and_then(|name| name.to_str()) != Some("ssh") {
+            return None;
+        }
+        let written = Written::read(arguments)?;
+        let configured = self.host(host_of_destination(&written.destination));
+        Some(SshHost {
+            name: written.destination,
+            options: written.options,
+            own_sharing: written.sharing || written.own_file || configured.own_sharing,
+            remote_command: written.remote_command || written.own_file || configured.remote_command,
+        })
     }
 
     fn read(&mut self, text: &str, scope: Scope, include: &mut dyn FnMut(&str) -> Vec<String>, depth: usize, files: &mut usize) {
@@ -159,6 +186,112 @@ impl SshConfig {
 
     fn current(&mut self) -> &mut Section {
         self.sections.last_mut().expect("reading starts by opening a section")
+    }
+}
+
+/// Options of `ssh` that take no argument and leave the session a shell on the host.
+const PLAIN_FLAGS: &str = "46AaCKkMqtvXxYy";
+/// Options of `ssh` that take an argument and leave the session a shell on the host.
+const PLAIN_VALUED: &str = "BbcEeFIiJlmoPpS";
+/// Keywords of `-o` that make the session something else than a shell in a terminal, or that
+/// a second pane could not repeat (a forwarded port is already taken).
+const OTHER_SESSION_KEYWORDS: [&str; 9] = [
+    "localforward",
+    "remoteforward",
+    "dynamicforward",
+    "tunnel",
+    "sessiontype",
+    "requesttty",
+    "forkafterauthentication",
+    "stdinnull",
+    "permitremoteopen",
+];
+
+/// An `ssh` command line that opens a shell on a host, taken apart.
+#[derive(Debug, PartialEq, Eq)]
+struct Written {
+    /// Everything before the destination.
+    options: Vec<String>,
+    destination: String,
+    /// It says itself how the connection is shared (`-M`, `-S`, `-o ControlPath=…`).
+    sharing: bool,
+    /// It gives a `RemoteCommand`.
+    remote_command: bool,
+    /// It names a configuration file of its own (`-F`).
+    own_file: bool,
+}
+
+impl Written {
+    /// Read the arguments the way `ssh` does (letters may be run together, `-p2222`, and an
+    /// option's argument may be the next word). `None` unless they are options of the two
+    /// lists above followed by exactly one destination.
+    fn read(arguments: &[String]) -> Option<Self> {
+        let (mut sharing, mut remote_command, mut own_file) = (false, false, false);
+        let mut at = 0;
+        while let Some(letters) = arguments.get(at).and_then(|word| word.strip_prefix('-')) {
+            // "-" is no option, and after "--" a word of ours (`-t`) would be the destination.
+            if letters.is_empty() || letters.starts_with('-') {
+                return None;
+            }
+            for (index, letter) in letters.char_indices() {
+                if PLAIN_FLAGS.contains(letter) {
+                    sharing |= letter == 'M';
+                    continue;
+                }
+                if !PLAIN_VALUED.contains(letter) {
+                    return None;
+                }
+                let rest = &letters[index + letter.len_utf8()..];
+                let value = if rest.is_empty() {
+                    at += 1;
+                    arguments.get(at)?.as_str()
+                } else {
+                    rest
+                };
+                match letter {
+                    'S' => sharing = true,
+                    'F' => own_file = true,
+                    'o' => {
+                        let keyword = value.trim_start().split(|c: char| c == '=' || c.is_whitespace()).next().unwrap_or_default().to_ascii_lowercase();
+                        match keyword.as_str() {
+                            "controlmaster" | "controlpath" | "controlpersist" => sharing = true,
+                            "remotecommand" => remote_command = true,
+                            other if OTHER_SESSION_KEYWORDS.contains(&other) => return None,
+                            _ => {}
+                        }
+                    }
+                    _ => {}
+                }
+                break;
+            }
+            at += 1;
+        }
+        let destination = arguments.get(at).filter(|word| is_plain_host(word))?;
+        // Anything after the destination is a command, or more options: not ours to repeat.
+        (at + 1 == arguments.len()).then(|| Written {
+            options: arguments[..at].to_vec(),
+            destination: destination.clone(),
+            sharing,
+            remote_command,
+            own_file,
+        })
+    }
+}
+
+/// The host of a destination as `ssh` takes one: `host`, `user@host` or
+/// `ssh://[user@]host[:port]`. It is what the `Host` lines of the configuration are matched
+/// against.
+fn host_of_destination(destination: &str) -> &str {
+    match destination.strip_prefix("ssh://") {
+        Some(uri) => {
+            let authority = uri.split('/').next().unwrap_or_default();
+            let host = authority.rsplit('@').next().unwrap_or_default();
+            match host.strip_prefix('[').and_then(|v6| v6.split_once(']')) {
+                Some((v6, _)) => v6,
+                None => host.split(':').next().unwrap_or_default(),
+            }
+        }
+        None => destination.rsplit('@').next().unwrap_or_default(),
     }
 }
 
@@ -415,4 +548,86 @@ mod tests {
         assert!(config.host("a.corp").own_sharing && !config.host("b.lab").own_sharing);
         assert_eq!(names(&config), ["a.corp", "b.lab"]);
     }
+    fn words(line: &str) -> Vec<String> {
+        line.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn a_command_line_that_only_opens_a_shell_on_a_host_is_a_host() {
+        let config = SshConfig::parse("Host shared\n    ControlPath ~/.ssh/cm-%C\nHost mux\n    RemoteCommand tmux new -A\n", &mut |_| Vec::new());
+        let host = |line: &str| config.host_of_command("ssh", &words(line));
+        let plain = host("-p 2222 -i ~/.ssh/box me@box").unwrap();
+        assert_eq!((plain.name.as_str(), plain.options.join(" ")), ("me@box", "-p 2222 -i ~/.ssh/box".into()));
+        assert!(!plain.own_sharing && !plain.remote_command);
+        // Letters run together, an argument stuck to its letter, a jump host, an option by name.
+        assert_eq!(host("-4Cp2222 box").unwrap().options, ["-4Cp2222"]);
+        assert_eq!(host("-tt -J gate -o ServerAliveInterval=30 box").unwrap().options.len(), 5);
+        assert_eq!(host("box").unwrap().options, Vec::<String>::new());
+        // By its full path too, but no other program, however it is named.
+        assert!(config.host_of_command("/usr/bin/ssh", &words("box")).is_some());
+        for other in ["mosh", "autossh", "ssh-add", "/opt/ssh/sshpass", ""] {
+            assert_eq!(config.host_of_command(other, &words("box")), None, "{other}");
+        }
+
+        // What the configuration says of the host is found behind a user name and in an address.
+        assert!(host("me@shared").unwrap().own_sharing);
+        assert!(host("ssh://me@shared:2222").unwrap().own_sharing);
+        assert!(host("mux").unwrap().remote_command && !host("mux").unwrap().own_sharing);
+        // And what the command line says itself.
+        for own in ["-M box", "-S ~/.ssh/s box", "-o ControlPath=none box", "-oControlMaster=auto box", "-o ControlPersist=5 box"] {
+            assert!(host(own).unwrap().own_sharing, "{own}");
+        }
+        let said = config.host_of_command("ssh", &["-o".into(), "RemoteCommand tmux new -A".into(), "box".into()]).unwrap();
+        assert!(said.remote_command && !said.own_sharing);
+        // A configuration file of its own: unknown, so nothing of ours is added.
+        let own_file = host("-F ~/work.conf box").unwrap();
+        assert!(own_file.own_sharing && own_file.remote_command);
+    }
+
+    #[test]
+    fn other_ssh_command_lines_are_left_as_written() {
+        let config = SshConfig::default();
+        for other in [
+            "",                                // nowhere to go
+            "-p 2222",                         // an option and no destination
+            "-p",                              // an option without its argument
+            "box uptime",                      // a command to run there
+            "-t box tmux new -A",              // the same, in a terminal
+            "box -p 2222",                     // options after the destination
+            "-N -L 8080:localhost:80 box",     // forwarding only
+            "-L 8080:localhost:80 box",        // a port a second pane could not take
+            "-D 1080 box",
+            "-R 9000:localhost:9000 box",
+            "-o LocalForward=8080 localhost:80 box",
+            "-oRequestTTY=no box",
+            "-T box",                          // no terminal
+            "-f box",                          // goes to the background
+            "-W gate:22 box",                  // a pipe, not a shell
+            "-s box",                          // a subsystem
+            "-O check box",                    // a word to a running connection
+            "-G box",                          // prints the configuration
+            "-V",
+            "-- box",                          // an end of options before our own
+            "- box",
+            "-Z box",                          // an option that does not exist
+            "*.example.org",
+        ] {
+            assert_eq!(config.host_of_command("ssh", &words(other)), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn the_host_of_a_destination() {
+        for (destination, host) in [
+            ("box", "box"),
+            ("me@box", "box"),
+            ("ssh://box", "box"),
+            ("ssh://me@box:2222", "box"),
+            ("ssh://me@[fe80::1]:2222", "fe80::1"),
+            ("ssh://box/", "box"),
+        ] {
+            assert_eq!(host_of_destination(destination), host, "{destination}");
+        }
+    }
+
 }
