@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session -p stlocal && tools/build-wta.sh --
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 129 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 143 checks
 tools/a11y-check.sh                      # what a screen reader reads, on a private display and bus
 ```
 

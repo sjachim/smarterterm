@@ -156,6 +156,16 @@ x key ctrl+shift+t sleep 1.2
 check "Ctrl+Shift+T opens a tab" is "$(count tabs)" 2
 x key ctrl+shift+w sleep 0.8
 check "closing its only pane closes the tab" is "$(count tabs)" 1
+# A pane closed in a tab that is not in view (here from outside, through stctl): the keyboard stays
+# in the tab that is.
+x key ctrl+shift+t sleep 1.2 key alt+shift+plus sleep 1.2 key ctrl+pgup sleep 0.8
+hidden=$(st --json list-panes | python3 -I -c "import sys,json; print(json.load(sys.stdin)['panes'][-1]['session_id'])")
+st kill-pane -t "$hidden" >/dev/null; sleep 0.8
+x type "echo still-typing-here" key Return sleep 0.8
+check "a pane closed in a tab out of view leaves the keyboard where it was" sh -c "[ $(count panes) = 2 ] && '$bin/stctl' capture-pane -t '$(focused_pane)' | grep -q '^still-typing-here'"
+st kill-pane -t "$(st --json list-panes | python3 -I -c "import sys,json; print(json.load(sys.stdin)['panes'][-1]['session_id'])")" >/dev/null; sleep 0.8
+x type "echo after-the-tab-went" key Return sleep 0.8
+check "and so does the last pane of such a tab, which ends the tab" sh -c "[ $(count tabs) = 1 ] && '$bin/stctl' capture-pane | grep -q '^after-the-tab-went'"
 
 # ---- shell integration and the error indicator ----
 check "no command is marked as failed before one has" is "$(red_pixels)" 0

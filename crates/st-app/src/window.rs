@@ -1321,7 +1321,17 @@ pub(crate) fn close_pane(tabs: &adw::TabView, pane: &TerminalView) {
     let removed = panes::remove(pane);
     pane.kill();
     match removed {
-        Removed::FocusNext(next) => panes::focus_later(&next),
+        // In the tab in view the keyboard moves to the pane beside it. In a tab out of view
+        // (closed from outside, or its program ended) the keyboard stays where it is: focus
+        // given to a pane that is not shown would leave it in no pane at all. That tab only
+        // notes the pane for when it is next shown.
+        Removed::FocusNext(next) if tabs.selected_page().as_ref() == Some(&page) => panes::focus_later(&next),
+        Removed::FocusNext(next) => {
+            let terminals = pane_root(&page).map(|root| panes::terminals(&root)).unwrap_or_default();
+            if !terminals.iter().any(|pane| pane.has_css_class(ACTIVE)) {
+                next.add_css_class(ACTIVE);
+            }
+        }
         Removed::TabEmpty => {
             // Its last pane closing ends a tab, kept running or not.
             crate::kept::unmark(pane_root(&page).map_or(0, |root| tab_id(&root)));
