@@ -315,6 +315,7 @@ What is left after the unattended run of 2026-11-27 (done items are under "Done 
   and every image cell's part, padding, layer and kitty ids; `Emulator::feed_snapshot` puts them back.
   Older windows ignore the string; no protocol change. Limits: 32 MiB of image data per snapshot,
   kitty's images-by-id list. 6 unit tests, 1 smoke check (a lime square survives closing the window).
+  Szymon confirmed it on his desktop from the installed .deb (2026-11-28).
 - 2026-11-24 tmux -CC typed in a pane (also at the end of `ssh -t`): its session opens as tabs, the pane
   becomes the gateway (a notice; Escape detaches; shell back afterwards). `st_core::control_mode::Gate`
   splits the pane's output; the keyboard is held back from the PTY meanwhile. Verified on Xvfb, also
