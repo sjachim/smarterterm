@@ -13,6 +13,7 @@ mod prefs;
 mod screen;
 mod search;
 mod sidebar;
+mod ssh;
 mod tmux;
 mod shell_integration;
 mod window;

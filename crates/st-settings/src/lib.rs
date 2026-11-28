@@ -11,11 +11,13 @@ mod actions;
 mod agent;
 pub mod edit;
 mod jsonc;
+mod ssh;
 
 use std::path::{Path, PathBuf};
 
 pub use actions::{Action, KeyBindings, KeyChord, Side};
 pub use agent::{AgentSettings, Delegation, KNOWN_AGENTS, KnownAgent, PanePosition, ResolvedAgent};
+pub use ssh::{SSH_SOURCE, SshConfig, SshHost};
 
 use serde::Deserialize;
 
@@ -200,6 +202,9 @@ pub struct Profile {
     /// Where a generated profile came from (for example `smarterterm.shells`); `None` for
     /// profiles written by the user.
     pub source: Option<String>,
+    /// The host a profile generated from the SSH configuration connects to, as long as its
+    /// command line is the generated one (`ssh HOST`); `None` for every other profile.
+    pub ssh: Option<SshHost>,
 }
 
 impl Profile {
@@ -229,15 +234,24 @@ pub struct Machine {
     pub home: Option<PathBuf>,
     /// Directories of `$PATH`, searched for programs that are not login shells.
     pub path: Vec<PathBuf>,
+    /// The user's SSH configuration (`~/.ssh/config`), whose hosts become profiles.
+    pub ssh: SshConfig,
 }
 
 impl Machine {
     /// Read the real machine.
     pub fn detect() -> Self {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        // The system-wide file is read for what it sets for every host, not for hosts to offer.
+        let ssh = match home.as_deref().filter(|home| home.is_absolute()) {
+            Some(home) => SshConfig::load(home).with_settings_of(SshConfig::load_file(Path::new("/etc/ssh"), "ssh_config", home)),
+            None => SshConfig::default(),
+        };
         Self {
             etc_shells: std::fs::read_to_string("/etc/shells").unwrap_or_default(),
             login_shell: std::env::var("SHELL").ok(),
-            home: std::env::var_os("HOME").map(PathBuf::from),
+            home,
+            ssh,
             path: std::env::var_os("PATH")
                 .map(|p| std::env::split_paths(&p).collect())
                 .unwrap_or_default(),
@@ -340,6 +354,9 @@ struct RawSettings {
     keep_sessions_running: Option<bool>,
     tmux_control_mode: Option<bool>,
     show_tabs_in_titlebar: Option<bool>,
+    /// Windows Terminal's list of profile generators that are not to run, by their source name.
+    #[serde(default)]
+    disabled_profile_sources: Vec<String>,
 }
 
 /// `profiles` is an object with `defaults` and `list`; very old files have just the list.
@@ -405,6 +422,9 @@ struct RawProfile {
     close_on_exit: Option<CloseOnExit>,
     hidden: Option<bool>,
     source: Option<String>,
+    /// Set by the SSH profile generator, never read from the file.
+    #[serde(skip)]
+    ssh: Option<SshHost>,
 }
 
 /// Room round the text, in pixels, on each side of the pane.
@@ -562,6 +582,8 @@ impl RawProfile {
     /// Fill what this profile leaves unset from `base`.
     fn over(self, base: &RawProfile) -> RawProfile {
         RawProfile {
+            // A generated SSH profile whose command line the user replaced is no longer "ssh HOST".
+            ssh: self.ssh.or_else(|| base.ssh.clone().filter(|_| self.commandline.is_none())),
             name: self.name.or_else(|| base.name.clone()),
             guid: self.guid.or_else(|| base.guid.clone()),
             commandline: self.commandline.or_else(|| base.commandline.clone()),
@@ -616,6 +638,7 @@ impl RawProfile {
             marks_on_scrollbar: self.show_marks_on_scrollbar.unwrap_or(true),
             close_on_exit: self.close_on_exit.unwrap_or_default(),
             source: self.source,
+            ssh: self.ssh,
         }
     }
 }
@@ -661,7 +684,8 @@ pub fn built_in_schemes() -> Vec<ColorScheme> {
         .collect()
 }
 
-/// Profiles for the shells and interpreters found on the machine.
+/// Profiles for the shells and interpreters found on the machine, and for the hosts of the
+/// user's SSH configuration.
 fn generated_profiles(machine: &Machine) -> Vec<RawProfile> {
     let listed: Vec<&Path> = machine
         .etc_shells
@@ -705,6 +729,18 @@ fn generated_profiles(machine: &Machine) -> Vec<RawProfile> {
                 name: Some(name.into()),
                 commandline: Some(path.to_string_lossy().into_owned()),
                 source: Some("smarterterm.agents".into()),
+                ..Default::default()
+            });
+        }
+    }
+    // As Windows Terminal's SSH generator does: one profile per host, running `ssh HOST`.
+    if let Some(ssh) = machine.find("ssh") {
+        for host in machine.ssh.hosts() {
+            profiles.push(RawProfile {
+                name: Some(format!("SSH - {}", host.name)),
+                commandline: Some(shell_words::join([ssh.to_string_lossy().as_ref(), host.name.as_str()])),
+                source: Some(SSH_SOURCE.into()),
+                ssh: Some(host),
                 ..Default::default()
             });
         }
@@ -783,14 +819,19 @@ impl Settings {
         }
 
         // Profiles: the generated ones, each overridden by a user entry of the same name, then
-        // the user's own. `profiles.defaults` applies to all of them.
+        // the user's own, then the SSH hosts (as Windows Terminal adds what it finds after what
+        // is listed, and so that the user's own profiles keep their places and their
+        // Ctrl+Shift+number). `profiles.defaults` applies to all of them.
         let (defaults, mut listed) = match raw.profiles {
             Some(RawProfiles::Split(groups)) => (groups.defaults, groups.list),
             Some(RawProfiles::List(list)) => (RawProfile::default(), list),
             None => (RawProfile::default(), Vec::new()),
         };
+        let disabled = |profile: &RawProfile| profile.source.as_ref().is_some_and(|source| raw.disabled_profile_sources.contains(source));
+        let (hosts, local): (Vec<RawProfile>, Vec<RawProfile>) =
+            generated_profiles(machine).into_iter().filter(|profile| !disabled(profile)).partition(|profile| profile.ssh.is_some());
         let mut merged: Vec<RawProfile> = Vec::new();
-        for generated in generated_profiles(machine) {
+        for generated in local {
             let same_name = listed.iter().position(|p| p.name == generated.name);
             merged.push(match same_name {
                 Some(i) => listed.remove(i).over(&generated),
@@ -798,6 +839,13 @@ impl Settings {
             });
         }
         merged.extend(listed);
+        for generated in hosts {
+            // An entry of the user's with the same name adjusts the host's profile where it is.
+            match merged.iter().position(|p| p.name == generated.name) {
+                Some(i) => merged[i] = std::mem::take(&mut merged[i]).over(&generated),
+                None => merged.push(generated),
+            }
+        }
 
         let (hidden, shown): (Vec<RawProfile>, Vec<RawProfile>) =
             merged.into_iter().map(|profile| profile.over(&defaults)).partition(|profile| profile.hidden == Some(true));
@@ -895,7 +943,73 @@ mod tests {
             login_shell: Some("/usr/bin/zsh".into()),
             home: Some("/home/user".into()),
             path: Vec::new(),
+            ssh: SshConfig::default(),
         }
+    }
+
+    /// A machine with an `ssh` program and an SSH configuration. The folder that holds the
+    /// stand-in for `ssh` is the caller's to remove.
+    fn machine_with_ssh(config: &str, tag: &str) -> (Machine, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("st-settings-ssh-bin-{}-{tag}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ssh"), "").unwrap();
+        let ssh = SshConfig::parse(config, &mut |_| Vec::new());
+        (Machine { path: vec![dir.clone()], ssh, ..machine() }, dir)
+    }
+
+    #[test]
+    fn hosts_of_the_ssh_configuration_become_profiles() {
+        let config = "Host build\n    HostName build.example.org\nHost *.example.org\n    User me\nHost my;box\nHost shared\n    ControlPath ~/.ssh/cm-%C\n";
+        let (machine, dir) = machine_with_ssh(config, "profiles");
+        let settings = Settings::parse("", &machine);
+        let names: Vec<_> = settings.profiles.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Bash", "Zsh", "SSH - build", "SSH - my;box", "SSH - shared"]);
+        let ssh = dir.join("ssh").to_string_lossy().into_owned();
+
+        let build = &settings.profiles[2];
+        assert_eq!(build.source.as_deref(), Some("Windows.Terminal.SSH"));
+        assert_eq!(build.command(), Some((ssh.clone(), vec!["build".into()])));
+        assert_eq!(build.ssh, Some(SshHost { name: "build".into(), own_sharing: false, remote_command: false }));
+        // A name a shell would trip over is quoted in the command line.
+        assert_eq!(settings.profiles[3].command(), Some((ssh.clone(), vec!["my;box".into()])));
+        assert!(settings.profiles[4].ssh.as_ref().unwrap().own_sharing);
+        assert_eq!(settings.default_profile().name, "Zsh", "the default is still the login shell");
+        assert!(settings.warnings.is_empty());
+
+        // Without an `ssh` program there is nothing to run them with.
+        let no_program = Machine { path: Vec::new(), ..machine.clone() };
+        assert_eq!(Settings::parse("", &no_program).profiles.len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ssh_profiles_come_after_the_users_own_and_can_be_adjusted_or_turned_off() {
+        let (machine, dir) = machine_with_ssh("Host build pi nas\n", "adjust");
+        let text = r#"{ "profiles": { "list": [
+            { "name": "Mine", "commandline": "htop" },
+            { "name": "SSH - pi", "colorScheme": "Campbell" },
+            { "name": "SSH - nas", "commandline": "ssh -t nas tmux new -A" },
+            { "name": "SSH - build", "hidden": true }
+        ] } }"#;
+        let settings = Settings::parse(text, &machine);
+        let names: Vec<_> = settings.profiles.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Bash", "Zsh", "Mine", "SSH - pi", "SSH - nas"]);
+        let by_name = |name: &str| settings.profiles.iter().find(|p| p.name == name).unwrap();
+        // Adjusted, it is still the host's profile; with a command line of the user's it is theirs.
+        assert_eq!(by_name("SSH - pi").color_scheme, "Campbell");
+        assert_eq!(by_name("SSH - pi").ssh.as_ref().map(|host| host.name.as_str()), Some("pi"));
+        assert_eq!(by_name("SSH - nas").ssh, None);
+        assert_eq!(by_name("SSH - nas").commandline.as_deref(), Some("ssh -t nas tmux new -A"));
+        assert_eq!(settings.hidden_profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["SSH - build"]);
+        assert!(by_name("Mine").ssh.is_none() && by_name("Bash").ssh.is_none());
+
+        // Windows Terminal's switch for a generator, by its source name.
+        let off = Settings::parse(r#"{ "disabledProfileSources": ["Windows.Terminal.SSH"] }"#, &machine);
+        assert_eq!(off.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Bash", "Zsh"]);
+        assert!(off.warnings.is_empty());
+        let no_shells = Settings::parse(r#"{ "disabledProfileSources": ["smarterterm.shells", "Windows.Terminal.Wsl"] }"#, &machine);
+        assert_eq!(no_shells.profiles.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["SSH - build", "SSH - pi", "SSH - nas"]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

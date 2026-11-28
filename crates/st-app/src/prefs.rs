@@ -665,7 +665,11 @@ fn profile_group(
     };
     let switch = |title: &str, subtitle: &str, on: bool| adw::SwitchRow::builder().title(title).subtitle(subtitle).active(on).build();
     let cursor_names: Vec<&str> = CURSORS.iter().map(|(_, name)| *name).collect();
-    let found = if profile.source.is_some() { "Found on this machine. " } else { "" };
+    let found = match &profile.source {
+        Some(source) if source == st_settings::SSH_SOURCE => "A host of your SSH configuration. ",
+        Some(_) => "Found on this machine. ",
+        None => "",
+    };
     let group = adw::PreferencesGroup::builder()
         .title(profile.name.as_str())
         .description(format!("{found}What is set here is the profile's own and wins over Appearance."))

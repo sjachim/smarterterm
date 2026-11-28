@@ -44,6 +44,10 @@ chmod +x "$work/bin/claude"
 printf '#!/bin/sh\nexit 0\n' > "$work/bin/ollama"
 chmod +x "$work/bin/ollama"
 ollama_port=$((20000 + n))
+# A stand-in for ssh: it writes down what it was given (one line per run, each argument between
+# angle brackets) and is a shell on this machine. No connection is made to anywhere.
+printf '#!/bin/sh\nfor a in "$@"; do printf "<%%s>" "$a"; done >> "%s"\necho >> "%s"\nexec /bin/bash --noprofile\n' "$work/ssh.log" "$work/ssh.log" > "$work/bin/ssh"
+chmod +x "$work/bin/ssh"
 
 failed=0; passed=0
 check() { # check NAME COMMAND...: passes if the command succeeds
@@ -504,6 +508,54 @@ if command -v screen >/dev/null; then
     x key ctrl+shift+w sleep 1
     SCREENDIR="$work/screens" screen -S smokescreen -X quit 2>/dev/null
 fi
+
+# ---- SSH hosts as profiles (with the stand-in for ssh; the hosts are read with the settings) ----
+mkdir -p "$home/.ssh/conf.d"
+cat > "$home/.ssh/config" <<'CONF'
+# a fixture: these machines do not exist
+Include conf.d/*.conf
+Host smokebox
+    HostName 192.0.2.1
+Host *.example.org !bastion.example.org
+    User nobody
+Host ownbox
+    ControlPath ~/.ssh/cm-%C
+CONF
+printf 'Host included\n' > "$home/.ssh/conf.d/10-more.conf"
+settings
+sleep 1.5
+tabs_before=$(count tabs)
+st list-profiles > "$work/profiles"
+check "hosts named in ~/.ssh/config are offered as profiles, patterns are not (ssh)" \
+    sh -c "grep -q 'SSH - smokebox' '$work/profiles' && grep -q 'SSH - included' '$work/profiles' && grep -q 'SSH - ownbox' '$work/profiles' && ! grep -q example.org '$work/profiles'"
+x key ctrl+shift+p sleep 0.5 type "ssh - smokebox" sleep 0.4 key Return sleep 1.5
+check "a host chosen in the palette opens in a new tab" is "$(count tabs)" $((tabs_before + 1))
+sharing="<-o><ControlMaster=auto><-o><ControlPath=$runtime/smarterterm/ssh/%C><-o><ControlPersist=30>"
+check "ssh is told to share one connection per host" is "$(sed -n 1p "$work/ssh.log")" "$sharing<smokebox>"
+check "through a directory only the user can enter" is "$(stat -c %a "$runtime/smarterterm/ssh")" 700
+check "the host's tab is named by the host" sh -c "'$bin/stctl' --json list-tabs | grep -q '\"title\": *\"smokebox\"'"
+x type "echo on-the-host" key Return sleep 0.5
+check "typing reaches the program ssh runs" screen_has "on-the-host"
+panes_before=$(count panes)
+x key alt+shift+plus sleep 1.2
+check "a split from a host's pane opens on the same host, with the same options" is "$(count panes)/$(sed -n 2p "$work/ssh.log")" "$((panes_before + 1))/$sharing<smokebox>"
+# The shell there says where it is, as a shell on another machine does (OSC 7 with its name).
+printf '\033]7;file://smokebox/srv/smoke%%20dir\007' > "$work/osc7"
+x type "cat $work/osc7" key Return sleep 0.5 key ctrl+shift+t sleep 1.5
+check "a new tab from a host's pane is on that host, in the folder its shell reported" \
+    is "$(count tabs)/$(sed -n 3p "$work/ssh.log")" "$((tabs_before + 2))/$sharing<-t><smokebox><cd '/srv/smoke dir'; exec \"\$SHELL\" -l>"
+check "and it is a pane of the host's profile" is "$(st --json list-panes | python3 -I -c "import sys,json; print([p['profile'] for p in json.load(sys.stdin)['panes'] if p['session_id']=='$(focused_pane)'][0])")" "SSH - smokebox"
+st new-tab -p "SSH - ownbox" >/dev/null; sleep 1.5
+check "a host with its own ControlPath in the configuration gets no options of ours" is "$(sed -n 4p "$work/ssh.log")" "<ownbox>"
+# The four panes on "hosts" are closed from the keyboard, the last tab first.
+x key ctrl+shift+w sleep 0.8 key ctrl+shift+w sleep 0.8 key ctrl+shift+w sleep 0.8 key ctrl+shift+w sleep 0.8
+check "closing them leaves the tabs there were" is "$(count tabs)/$(wc -l < "$work/ssh.log")" "$tabs_before/4"
+settings '"disabledProfileSources": ["Windows.Terminal.SSH"],'
+sleep 1.5
+check "disabledProfileSources turns the SSH profiles off" sh -c "'$bin/stctl' list-profiles > '$work/profiles' && grep -q Bash '$work/profiles' && ! grep -q 'SSH - ' '$work/profiles'"
+rm -rf "$home/.ssh"
+settings
+sleep 1.5
 
 # ---- a tab kept running in the background: closed, it goes to the sidebar, and comes back ----
 tabs_before=$(count tabs)

@@ -984,6 +984,13 @@ impl TerminalView {
         std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
     }
 
+    /// The machine and the folder the shell last said it is in (OSC 7), whatever machine that
+    /// is: for a pane whose program is a connection to another one. The machine's name is
+    /// empty when the shell gave none.
+    pub fn reported_directory(&self) -> Option<(String, PathBuf)> {
+        self.with_emulator(|e| e.reported_directory()).flatten()
+    }
+
     /// The folder to name the pane by: where the shell says it is, on whatever machine, else
     /// as [`working_directory`](Self::working_directory).
     pub fn shown_directory(&self) -> Option<PathBuf> {

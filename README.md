@@ -334,6 +334,45 @@ session (one already shown is only selected), or `tmux -CC` in another pane. Esc
 pane, or closing one of its tabs, leaves that session alone. Limits: no copy mode. Inline images and shell-integration marks pass through tmux
 only as far as tmux lets them.
 
+## SSH hosts
+
+Every host named in `~/.ssh/config` is a profile, as in Windows Terminal: "SSH - build" in the
+new-tab menu and the command palette runs `ssh build`. A `Host` line gives one profile per name
+on it; patterns (`*.example.org`, `web?`) and negations (`!bastion`) give none, and files brought
+in with `Include` are read too. The file is only ever read, when smarterterm starts and whenever
+its settings are reloaded. An entry of the same name in `profiles.list` adjusts such a profile
+(a colour scheme of its own, `"hidden": true`), and
+`"disabledProfileSources": ["Windows.Terminal.SSH"]` turns them all off, with the name Windows
+Terminal uses for the same switch.
+
+The panes and tabs of a host share one connection. The first one logs in; a split
+(Alt+Shift+Plus / Minus) or a new tab (Ctrl+Shift+T) made from a pane on a host opens on that
+host at once, with no second login, the way a new tab from a tmux tab is a new tmux window. The
+"+" button and a profile named outright (the new-tab menu, Ctrl+Shift+1…) still open what they
+say, so a local shell is one click or key away. If the shell on the host reports its folder
+(OSC 7, as the shells of most distributions can be set up to), the new pane starts in that
+folder: `ssh -t build "cd '/srv/www'; exec \"$SHELL\" -l"`, which bash, zsh, sh, fish and csh
+read alike. A folder with a quote, a backslash, an exclamation mark or a line break in its name
+is not asked for, and the pane starts in the home directory there.
+
+This is OpenSSH's own connection sharing: `ssh` is run with `-o ControlMaster=auto`, a
+`ControlPath` in `$XDG_RUNTIME_DIR/smarterterm/ssh` (a directory only you can enter) and
+`-o ControlPersist=30`, so the shared connection is a process of its own that closing the first
+pane does not end, and that ends by itself 30 seconds after the last pane on the host has
+closed. If your SSH configuration already sets `ControlMaster`, `ControlPath` or `ControlPersist`
+where the host can be reached by it (its own `Host` block, a pattern that matches it, `Host *`,
+the top of the file, any `Match` block, or `/etc/ssh/ssh_config`), smarterterm adds none of
+these options and `ssh` shares, or does not, as you configured it. A host with a `RemoteCommand`
+is never given a folder to start in. A generated profile whose `commandline` you replace is an
+ordinary profile of yours: none of this applies to it.
+
+Limits: a profile you write yourself (`"commandline": "ssh build"`) is run as written, without
+connection sharing, and a split from it is a local shell. A login shell on the host that reads
+neither sh's nor csh's language (nushell, xonsh) cannot run the line above: if it reports its
+folder, a split from its pane fails with that shell's error. The shared connection is one TCP
+connection, so if it drops, every pane on that host ends together. Only `~/.ssh/config` is read
+for hosts (not `/etc/ssh/ssh_config`), and a change to it shows after the next settings reload.
+
 ## The Python prompt
 
 A profile that runs `python3` or `ipython3` gets the same treatment as a shell, through
@@ -390,8 +429,9 @@ built-in name stands in for the built-in scheme until deleted or renamed.
 
 `~/.config/smarterterm/settings.json` uses Windows Terminal's format (JSON with comments). Without
 the file, smarterterm offers a profile for each shell it finds (bash, zsh, fish, nushell, …), for
-Python and IPython, and for the agent programs it finds (Claude Code, Codex, Gemini CLI, Grok,
-GitHub Copilot, OpenCode), with your login shell as the default. A minimal file:
+Python and IPython, for the agent programs it finds (Claude Code, Codex, Gemini CLI, Grok,
+GitHub Copilot, OpenCode), and for the hosts of your `~/.ssh/config` (see "SSH hosts"), with your
+login shell as the default. A minimal file:
 
 ```jsonc
 {
@@ -432,7 +472,9 @@ go when closed, and shows up among these background sessions. Inline images come
 (up to 32 MiB of them per pane), and a program that leaves the alternate screen after a
 re-attach gets its normal screen back without the history from before.
 
-Keys read so far: `defaultProfile`, `firstWindowPreference`, `keepSessionsRunning`; per profile `name`, `guid`, `commandline`, `startingDirectory`,
+Keys read so far: `defaultProfile`, `firstWindowPreference`, `keepSessionsRunning`, `disabledProfileSources`
+(the found profiles to leave out, by where they come from: `Windows.Terminal.SSH`, `smarterterm.shells`,
+`smarterterm.interpreters`, `smarterterm.agents`); per profile `name`, `guid`, `commandline`, `startingDirectory`,
 `colorScheme`, `font.face`, `font.size`, `cursorShape`, `historySize`, `shellIntegration`, `closeOnExit`, `hidden`;
 `schemes`; and
 `keybindings` / `actions`, for example `{ "keys": "ctrl+t", "id": "Terminal.OpenNewTab" }`

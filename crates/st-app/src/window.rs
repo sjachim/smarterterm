@@ -401,7 +401,8 @@ const SETTINGS_TEMPLATE: &str = r#"// smarterterm settings. The format is Window
             // "cursorShape": "bar",
             // "historySize": 9001
         },
-        // Profiles for the shells found on this machine are added automatically.
+        // Profiles for the shells found on this machine, and for the hosts named in
+        // ~/.ssh/config ("SSH - host"), are added automatically.
         // An entry with the same name adjusts one; "hidden": true removes it from the menu.
         "list": [
             // { "name": "Build box", "commandline": "ssh build", "startingDirectory": "~/src" }
@@ -419,9 +420,20 @@ const SETTINGS_TEMPLATE: &str = r#"// smarterterm settings. The format is Window
 /// What a profile runs. `cwd` is where the pane it is opened from currently is; without one the
 /// profile's own starting directory applies.
 pub(crate) fn command_for(profile: &Profile, cwd: Option<PathBuf>) -> Command {
+    command_in(profile, cwd, None)
+}
+
+/// As [`command_for`], and for a profile that is an SSH host, in `remote_dir` on that host
+/// when a folder there can be asked for.
+fn command_in(profile: &Profile, cwd: Option<PathBuf>, remote_dir: Option<&std::path::Path>) -> Command {
     let (program, args) = profile.command().unwrap_or_else(|| {
         (std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()), Vec::new())
     });
+    // A host of the SSH configuration: its panes share one connection.
+    let args = match &profile.ssh {
+        Some(host) => crate::ssh::arguments(host, remote_dir),
+        None => args,
+    };
     let mut command = Command::new(program).args(args);
     command.cwd = cwd.or_else(|| profile.starting_directory.clone());
     if profile.shell_integration {
@@ -1245,7 +1257,23 @@ fn restore(tabs: &adw::TabView, settings: &Settings, saved: &SavedWindow) -> boo
 /// Open a tab running a profile, in the directory of the pane the user is in.
 fn add_profile_tab(tabs: &adw::TabView, settings: &Settings, profile: &Profile) {
     let cwd = active_pane(tabs).and_then(|pane| pane.working_directory());
-    add_tab(tabs, &command_for(profile, cwd), &options_for(settings, profile));
+    // A host's tab is named by the host until the shell there sets a title.
+    let title = profile.ssh.as_ref().map(|host| host.name.as_str());
+    open_tab(tabs, &command_for(profile, cwd), &options_for(settings, profile), title, false);
+}
+
+/// The profile of a pane that is a connection to an SSH host: what a split or a new tab made
+/// from it runs, so that they open on the same host (over the same connection).
+fn host_profile_of<'a>(settings: &'a Settings, pane: &TerminalView) -> Option<&'a Profile> {
+    let name = pane.profile();
+    settings.profiles.iter().chain(&settings.hidden_profiles).find(|profile| profile.name == name).filter(|profile| profile.ssh.is_some())
+}
+
+/// What a new pane made from `beside`, a pane on an SSH host, runs: the same profile, in the
+/// folder the shell there last reported, if it reports one.
+fn command_beside(profile: &Profile, beside: &TerminalView) -> Command {
+    let remote = beside.reported_directory().map(|(_, dir)| dir);
+    command_in(profile, beside.working_directory(), remote.as_deref())
 }
 
 /// The pane with the keyboard focus; while the focus is outside the terminals, the pane of the
@@ -1271,11 +1299,16 @@ pub(crate) fn active_pane(tabs: &adw::TabView) -> Option<TerminalView> {
     })
 }
 
-/// Split the active pane; the new pane runs the default profile in the same directory.
+/// Split the active pane; the new pane runs the default profile in the same directory, or,
+/// beside a pane on an SSH host, that host's profile.
 fn split_active(tabs: &adw::TabView, settings: &Settings, how: Split) {
     let Some(active) = active_pane(tabs) else { return };
-    let profile = settings.default_profile();
-    let command = command_for(profile, active.working_directory());
+    let host = host_profile_of(settings, &active);
+    let profile = host.unwrap_or(settings.default_profile());
+    let command = match host {
+        Some(profile) => command_beside(profile, &active),
+        None => command_for(profile, active.working_directory()),
+    };
     let Some(new) = new_terminal(tabs, &command, &options_for(settings, profile)) else { return };
     panes::split(&active, &new, how);
     panes::focus_later(&new);
@@ -1625,6 +1658,14 @@ fn carry_out(ctx: &Ctx, action: Action) -> bool {
         // outright (the new-tab menu, Ctrl+Shift+1…) still opens a tab of the terminal's own.
         Action::NewTab(None) | Action::DuplicateTab if pane.as_ref().is_some_and(crate::tmux::owns) => {
             crate::tmux::new_window(pane.as_ref().expect("checked"));
+        }
+        // From a pane on an SSH host, likewise: the new tab is on that host. The new-tab
+        // menu and Ctrl+Shift+1… are the way to a tab of another profile.
+        Action::NewTab(None) | Action::DuplicateTab if pane.as_ref().is_some_and(|pane| host_profile_of(settings, pane).is_some()) => {
+            let pane = pane.as_ref().expect("checked");
+            let profile = host_profile_of(settings, pane).expect("checked");
+            let title = profile.ssh.as_ref().map(|host| host.name.as_str());
+            open_tab(tabs, &command_beside(profile, pane), &options_for(settings, profile), title, false);
         }
         Action::NewTab(None) | Action::DuplicateTab => {
             add_profile_tab(tabs, settings, settings.default_profile());
