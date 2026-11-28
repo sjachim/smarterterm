@@ -1,5 +1,5 @@
 # STATE — smarterterm (Intelligent Terminal for Ubuntu, GTK4 + Rust)
-Updated: 2026-11-28 · by Claude Code (Opus 5.5)
+Updated: 2026-11-28 (evening) · by Claude Code (Fable 5.2)
 
 ## Goal
 A Linux (Ubuntu first) terminal emulator in Rust + GTK4 that matches Microsoft's Intelligent Terminal
@@ -25,7 +25,7 @@ and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode; also f
 pane, locally or over `ssh -t`) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-444 tests and the 125 checks of `tools/gui-smoke.sh` pass, lints and `cargo deny` clean. Szymon ran the
+466 tests, the 143 checks of `tools/gui-smoke.sh` and the 18 of `tools/a11y-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -38,18 +38,18 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Nothing half-done; no background branch is out.
 
 ## Next
-What is left after the unattended run of 2026-11-27 (done items are under "Done (recent)"):
+What is left after 2026-11-28 (done items are under "Done (recent)"):
 1. Szymon: try on the real desktop the scrollbar and its ticks, box drawing, two `tmux -CC` sessions,
-   "Attach to screen", the local model with its Model row, the `.deb` (`sudo apt install
-   ./target/deb/smarterterm_*.deb`), and Orca on the terminal; answer the new OPEN-QUESTIONS rows.
+   "Attach to screen", the local model with its Model row, an "SSH - host" profile with a split, and
+   Orca on the terminal (reading, selection, bold and colours); answer the OPEN-QUESTIONS rows.
 2. `?task` in the palette: the pane's contents as context (Szymon's call, OPEN-QUESTIONS). Copilot
    signed in (no Copilot account here; the sign-in screen and its device code work).
-3. M8: SSH domains (WezTerm-style: a profile that is a remote host, its panes over one connection).
-   Screen discovery is done.
-4. M10: accessibility beyond reading (selection, text attributes, tried with Orca itself); a crate
-   licence list for the `.deb` (`cargo about`); a maintainer for the package.
+3. M8, what is left: sessions on a host that survive a disconnect (a remote `sthost`, WezTerm's
+   mux-server idea); hand-written `ssh` profiles as hosts; `stctl split-pane` beside an SSH pane.
+4. M10: text extents for screen readers once the baseline is GTK 4.16; a maintainer for the package.
 5. M7: a built-in agent's cloud back ends (needs API keys: not for an unattended run).
-6. Agent pane: `stctl agent-hook` (only for `agentSessionManagement`, off by default).
+6. Agent pane: `stctl agent-hook` (only for `agentSessionManagement`, off by default; waits for the
+   answer to the 2026-11-24 question on hooks in the agents' own configuration).
 
 ## Blockers & open questions
 - Should the Linux layer of the WTA port be offered upstream?
@@ -134,6 +134,14 @@ What is left after the unattended run of 2026-11-27 (done items are under "Done 
 - 2026-11-23 Rust installed with rustup (stable 1.100) at Szymon's approval; apt's newest is 1.89.
 
 ## Gotchas
+- **A line added inside a multi-line command in `tools/gui-smoke.sh`** (2026-11-28): `exec 9<file`
+  put between the continued `VAR=… \` lines of `launch` ended the assignments there, so the app
+  started with the session's own `DISPLAY`, `HOME` and D-Bus: one window on the real desktop for a
+  quarter of an hour. `launch` now exports the isolating variables on lines of their own. After
+  editing that function, check the first check passes before leaving a run alone.
+- **The smoke test under load** (2026-11-28): with two cold `cargo build`s running beside it (load
+  average 14) two settings-window checks failed, and passed again once the machine was quiet. Do
+  not run it next to subagents that are compiling.
 - Speed is only meaningful in the release build: `seq 1 3000000` takes 86 s in a debug build and 1.7 s in
   release (the emulator is some 50 times slower unoptimised). The scratch harness and `gui-smoke.sh` use
   debug by default; `PROFILE=release tools/gui-smoke.sh` for anything about speed.
@@ -310,6 +318,34 @@ What is left after the unattended run of 2026-11-27 (done items are under "Done 
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-28 SSH hosts as profiles (M8; subagent, branch merged). Each concrete `Host` of
+  `~/.ssh/config` (and its `Include`s) is a generated profile "SSH - host" (source
+  `Windows.Terminal.SSH`, as Windows Terminal's generator; `disabledProfileSources` turns any
+  generator off). Its panes and tabs share one connection (`ControlMaster=auto`, sockets in
+  `$XDG_RUNTIME_DIR/smarterterm/ssh`, mode 0700, `ControlPersist=30`) unless the user's own
+  configuration sets `Control*` for the host. A split, Ctrl+Shift+T or Duplicate Tab from such a pane
+  stays on the host, in the folder its shell reported by OSC 7 when that can be quoted safely. Code:
+  `st-settings/src/ssh.rs`, `st-app/src/ssh.rs`, `window.rs` (`command_beside`). Verified with a
+  stand-in `ssh` (12 smoke checks) and against a private sshd on 127.0.0.1 with scratch keys: three
+  sessions over one login. Defaults taken are in OPEN-QUESTIONS.
+- 2026-11-28 Screen readers: selection and text attributes (M10; subagent, branch merged).
+  `GtkAccessibleText` now answers `get_selection` (the part of the selection on the screen) and
+  `get_attributes`/`get_default_attributes` (weight, style, underline, strikethrough, fg and bg
+  colour, in GTK's attribute names), from new plain types in `st-core` (`TextRun`, `TextAttributes`,
+  `Emulator::text_run_at`, `screen_selection`). `tools/a11y-check.sh` has 18 checks. Extents need
+  GTK 4.16 (gtk4-rs gates them), so they wait. Not tried with Orca itself.
+- 2026-11-28 Programs smarterterm starts get only stdin, stdout and stderr
+  (`st_pty::inherit_only_stdio`: `close_range` with `CLOSE_RANGE_CLOEXEC` in `pre_exec`): the tmux
+  client (which forks the server), `sthost` and the agent helper. Found on Szymon's desktop: a tmux
+  server holding the terminal's GVfs and PulseAudio files. PTY children were already clean
+  (portable-pty). 4 smoke checks, with a marker file the app is started holding.
+- 2026-11-28 A pane closed in a tab that is not in view (through `stctl kill-pane`, or its program
+  ending) no longer takes the keyboard: focus went to the hidden neighbour and typing reached no
+  pane. `close_pane` now only notes the neighbour as that tab's active pane. 2 smoke checks.
+- 2026-11-28 The `.deb` carries every crate's licence: `tools/crate-licences.py` (581 crates of the
+  workspace's programs and the helper, from `cargo metadata` and the downloaded sources; standard MIT
+  or Apache-2.0 text for the 28 crates published without a licence file) writes
+  `/usr/share/doc/smarterterm/crate-licences.txt.gz`.
 - 2026-11-28 Copilot and OpenCode, tried from a scratch npm install (not on `PATH`). OpenCode with a
   local Ollama provider works in the agent pane down to a suggested command running in the shell;
   `acpModel` reaches it over ACP. Copilot answers ACP and shows the sign-in screen with its device

@@ -3,6 +3,55 @@
 What happened while Szymon was away. Newest run first. Each entry says what was done, how it was
 verified, what failed or is unverified, and what needs him.
 
+## 2026-11-28 (afternoon and evening): SSH hosts, screen-reader selection, three fixes
+
+You said "work on next things", then to use subagents for several things at once. In short:
+- **Commits**: `e3a7aa7` onwards on `m5-wta-vendor`. Nothing pushed. Two subagents worked in
+  worktrees of their own; their commits were brought over one by one and checked here.
+- **Checks on the result**: 466 unit tests, 143/143 smoke checks, 18/18 screen-reader checks; clippy
+  and `cargo deny` clean. A new `.deb` is built.
+
+**What needs you:**
+- A mistake of mine: one smarterterm window opened on your real desktop from about 17:25 to 17:40.
+  An edit to `tools/gui-smoke.sh` landed inside its multi-line launch command and cut off the part
+  that points the app at the private display. Nothing was typed into the window; the only file it
+  touched was `~/.bash_history`, which its shell wrote back on exit. The script now sets the
+  isolating variables on lines of their own.
+- `~/.ssh/known_hosts` was rewritten at 17:46 and 18:00 while the SSH work ran. It does not look
+  like us: every real `ssh` used a scratch `known_hosts`, the two test hosts (`[127.0.0.1]:42295`
+  and `:42296`) are not in the file, and a key `id_fidopi_setup` of yours appeared at 17:33. If you
+  were not using ssh then, look at the file.
+- Your call on the new rows in `docs/OPEN-QUESTIONS.md` (SSH hosts; screen-reader text).
+- To try: an "SSH - host" profile with a split and a new tab (one login); Orca reading a selection
+  and bold or coloured text.
+
+The details:
+
+- **SSH hosts as profiles** (M8). Each plain `Host` of `~/.ssh/config` becomes a profile "SSH - host",
+  as in Windows Terminal. Its panes and tabs share one connection, so a split or a new tab opens with
+  no second login, and they open on the same host, in the folder the remote shell reported when it
+  reports one. Your own `ControlMaster`/`ControlPath` settings win. `"disabledProfileSources":
+  ["Windows.Terminal.SSH"]` turns the profiles off.
+  - Checked with a stand-in `ssh` (12 smoke checks) and against a private sshd on 127.0.0.1 with
+    scratch keys, on the command line and through the app: three sessions over one login, the
+    second connection in 9 ms against 252 ms.
+  - Not tried: hosts that ask for a password or a second factor, ProxyJump, the real desktop.
+  - Not done: sessions that survive a disconnect; hand-written `ssh` profiles are not treated as hosts.
+- **Screen readers** (M10) are now told what is selected and how text looks: bold, italic,
+  underline, strikethrough and both colours, in GTK's own attribute names. Where text is on screen
+  (extents) needs GTK 4.16, so it waits. Checked over AT-SPI (18 checks); not with Orca itself.
+- **Programs we start no longer inherit the terminal's open files.** Found on your desktop: the tmux
+  server from a tmux tab was holding GNOME's file-metadata files and a PulseAudio buffer. Fixed for
+  tmux, the session host and the agent helper; shells were already clean. 4 smoke checks.
+- **A pane closed in a tab that is not in view** no longer takes the keyboard away. Before, typing
+  then reached no pane until you clicked. The SSH subagent noticed it; 2 smoke checks, which fail
+  without the fix.
+- **The `.deb` lists every crate's licence** (581 crates) in
+  `/usr/share/doc/smarterterm/crate-licences.txt.gz`, made by `tools/crate-licences.py`. 28 crates
+  are published without a licence file and get the standard MIT or Apache-2.0 text.
+- **Flaky under load**: with both subagents compiling, two settings-window smoke checks failed once
+  and passed on the next run with the machine quiet.
+
 ## 2026-11-27 (afternoon and evening, unattended): the queue worked through
 
 You said to carry on without you. In short:
