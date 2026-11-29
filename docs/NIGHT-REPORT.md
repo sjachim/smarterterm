@@ -3,6 +3,74 @@
 What happened while Szymon was away. Newest run first. Each entry says what was done, how it was
 verified, what failed or is unverified, and what needs him.
 
+## 2026-11-29 (night): hosts in tmux every time, our own helper on a host, task context, quake mode, agent gaps
+
+You said: work on options 1, 2 and 3, quake mode, then the next items, until about 9:00.
+(This entry is written as the night goes; the last lines say where it stopped.)
+
+**What needs you:**
+- Nothing was installed on your real hosts and no desktop setting was changed. To use quake mode
+  from anywhere, bind `stctl quake` to a key yourself (README, "The quake window").
+- The new `.deb` is built but not installed: `sudo apt install --reinstall ./target/deb/smarterterm_0.0.1_amd64.deb`.
+- To try on `pidp11`: add `{ "name": "SSH - pidp11", "tmuxSession": true }` to `profiles.list` (or
+  the switch on the profile's page in the settings window), open the profile, then unplug or
+  suspend and see it come back by itself.
+- The helper for hosts without tmux only fits hosts of this machine's kind (x86-64 Linux): it
+  would work on `pve`, not on the Raspberry Pis (`fidopi`, `pidp11`), which need a cross-built
+  helper. That needs a toolchain installed outside the repository, so I left it
+  (`docs/OPEN-QUESTIONS.md`). I did not try it on `pve`: it is your hypervisor, and installing a
+  program there is yours to start ("Install It" in the window does it when you ask).
+- Six new rows in `docs/OPEN-QUESTIONS.md` (keep-alive for tmux hosts, what the helper copies,
+  what closing a kept shell does, what `?task` sends, quake's key and place, scrollback on disk).
+- The README's "Still missing" list at its end is what is left of the comparison I gave you.
+
+**What was done** (all on `m5-wta-vendor`, nothing pushed):
+
+- **A host that opens in tmux every time** (option 1). `"tmuxSession": true` (or a session name)
+  in a host's profile, or the switch in the settings window: a new tab of the profile opens the
+  session, chosen again it adds a window to it, and when the connection is lost smarterterm
+  looks for the host (a TCP connection to its SSH port, no login) and attaches again when it
+  answers. A default profile set this way opens a window in the session too.
+- **Our own helper for hosts without tmux** (option 2). "Attach to kept sessions on this host"
+  and `"hostSessions": true`: `sthost`, the program that already keeps sessions on this machine,
+  run on the host through `ssh` (`sthost on-host attach`), each shell under a host process of
+  its own there. Lost connection: the tabs go, the shells stay, "Attach Again" or the host
+  answering again brings each back with its screen and history. The helper is copied only when
+  you press "Install It".
+- **`?task` takes the pane along** (option 3): folder, last exit code and the last 30 lines, with
+  obvious secrets replaced by `[hidden]`; `"taskContextEnabled": false` turns it off.
+- **Quake mode**: `stctl quake` (and `smarterterm --quake`, "Quake Window" in the menu) shows or
+  hides a terminal across the top of the screen, without a title bar.
+- **Agent gaps**: Alt+V pastes a clipboard image into the chat (the helper asks the terminal for
+  it); the sidebar has an "Agents" filter and a "Recent agent sessions" section (the helper's own
+  list; choosing a session goes to its tab or opens it again); with several panes in a tab, the
+  one the agent looks at is marked "Agent"; a restored window gets back what its panes showed
+  (scrollback, kept in `~/.local/state/smarterterm/scrollback/`, private to you).
+- **From Windows Terminal's own list**: focus mode; zooming a pane; broadcast input to all panes of
+  a tab; texts typed for you (`sendInput` actions, in the palette by name); mark mode
+  (Ctrl+Shift+M, selecting with the keyboard); swapping panes, turning a split, moving a pane to
+  a tab of its own; moving a tab, closing the other tabs or those to the right; `launchMode`,
+  `initialCols`, `initialRows`; `copyFormatting` (a copy also offered as HTML with its colours);
+  a profile's `backgroundImage` (with opacity and stretch mode) and `tabColor` (a dot on the tab).
+- For scripts and tests: `stctl press-button`, `stctl sidebar`, `stctl clipboard-image`;
+  `list-windows` says which window is the quake one and its size, `list-tabs` which tabs have an
+  agent, `list-panes` which pane carries the mark.
+
+**How it was checked:**
+- Unit tests, clippy and `cargo deny`: see the last lines of this entry.
+- `tools/gui-smoke.sh` on a private display, with stand-ins for `ssh` and the agent.
+- Over real OpenSSH, against a private `sshd` on 127.0.0.1 started for the trial (not root, its
+  own keys, a scratch home; nothing of yours used): the helper installed by the button, kept
+  shells with a split, the connection's master killed while the host answers (back by itself in
+  seconds) and while it is silent (back within half a minute of `sshd` listening again), and
+  the same for a `tmuxSession` profile. 23 of 23 checks pass (the first run had 22: one check
+  looked after the session was already back). The trial's script is not in the repository; it
+  needs a free port and writes keys to a scratch folder, which it removes.
+
+**Not verified:** any of it on your desktop or your hosts; quake's position under GNOME on
+Wayland (the compositor places the window; Ubuntu centres new windows); image paste with a real
+agent (checked with the mock agent, which reported the image it was sent).
+
 ## 2026-11-28 (afternoon and evening): SSH hosts, screen-reader selection, three fixes
 
 You said "work on next things", then to use subagents for several things at once. In short:

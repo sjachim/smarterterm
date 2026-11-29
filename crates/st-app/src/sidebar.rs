@@ -25,6 +25,11 @@ pub struct TabSummary {
     pub tone: Tone,
     /// The working directory of the tab's active pane.
     pub cwd: Option<PathBuf>,
+    /// An agent works in this tab: its agent pane has been opened, or its program is an
+    /// agent's own (a task handed over, an agent's profile) or reports its state as one.
+    pub agent: bool,
+    /// The dot of the tab's colour, if its profile has one.
+    pub color: Option<gtk::gio::Icon>,
 }
 
 /// A session that runs under a session host with no window showing it (`keepSessionsRunning`):
@@ -36,15 +41,35 @@ pub struct BackgroundSession {
     pub cwd: Option<PathBuf>,
 }
 
+/// One of the agent's sessions, as the sidebar lists it under "Recent agent sessions".
+pub struct RecentSession {
+    /// What the row is known by to whoever opens it: the session's id.
+    pub id: String,
+    pub title: String,
+    /// The agent's name, and how long ago the session was last used.
+    pub detail: String,
+    pub cwd: Option<PathBuf>,
+}
+
+/// How many of the agent's sessions are listed: the most recently used ones.
+pub const RECENT_SESSIONS: usize = 8;
+
 const WIDTH: i32 = 250;
+const SESSIONS: &str = "st-sidebar-sessions";
+const SESSIONS_SECTION: &str = "st-sidebar-sessions-section";
 const LIST: &str = "st-sidebar-list";
 const FILTER: &str = "st-sidebar-filter";
+const AGENTS_ONLY: &str = "st-sidebar-agents-only";
+/// The class of a row whose tab an agent works in.
+const HAS_AGENT: &str = "has-agent";
 const BACKGROUND: &str = "st-sidebar-background";
 const BACKGROUND_HEADING: &str = "st-sidebar-background-heading";
 
 /// The column, hidden until asked for. `refresh` fills it; `refresh_background` its list of
 /// background sessions, where choosing one calls `open` with its id.
-pub fn build(tabs: &adw::TabView, open: impl Fn(String) + 'static) -> gtk::Box {
+/// `open_session` is called with the id of an agent's session chosen under "Recent agent
+/// sessions".
+pub fn build(tabs: &adw::TabView, open: impl Fn(String) + 'static, open_session: impl Fn(String) + 'static) -> gtk::Box {
     let filter = gtk::SearchEntry::builder().placeholder_text("Filter tabs").name(FILTER).visible(false).build();
     let search = gtk::ToggleButton::builder()
         .icon_name("system-search-symbolic")
@@ -54,6 +79,15 @@ pub fn build(tabs: &adw::TabView, open: impl Fn(String) + 'static) -> gtk::Box {
         .build();
     let header = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(4).css_classes(["sidebar-header"]).build();
     header.append(&gtk::Label::builder().label("Tabs").xalign(0.0).hexpand(true).css_classes(["heading"]).build());
+    // As upstream's "Agents only": the tabs an agent works in, the others out of the way.
+    let agents_only = gtk::ToggleButton::builder()
+        .label("Agents")
+        .tooltip_text("Show only the tabs an agent works in")
+        .css_classes(["flat", "sidebar-agents-only"])
+        .focus_on_click(false)
+        .name(AGENTS_ONLY)
+        .build();
+    header.append(&agents_only);
     header.append(&search);
 
     let list = gtk::ListBox::builder()
@@ -98,6 +132,27 @@ pub fn build(tabs: &adw::TabView, open: impl Fn(String) + 'static) -> gtk::Box {
         .css_classes(["navigation-sidebar"])
         .build();
     background.connect_row_activated(move |_, row| open(row.widget_name().to_string()));
+
+    // As upstream's sidebar: the agent's sessions, newest first, in a section that folds away.
+    let sessions = gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .activate_on_single_click(true)
+        .can_focus(false)
+        .name(SESSIONS)
+        .css_classes(["navigation-sidebar"])
+        .build();
+    sessions.connect_row_activated(move |_, row| open_session(row.widget_name().to_string()));
+    let sessions_section = gtk::Expander::builder()
+        .label("Recent agent sessions")
+        .tooltip_text("The agent's conversations, the last used first; choose one to go to it or open it again")
+        .expanded(true)
+        .child(&sessions)
+        .name(SESSIONS_SECTION)
+        .visible(false)
+        .css_classes(["sidebar-header", "sidebar-sessions"])
+        .build();
+    root.append(&sessions_section);
+    // Last, at the bottom edge: what runs with no window showing it.
     root.append(&background_heading);
     root.append(&background);
 
@@ -117,7 +172,16 @@ pub fn build(tabs: &adw::TabView, open: impl Fn(String) + 'static) -> gtk::Box {
     filter.connect_search_changed(glib::clone!(
         #[weak]
         list,
-        move |filter| apply_filter(&list, &filter.text())
+        #[weak]
+        agents_only,
+        move |filter| apply_filter(&list, &filter.text(), agents_only.is_active())
+    ));
+    agents_only.connect_toggled(glib::clone!(
+        #[weak]
+        list,
+        #[weak]
+        filter,
+        move |button| apply_filter(&list, &filter.text(), button.is_active())
     ));
     list.connect_row_activated(glib::clone!(
         #[weak]
@@ -131,14 +195,37 @@ pub fn build(tabs: &adw::TabView, open: impl Fn(String) + 'static) -> gtk::Box {
     root
 }
 
-/// Show only the rows whose text has every word of the filter.
-fn apply_filter(list: &gtk::ListBox, text: &str) {
+/// Show only the rows whose text has every word of the filter and, with `agents_only`, whose
+/// tab an agent works in.
+fn apply_filter(list: &gtk::ListBox, text: &str, agents_only: bool) {
     let words: Vec<String> = text.to_lowercase().split_whitespace().map(str::to_string).collect();
     let mut index = 0;
     while let Some(row) = list.row_at_index(index) {
         let haystack = row.widget_name().to_lowercase();
-        row.set_visible(words.iter().all(|word| haystack.contains(word)));
+        row.set_visible(words.iter().all(|word| haystack.contains(word)) && (!agents_only || row.has_css_class(HAS_AGENT)));
         index += 1;
+    }
+}
+
+/// Whether the sidebar shows only the tabs an agent works in, and how many rows it shows:
+/// for whoever asks through the control socket.
+pub fn shown(sidebar: &gtk::Box) -> (bool, usize) {
+    let agents_only = find(sidebar.upcast_ref(), AGENTS_ONLY).and_downcast::<gtk::ToggleButton>().is_some_and(|button| button.is_active());
+    let mut rows = 0;
+    if let Some(list) = find(sidebar.upcast_ref(), LIST).and_downcast::<gtk::ListBox>() {
+        let mut index = 0;
+        while let Some(row) = list.row_at_index(index) {
+            rows += usize::from(row.is_visible());
+            index += 1;
+        }
+    }
+    (agents_only, rows)
+}
+
+/// Turn "Agents only" on or off.
+pub fn set_agents_only(sidebar: &gtk::Box, on: bool) {
+    if let Some(button) = find(sidebar.upcast_ref(), AGENTS_ONLY).and_downcast::<gtk::ToggleButton>() {
+        button.set_active(on);
     }
 }
 
@@ -174,6 +261,9 @@ pub fn refresh(sidebar: &gtk::Box, tabs: &adw::TabView, summaries: Vec<TabSummar
             move |_| tabs.close_page(&page)
         ));
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        if let Some(color) = &summary.color {
+            top.append(&gtk::Image::builder().gicon(color).pixel_size(12).valign(gtk::Align::Center).build());
+        }
         top.append(&title);
         top.append(&close);
 
@@ -207,13 +297,17 @@ pub fn refresh(sidebar: &gtk::Box, tabs: &adw::TabView, summaries: Vec<TabSummar
             .child(&content)
             .name(format!("{} {} {}", summary.title, summary.status, place))
             .build();
+        if summary.agent {
+            row.add_css_class(HAS_AGENT);
+        }
         list.append(&row);
         if tabs.selected_page().as_ref() == Some(&summary.page) {
             list.select_row(Some(&row));
         }
     }
     if let Some(filter) = find(sidebar.upcast_ref(), FILTER).and_downcast::<gtk::SearchEntry>() {
-        apply_filter(&list, &filter.text());
+        let agents_only = find(sidebar.upcast_ref(), AGENTS_ONLY).and_downcast::<gtk::ToggleButton>().is_some_and(|button| button.is_active());
+        apply_filter(&list, &filter.text(), agents_only);
     }
 }
 
@@ -251,6 +345,77 @@ pub fn refresh_background(sidebar: &gtk::Box, sessions: Vec<BackgroundSession>) 
         }
         // The row's name is the session's id, for opening it.
         list.append(&gtk::ListBoxRow::builder().child(&content).name(&session.id).tooltip_text("Open in a new tab").build());
+    }
+}
+
+/// Show these sessions of the agent's under the tabs; the section is hidden when there are
+/// none. The list is left alone when nothing in it changed, so a row being pointed at does
+/// not flicker.
+pub fn refresh_sessions(sidebar: &gtk::Box, sessions: Vec<RecentSession>) {
+    let (Some(list), Some(section)) =
+        (find(sidebar.upcast_ref(), SESSIONS).and_downcast::<gtk::ListBox>(), find(sidebar.upcast_ref(), SESSIONS_SECTION))
+    else {
+        return;
+    };
+    section.set_visible(!sessions.is_empty());
+    let signature = |title: &str, detail: &str| format!("{title}\n{detail}");
+    let mut shown = Vec::new();
+    let mut index = 0;
+    while let Some(row) = list.row_at_index(index) {
+        shown.push((row.widget_name().to_string(), row.tooltip_text().map(|text| text.to_string()).unwrap_or_default()));
+        index += 1;
+    }
+    let wanted: Vec<(String, String)> = sessions.iter().map(|session| (session.id.clone(), signature(&session.title, &session.detail))).collect();
+    if shown == wanted {
+        return;
+    }
+    list.remove_all();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    for session in sessions {
+        let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(1).build();
+        content.append(
+            &gtk::Label::builder().label(&session.title).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["sidebar-title"]).build(),
+        );
+        content.append(
+            &gtk::Label::builder().label(&session.detail).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["sidebar-status", "quiet"]).build(),
+        );
+        if let Some(cwd) = session.cwd.as_deref() {
+            content.append(
+                &gtk::Label::builder()
+                    .label(place(cwd, home.as_deref()))
+                    .xalign(0.0)
+                    .ellipsize(gtk::pango::EllipsizeMode::Start)
+                    .css_classes(["sidebar-place", "dim-label"])
+                    .build(),
+            );
+        }
+        // The row's name is the session's id, for opening it; its tooltip says all of it.
+        list.append(&gtk::ListBoxRow::builder().child(&content).name(&session.id).tooltip_text(signature(&session.title, &session.detail)).build());
+    }
+}
+
+/// The ids of the agent's sessions the sidebar lists, in order.
+pub fn sessions_listed(sidebar: &gtk::Box) -> Vec<String> {
+    let mut ids = Vec::new();
+    if let Some(list) = find(sidebar.upcast_ref(), SESSIONS).and_downcast::<gtk::ListBox>() {
+        let mut index = 0;
+        while let Some(row) = list.row_at_index(index) {
+            ids.push(row.widget_name().to_string());
+            index += 1;
+        }
+    }
+    ids
+}
+
+/// How long ago `then` was, seen from `now` (both in milliseconds since 1970), in a few words.
+pub fn ago(then: u64, now: u64) -> String {
+    let minutes = now.saturating_sub(then) / 60_000;
+    match minutes {
+        0 => "just now".into(),
+        1..=59 => format!("{minutes} min ago"),
+        60..=1439 => format!("{} h ago", minutes / 60),
+        1440..=2879 => "yesterday".into(),
+        _ => format!("{} days ago", minutes / 1440),
     }
 }
 
@@ -341,6 +506,17 @@ mod tests {
         for dir in [repo, worktree, plain] {
             std::fs::remove_dir_all(dir).ok();
         }
+    }
+
+    #[test]
+    fn how_long_ago_is_said_in_a_few_words() {
+        let minute = 60_000;
+        let now = 10_000 * minute;
+        for (before, said) in [(0, "just now"), (1, "1 min ago"), (59, "59 min ago"), (60, "1 h ago"), (1439, "23 h ago"), (1440, "yesterday"), (2880, "2 days ago"), (7200, "5 days ago")] {
+            assert_eq!(ago(now - before * minute, now), said);
+        }
+        // A clock that went back does not make a session come from the future.
+        assert_eq!(ago(now + minute, now), "just now");
     }
 
     #[test]

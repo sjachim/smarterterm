@@ -176,6 +176,103 @@ fn ensure_master(settings: &Settings, wta: &Path, stctl: &Path) -> Result<(Strin
     })
 }
 
+/// One of the agent's sessions as the helper's master knows it: a conversation in an agent
+/// pane or in an agent's own program, running now or from earlier.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentSession {
+    pub id: String,
+    /// The agent it belongs to, by the helper's name for it (`claude`, `custom:mock`).
+    pub provider: String,
+    pub title: Option<String>,
+    pub cwd: Option<PathBuf>,
+    /// The helper's word for its state (`Idle`, `Working`, `Ended`, `Historical`, …).
+    pub status: String,
+    /// When something last happened in it, in milliseconds since 1970.
+    pub last_activity_ms: Option<u64>,
+    /// `host`, or `wsl` on Windows: the helper wants it back to tell the session apart.
+    location: String,
+    universe: Option<String>,
+}
+
+/// How the helper's command-line face is run to ask the master about sessions.
+#[derive(Clone)]
+pub struct MasterQuery {
+    wta: PathBuf,
+    master: String,
+    env: Vec<(String, String)>,
+}
+
+/// A way to ask the running master about the agent's sessions, if the agent pane has been
+/// used in this run (the master is not started for the asking).
+pub fn master_query() -> Option<MasterQuery> {
+    let master = MASTER.with_borrow_mut(|slot| {
+        let master = slot.as_mut()?;
+        matches!(master.process.try_wait(), Ok(None)).then(|| master.name.clone())
+    })?;
+    Some(MasterQuery { wta: locate_wta().ok()?, master, env: environment(&locate_stctl().ok()?) })
+}
+
+impl MasterQuery {
+    fn run(&self, arguments: &[&str]) -> Result<String, String> {
+        let output = std::process::Command::new(&self.wta)
+            .args(arguments)
+            .envs(self.env.iter().map(|(key, value)| (key, value)))
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|err| format!("the agent helper could not be run: {err}"))?;
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        } else {
+            let said = String::from_utf8_lossy(&output.stderr);
+            Err(said.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("the agent helper failed").trim().to_string())
+        }
+    }
+
+    /// The agent's sessions, the most recently used first. Waits for the helper: for a
+    /// thread of its own.
+    pub fn sessions(&self) -> Result<Vec<AgentSession>, String> {
+        let listed = self.run(&["sessions", "list", "--master", &self.master, "--json"])?;
+        Ok(parse_sessions(&listed))
+    }
+
+    /// Go to a session: the tab that shows it, if one does; else it is opened again, in a
+    /// new tab of window `window`, as choosing it in the helper's own list does. Waits for
+    /// the helper.
+    pub fn activate(&self, session: &AgentSession, window: u64) -> Result<(), String> {
+        let (window, activation) = (window.to_string(), st_proto::new_session_id());
+        let mut arguments = vec![
+            "sessions", "activate", "--master", &self.master, "--session-id", &session.id, "--provider", &session.provider,
+            "--location", &session.location, "--window-id", &window, "--activation-id", &activation, "--json",
+        ];
+        if let Some(universe) = &session.universe {
+            arguments.extend(["--universe", universe]);
+        }
+        self.run(&arguments).map(|_| ())
+    }
+}
+
+/// The helper's list of sessions, one JSON object per line, as [`AgentSession`]s. Lines that
+/// are not a session are passed over.
+fn parse_sessions(listed: &str) -> Vec<AgentSession> {
+    listed
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|row| {
+            let text = |key: &str| row.get(key).and_then(serde_json::Value::as_str).filter(|text| !text.trim().is_empty()).map(str::to_string);
+            Some(AgentSession {
+                id: text("session_id")?,
+                provider: text("provider_id")?,
+                title: text("title"),
+                cwd: text("cwd").map(PathBuf::from),
+                status: text("status").unwrap_or_default(),
+                last_activity_ms: row.get("last_activity_at_ms").and_then(serde_json::Value::as_u64),
+                location: text("location").unwrap_or_else(|| "host".into()).to_lowercase(),
+                universe: text("session_universe"),
+            })
+        })
+        .collect()
+}
+
 /// The command for a tab's chat pane, starting the master first if needed.
 /// `Err` is a message for the user: no agent installed, helper not built, and so on.
 ///
@@ -246,4 +343,37 @@ pub fn stop() {
             master.process.wait().ok();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_helpers_list_of_sessions_is_read() {
+        let listed = concat!(
+            r#"{"session_id":"abc","provider_id":"claude","session_universe":null,"cwd":"/src/app","title":"fix the build","status":"Historical","last_activity_at_ms":1795914015792,"origin":"AgentPane","location":"Host"}"#,
+            "\n",
+            r#"{"session_id":"m-1","provider_id":"custom:mock","cwd":null,"title":null,"status":"Idle","last_activity_at_ms":null,"location":"Host","session_universe":"u1"}"#,
+            "\nnot json\n",
+            r#"{"provider_id":"claude"}"#,
+            "\n",
+        );
+        let sessions = parse_sessions(listed);
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(
+            sessions[0],
+            AgentSession {
+                id: "abc".into(),
+                provider: "claude".into(),
+                title: Some("fix the build".into()),
+                cwd: Some("/src/app".into()),
+                status: "Historical".into(),
+                last_activity_ms: Some(1795914015792),
+                location: "host".into(),
+                universe: None,
+            }
+        );
+        assert_eq!((sessions[1].title.as_deref(), sessions[1].universe.as_deref(), sessions[1].last_activity_ms), (None, Some("u1"), None));
+    }
 }

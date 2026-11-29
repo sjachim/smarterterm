@@ -11,12 +11,14 @@ mod actions;
 mod agent;
 pub mod edit;
 mod jsonc;
+mod secrets;
 mod ssh;
 
 use std::path::{Path, PathBuf};
 
-pub use actions::{Action, KeyBindings, KeyChord, Side};
-pub use agent::{AgentSettings, Delegation, KNOWN_AGENTS, KnownAgent, PanePosition, ResolvedAgent};
+pub use actions::{Action, KeyBindings, KeyChord, Side, Snippet};
+pub use agent::{AgentSettings, Delegation, KNOWN_AGENTS, KnownAgent, PanePosition, ResolvedAgent, TaskContext};
+pub use secrets::{HIDDEN, hide_secrets};
 pub use ssh::{SSH_SOURCE, SshConfig, SshHost};
 
 use serde::Deserialize;
@@ -207,7 +209,75 @@ pub struct Profile {
     /// panes share one connection. `None` for every other profile, also for `ssh` with a
     /// command to run there.
     pub ssh: Option<SshHost>,
+    /// `tmuxSession` (our own setting): a profile that is an SSH host opens in the tmux
+    /// session of this name on the host instead of a plain shell, so that what runs there
+    /// outlives the connection. `true` in the file means the session `smarterterm`. `None`
+    /// for every profile that is not a host.
+    pub tmux_session: Option<String>,
+    /// `tabColor`: a colour that marks the tabs of this profile.
+    pub tab_color: Option<Color>,
+    /// `backgroundImage`: a picture behind the text, with `backgroundImageOpacity` (0 to 1)
+    /// and `backgroundImageStretchMode`, as in Windows Terminal.
+    pub background_image: Option<BackgroundImage>,
+    /// `hostSessions` (our own setting): a profile that is an SSH host opens in shells kept
+    /// on the host by smarterterm's own helper (for hosts without tmux), which outlive the
+    /// connection. False for every profile that is not a host; `tmuxSession` goes first.
+    pub host_sessions: bool,
 }
+
+/// A picture behind a profile's text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BackgroundImage {
+    pub path: PathBuf,
+    /// How much of it shows over the background colour: 1 is all of it.
+    pub opacity: f64,
+    pub stretch: StretchMode,
+}
+
+/// `backgroundImageStretchMode`: how the picture is fitted to the pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StretchMode {
+    /// At its own size, in the middle.
+    None,
+    /// Stretched to the pane's size, whatever that does to its shape.
+    Fill,
+    /// As large as fits whole, keeping its shape.
+    Uniform,
+    /// Covering the pane, keeping its shape; what does not fit is cut off.
+    #[default]
+    UniformToFill,
+}
+
+/// `launchMode`: how a new window opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LaunchMode {
+    #[default]
+    Default,
+    Maximized,
+    Fullscreen,
+    /// Without title bar and tab strip ("focus mode").
+    Focus,
+    MaximizedFocus,
+}
+
+impl LaunchMode {
+    pub fn maximized(self) -> bool {
+        matches!(self, LaunchMode::Maximized | LaunchMode::MaximizedFocus)
+    }
+
+    pub fn focus(self) -> bool {
+        matches!(self, LaunchMode::Focus | LaunchMode::MaximizedFocus)
+    }
+}
+
+/// Windows Terminal's size for a new window, used for whichever of `initialCols` and
+/// `initialRows` is not given when the other is.
+pub const DEFAULT_INITIAL_SIZE: (u16, u16) = (120, 30);
+
+/// The tmux session on a host that smarterterm attaches to when no other name is given.
+pub const DEFAULT_TMUX_SESSION: &str = "smarterterm";
 
 impl Profile {
     /// The program and its arguments, split as a shell would split the command line.
@@ -313,6 +383,9 @@ pub struct Settings {
     /// `"firstWindowPreference": "persistedWindowLayout"`: a new window opens with the tabs,
     /// panes and directories the last one was closed with.
     pub restore_layout: bool,
+    /// `"restoreScrollback"` (our own setting): with the layout, what each pane showed is kept
+    /// too (in files only the user can read) and put back. On unless turned off.
+    pub restore_scrollback: bool,
     /// `"keepSessionsRunning": true` (experimental): panes run under a session host, so their
     /// programs carry on when the window closes and the next window shows them again.
     pub keep_running: bool,
@@ -323,6 +396,14 @@ pub struct Settings {
     /// default: the window looks like Ubuntu's own Terminal, a header bar with the title and a
     /// row of tabs under it (Szymon's choice, 2026-11-27).
     pub tabs_in_titlebar: bool,
+    /// `copyFormatting`: a copy also offers the text as HTML that keeps its colours and styles
+    /// (Windows Terminal's `true`, `"all"` or `"html"`). Off unless asked for.
+    pub copy_formatting: bool,
+    /// `launchMode`: how a window opens, as in Windows Terminal.
+    pub launch_mode: LaunchMode,
+    /// `initialCols` and `initialRows`: the size of a new window's first pane, in cells.
+    /// `None` leaves the window at its usual size.
+    pub initial_size: Option<(u16, u16)>,
     /// Problems found while loading, in plain words, for the user to see.
     pub warnings: Vec<String>,
     /// The file could not be read as JSON at all, so none of it is in these settings. While it
@@ -351,11 +432,17 @@ struct RawSettings {
     agent_pane_position: Option<PanePosition>,
     auto_error_detection_enabled: Option<bool>,
     auto_fix_enabled: Option<bool>,
+    task_context_enabled: Option<bool>,
     agent_session_management: Option<bool>,
     first_window_preference: Option<String>,
+    restore_scrollback: Option<bool>,
     keep_sessions_running: Option<bool>,
     tmux_control_mode: Option<bool>,
     show_tabs_in_titlebar: Option<bool>,
+    launch_mode: Option<serde_json::Value>,
+    copy_formatting: Option<serde_json::Value>,
+    initial_cols: Option<serde_json::Value>,
+    initial_rows: Option<serde_json::Value>,
     /// Windows Terminal's list of profile generators that are not to run, by their source name.
     #[serde(default)]
     disabled_profile_sources: Vec<String>,
@@ -422,6 +509,12 @@ struct RawProfile {
     scrollbar_state: Option<String>,
     show_marks_on_scrollbar: Option<bool>,
     close_on_exit: Option<CloseOnExit>,
+    tmux_session: Option<RawTmuxSession>,
+    tab_color: Option<String>,
+    background_image: Option<String>,
+    background_image_opacity: Option<f64>,
+    background_image_stretch_mode: Option<StretchMode>,
+    host_sessions: Option<bool>,
     hidden: Option<bool>,
     source: Option<String>,
     /// Set by the SSH profile generator, never read from the file.
@@ -492,6 +585,28 @@ impl RawPadding {
         match self {
             Self::Number(px) => Padding::parse(&px.to_string()),
             Self::Text(text) => Padding::parse(&text),
+        }
+    }
+}
+
+/// `tmuxSession`: on or off, or the session's name.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum RawTmuxSession {
+    On(bool),
+    Name(String),
+}
+
+impl RawTmuxSession {
+    /// The session's name; `None` when turned off, or when the name is not one tmux and a
+    /// remote shell both take as it is (letters, digits, `_` and `-`).
+    fn read(&self) -> Option<String> {
+        match self {
+            Self::On(on) => on.then(|| DEFAULT_TMUX_SESSION.to_string()),
+            Self::Name(name) => {
+                let plain = !name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+                plain.then(|| name.clone())
+            }
         }
     }
 }
@@ -608,6 +723,12 @@ impl RawProfile {
             scrollbar_state: self.scrollbar_state.or_else(|| base.scrollbar_state.clone()),
             show_marks_on_scrollbar: self.show_marks_on_scrollbar.or(base.show_marks_on_scrollbar),
             close_on_exit: self.close_on_exit.or(base.close_on_exit),
+            tmux_session: self.tmux_session.or_else(|| base.tmux_session.clone()),
+            host_sessions: self.host_sessions.or(base.host_sessions),
+            tab_color: self.tab_color.or_else(|| base.tab_color.clone()),
+            background_image: self.background_image.or_else(|| base.background_image.clone()),
+            background_image_opacity: self.background_image_opacity.or(base.background_image_opacity),
+            background_image_stretch_mode: self.background_image_stretch_mode.or(base.background_image_stretch_mode),
             hidden: self.hidden.or(base.hidden),
             source: self.source.or_else(|| base.source.clone()),
         }
@@ -645,6 +766,15 @@ impl RawProfile {
             marks_on_scrollbar: self.show_marks_on_scrollbar.unwrap_or(true),
             close_on_exit: self.close_on_exit.unwrap_or_default(),
             source: self.source,
+            tmux_session: self.tmux_session.as_ref().and_then(RawTmuxSession::read).filter(|_| ssh.is_some()),
+            host_sessions: self.host_sessions == Some(true) && ssh.is_some(),
+            tab_color: self.tab_color.as_deref().and_then(Color::parse),
+            // (Windows Terminal's "desktopWallpaper" has no counterpart here.)
+            background_image: self.background_image.as_deref().filter(|path| !path.trim().is_empty() && *path != "desktopWallpaper").map(|path| BackgroundImage {
+                path: expand_home(path.strip_prefix("file://").unwrap_or(path), machine.home.as_deref()),
+                opacity: self.background_image_opacity.unwrap_or(1.0).clamp(0.0, 1.0),
+                stretch: self.background_image_stretch_mode.unwrap_or_default(),
+            }),
             ssh,
         }
     }
@@ -856,6 +986,16 @@ impl Settings {
 
         let (hidden, shown): (Vec<RawProfile>, Vec<RawProfile>) =
             merged.into_iter().map(|profile| profile.over(&defaults)).partition(|profile| profile.hidden == Some(true));
+        for profile in hidden.iter().chain(&shown) {
+            if let Some(RawTmuxSession::Name(name)) = &profile.tmux_session
+                && profile.tmux_session.as_ref().and_then(RawTmuxSession::read).is_none()
+            {
+                warnings.push(format!(
+                    "profile \"{}\": tmuxSession \"{name}\" is not used: a session's name is letters, digits, _ and -",
+                    profile.name.as_deref().unwrap_or("?")
+                ));
+            }
+        }
         let hidden_profiles = hidden.into_iter().map(|profile| profile.resolve(machine)).collect();
         let mut profiles: Vec<Profile> = shown.into_iter().map(|profile| profile.resolve(machine)).collect();
         if profiles.is_empty() {
@@ -902,6 +1042,7 @@ impl Settings {
             pane_position: raw.agent_pane_position.unwrap_or_default(),
             error_detection: raw.auto_error_detection_enabled.unwrap_or(true),
             auto_fix: raw.auto_fix_enabled.unwrap_or(false),
+            task_context: raw.task_context_enabled.unwrap_or(true),
             session_management: raw.agent_session_management.unwrap_or(false),
         };
 
@@ -920,9 +1061,44 @@ impl Settings {
         let keep_running = raw.keep_sessions_running.unwrap_or(false);
         let tmux_control_mode = raw.tmux_control_mode.unwrap_or(true);
         let tabs_in_titlebar = raw.show_tabs_in_titlebar.unwrap_or(false);
+        let copy_formatting = match &raw.copy_formatting {
+            None => false,
+            Some(serde_json::Value::Bool(on)) => *on,
+            Some(serde_json::Value::String(kind)) if kind == "all" || kind == "html" => true,
+            Some(serde_json::Value::String(kind)) if kind == "none" => false,
+            Some(serde_json::Value::String(kind)) if kind == "rtf" => {
+                warnings.push("\"copyFormatting\": \"rtf\" is not available; \"html\" is".to_string());
+                false
+            }
+            Some(other) => {
+                warnings.push(format!("\"copyFormatting\": {other} is not known; use true, false, \"html\" or \"none\""));
+                false
+            }
+        };
+        let launch_mode = match raw.launch_mode {
+            None => LaunchMode::Default,
+            Some(value) => serde_json::from_value(value.clone()).unwrap_or_else(|_| {
+                warnings.push(format!("\"launchMode\": {value} is not known; use \"default\", \"maximized\", \"fullscreen\", \"focus\" or \"maximizedFocus\""));
+                LaunchMode::Default
+            }),
+        };
+        // A size in cells, within what a screen can hold.
+        let mut cells = |name: &str, value: &Option<serde_json::Value>, most: u64| match value {
+            None => None,
+            Some(value) => match value.as_u64().filter(|cells| (1..=most).contains(cells)) {
+                Some(cells) => Some(cells as u16),
+                None => {
+                    warnings.push(format!("\"{name}\": {value} is not a number of cells from 1 to {most}"));
+                    None
+                }
+            },
+        };
+        let (cols, rows) = (cells("initialCols", &raw.initial_cols, 1000), cells("initialRows", &raw.initial_rows, 500));
+        let initial_size = (cols.is_some() || rows.is_some()).then(|| (cols.unwrap_or(DEFAULT_INITIAL_SIZE.0), rows.unwrap_or(DEFAULT_INITIAL_SIZE.1)));
         let restore_layout = restore_layout || keep_running;
 
-        Settings { profiles, hidden_profiles, default_profile, schemes, key_bindings, agent, restore_layout, keep_running, tmux_control_mode, tabs_in_titlebar, warnings, unparsed, file: None }
+        let restore_scrollback = raw.restore_scrollback.unwrap_or(true);
+        Settings { profiles, hidden_profiles, default_profile, schemes, key_bindings, agent, restore_layout, restore_scrollback, keep_running, tmux_control_mode, tabs_in_titlebar, launch_mode, initial_size, copy_formatting, warnings, unparsed, file: None }
     }
 
     pub fn default_profile(&self) -> &Profile {
@@ -1048,6 +1224,62 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
+    fn a_host_can_be_told_to_open_in_its_tmux_session() {
+        let (machine, dir) = machine_with_ssh("Host build\nHost lab\nHost odd\n", "tmux");
+        let settings = Settings::parse(
+            r#"{ "profiles": { "list": [
+            { "name": "SSH - build", "tmuxSession": true },
+            { "name": "SSH - lab", "tmuxSession": "work-2" },
+            { "name": "SSH - odd", "tmuxSession": "a b; rm" },
+            { "name": "Box", "commandline": "ssh me@box", "tmuxSession": false },
+            { "name": "Local", "commandline": "bash", "tmuxSession": true }
+        ] } }"#,
+            &machine,
+        );
+        let session = |name: &str| settings.profiles.iter().find(|p| p.name == name).unwrap().tmux_session.clone();
+        assert_eq!(session("SSH - build").as_deref(), Some(DEFAULT_TMUX_SESSION));
+        assert_eq!(session("SSH - lab").as_deref(), Some("work-2"));
+        // A name a remote shell would read as more than a name is refused, and said.
+        assert_eq!(session("SSH - odd"), None);
+        assert!(settings.warnings.iter().any(|w| w.contains("SSH - odd") && w.contains("tmuxSession")), "{:?}", settings.warnings);
+        assert_eq!(session("Box"), None);
+        // Only a host has a session to open in.
+        assert_eq!(session("Local"), None);
+        // The same for shells kept by our own helper.
+        let kept = Settings::parse(
+            r#"{ "profiles": { "list": [ { "name": "SSH - lab", "hostSessions": true }, { "name": "Local", "commandline": "bash", "hostSessions": true } ] } }"#,
+            &machine,
+        );
+        let keeps = |name: &str| kept.profiles.iter().find(|p| p.name == name).unwrap().host_sessions;
+        assert!(keeps("SSH - lab") && !keeps("SSH - build") && !keeps("Local"));
+        // For every host at once, from the defaults.
+        let all = Settings::parse(r#"{ "profiles": { "defaults": { "tmuxSession": true }, "list": [] } }"#, &machine);
+        assert!(all.profiles.iter().all(|p| p.tmux_session.is_some() == p.ssh.is_some()));
+        assert!(all.profiles.iter().any(|p| p.tmux_session.is_some()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn a_profile_can_have_a_picture_behind_its_text() {
+        let (machine, dir) = machine_with_ssh("", "picture");
+        let settings = Settings::parse(
+            r##"{ "profiles": { "defaults": { "backgroundImageOpacity": 0.25 }, "list": [
+            { "name": "Pictured", "commandline": "bash", "backgroundImage": "~/wall.png", "backgroundImageStretchMode": "uniform", "tabColor": "#ff8800" },
+            { "name": "Loud", "commandline": "bash", "backgroundImage": "/srv/w.jpg", "backgroundImageOpacity": 7 },
+            { "name": "Plain", "commandline": "bash" },
+            { "name": "Desk", "commandline": "bash", "backgroundImage": "desktopWallpaper" }
+        ] } }"##,
+            &machine,
+        );
+        let picture = |name: &str| settings.profiles.iter().find(|p| p.name == name).unwrap().background_image.clone();
+        let home = machine.home.clone().unwrap();
+        assert_eq!(picture("Pictured"), Some(BackgroundImage { path: home.join("wall.png"), opacity: 0.25, stretch: StretchMode::Uniform }));
+        assert_eq!(picture("Loud"), Some(BackgroundImage { path: "/srv/w.jpg".into(), opacity: 1.0, stretch: StretchMode::UniformToFill }));
+        assert_eq!((picture("Plain"), picture("Desk")), (None, None));
+        let tab_color = |name: &str| settings.profiles.iter().find(|p| p.name == name).unwrap().tab_color;
+        assert_eq!((tab_color("Pictured"), tab_color("Plain")), (Some(Color(255, 136, 0)), None));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
     fn colours_parse() {
         assert_eq!(Color::parse("#0C0C0C"), Some(Color(12, 12, 12)));
         assert_eq!(Color::parse("#fa0"), Some(Color(255, 170, 0)));
@@ -1166,7 +1398,7 @@ mod tests {
     #[test]
     fn agent_settings_use_upstreams_names() {
         let defaults = Settings::parse("", &machine()).agent;
-        assert_eq!(defaults, AgentSettings { error_detection: true, ..Default::default() });
+        assert_eq!(defaults, AgentSettings { error_detection: true, task_context: true, ..Default::default() });
         assert_eq!(defaults.pane_position, PanePosition::Bottom);
 
         let text = r#"{ "acpAgent": "custom:mock", "acpCustomCommand": "python3 mock.py", "acpModel": "",
@@ -1241,6 +1473,7 @@ mod tests {
         assert!(!parse("").restore_layout);
         assert!(parse(r#"{ "firstWindowPreference": "persistedWindowLayout" }"#).restore_layout);
         assert!(!parse(r#"{ "firstWindowPreference": "defaultProfile" }"#).restore_layout);
+        assert!(parse("").restore_scrollback && !parse(r#"{ "restoreScrollback": false }"#).restore_scrollback);
         let odd = parse(r#"{ "firstWindowPreference": "everything" }"#);
         assert!(!odd.restore_layout && odd.warnings.iter().any(|w| w.contains("firstWindowPreference")));
         // Keeping sessions running implies finding them again.
@@ -1249,5 +1482,15 @@ mod tests {
         assert!(!parse("").keep_running);
         assert!(parse("").tmux_control_mode && !parse(r#"{ "tmuxControlMode": false }"#).tmux_control_mode);
         assert!(!parse("").tabs_in_titlebar && parse(r#"{ "showTabsInTitlebar": true }"#).tabs_in_titlebar);
+        assert!(!parse("").copy_formatting && parse(r#"{ "copyFormatting": true }"#).copy_formatting && parse(r#"{ "copyFormatting": "html" }"#).copy_formatting);
+        assert!(!parse(r#"{ "copyFormatting": "none" }"#).copy_formatting && parse(r#"{ "copyFormatting": "rtf" }"#).warnings.len() == 1);
+        // How a window opens, and how large.
+        assert_eq!((parse("").launch_mode, parse("").initial_size), (LaunchMode::Default, None));
+        let sized = parse(r#"{ "launchMode": "maximizedFocus", "initialCols": 100, "initialRows": 40 }"#);
+        assert_eq!((sized.launch_mode, sized.initial_size), (LaunchMode::MaximizedFocus, Some((100, 40))));
+        assert!(sized.launch_mode.maximized() && sized.launch_mode.focus());
+        assert_eq!(parse(r#"{ "initialRows": 50 }"#).initial_size, Some((120, 50)));
+        let odd = parse(r#"{ "launchMode": "sideways", "initialCols": 0, "initialRows": "many" }"#);
+        assert_eq!((odd.launch_mode, odd.initial_size, odd.warnings.len()), (LaunchMode::Default, None, 3));
     }
 }

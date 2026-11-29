@@ -304,6 +304,27 @@ fn chars_before(line: &Line, col: usize) -> usize {
 
 /// The colours a cell is drawn in: resolved against the palette, swapped for reverse video.
 /// No background means the default one.
+/// How a cell looks, for whoever describes text rather than draws it (a screen reader, a copy
+/// that keeps the look): its colours as drawn, a hyperlink counted as underlined.
+fn look_of(palette: &ColorPalette, attrs: &CellAttributes, default_bg: Rgb) -> TextAttributes {
+    let (fg, bg) = drawn_colors(palette, attrs, default_bg);
+    let underline = match attrs.underline() {
+        Underline::None if attrs.hyperlink().is_some() => UnderlineKind::Single,
+        Underline::None => UnderlineKind::None,
+        Underline::Double => UnderlineKind::Double,
+        Underline::Curly => UnderlineKind::Curly,
+        _ => UnderlineKind::Single,
+    };
+    TextAttributes {
+        bold: attrs.intensity() == Intensity::Bold,
+        italic: attrs.italic(),
+        underline,
+        strikethrough: attrs.strikethrough(),
+        fg,
+        bg: bg.unwrap_or(default_bg),
+    }
+}
+
 fn drawn_colors(palette: &ColorPalette, attrs: &CellAttributes, default_bg: Rgb) -> (Rgb, Option<Rgb>) {
     let fg: Rgb = palette.resolve_fg(attrs.foreground()).into();
     let bg = match attrs.background() {
@@ -984,23 +1005,7 @@ impl Emulator {
         };
         let mut chars = 0;
         for cell in line.visible_cells() {
-            let attrs = cell.attrs();
-            let (fg, bg) = drawn_colors(&palette, attrs, plain.bg);
-            let underline = match attrs.underline() {
-                Underline::None if attrs.hyperlink().is_some() => UnderlineKind::Single,
-                Underline::None => UnderlineKind::None,
-                Underline::Double => UnderlineKind::Double,
-                Underline::Curly => UnderlineKind::Curly,
-                _ => UnderlineKind::Single,
-            };
-            let attributes = TextAttributes {
-                bold: attrs.intensity() == Intensity::Bold,
-                italic: attrs.italic(),
-                underline,
-                strikethrough: attrs.strikethrough(),
-                fg,
-                bg: bg.unwrap_or(plain.bg),
-            };
+            let attributes = look_of(&palette, cell.attrs(), plain.bg);
             let n = cell.str().chars().count();
             add(n, attributes);
             chars += n;
@@ -1225,6 +1230,82 @@ impl Emulator {
                 out.push('\n');
             }
         }
+        out
+    }
+
+    /// The text between two cells as [`text_between`](Self::text_between) gives it, as HTML
+    /// that keeps its look: colours, bold, italic, underline and strike-through, in a block
+    /// set in `font` with the terminal's own foreground and background. For a copy that is
+    /// pasted into a document or a message. Blanks at the end of a line are dropped unless
+    /// they are drawn (a coloured bar).
+    pub fn html_between(&self, a: Point, b: Point, font: &str) -> String {
+        let (start, end) = if a <= b { (a, b) } else { (b, a) };
+        let palette = self.term.palette();
+        let plain = self.default_text_attributes();
+        let css = |color: Rgb| format!("#{:02x}{:02x}{:02x}", color.0, color.1, color.2);
+        let font: String = font.chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.')).collect();
+        let mut out = format!(
+            "<div style=\"font-family:'{font}',monospace;white-space:pre;color:{};background-color:{}\">",
+            css(plain.fg),
+            css(plain.bg)
+        );
+        for row in start.row..=end.row {
+            let Some(line) = self.line_at(row) else { continue };
+            let first = if row == start.row { start.col } else { 0 };
+            let last = if row == end.row { end.col } else { usize::MAX };
+            let mut runs: Vec<(TextAttributes, String)> = Vec::new();
+            for cell in line.visible_cells().filter(|c| (first..=last).contains(&c.cell_index())) {
+                let look = look_of(&palette, cell.attrs(), plain.bg);
+                match runs.last_mut() {
+                    Some((same, text)) if *same == look => text.push_str(cell.str()),
+                    _ => runs.push((look, cell.str().to_string())),
+                }
+            }
+            let wrapped = line.last_cell_was_wrapped();
+            if !wrapped {
+                // Blanks nothing is drawn on are the row's unused end, not text.
+                while let Some((look, text)) = runs.last_mut() {
+                    if look.bg != plain.bg || look.underline != UnderlineKind::None || look.strikethrough {
+                        break;
+                    }
+                    text.truncate(text.trim_end().len());
+                    if !text.is_empty() {
+                        break;
+                    }
+                    runs.pop();
+                }
+            }
+            for (look, text) in runs {
+                let escaped = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+                let mut style = String::new();
+                if look.fg != plain.fg {
+                    style.push_str(&format!("color:{};", css(look.fg)));
+                }
+                if look.bg != plain.bg {
+                    style.push_str(&format!("background-color:{};", css(look.bg)));
+                }
+                if look.bold {
+                    style.push_str("font-weight:bold;");
+                }
+                if look.italic {
+                    style.push_str("font-style:italic;");
+                }
+                let lines = [(look.underline != UnderlineKind::None).then_some("underline"), look.strikethrough.then_some("line-through")];
+                let lines: Vec<&str> = lines.into_iter().flatten().collect();
+                if !lines.is_empty() {
+                    style.push_str(&format!("text-decoration:{};", lines.join(" ")));
+                }
+                if style.is_empty() {
+                    out.push_str(&escaped);
+                } else {
+                    out.push_str(&format!("<span style=\"{style}\">{escaped}</span>"));
+                }
+            }
+            if row != end.row && !wrapped {
+                out.push_str("<br>");
+            }
+        }
+        out.push_str("</div>");
         out
     }
 
@@ -1799,6 +1880,32 @@ mod tests {
         assert_eq!(e.screen_selection(Point { row: first, col: 0 }, Point { row: top - 1, col: 19 }), None, "in the history only");
         assert_eq!(e.screen_selection(Point { row: first, col: 0 }, Point { row: top + 1, col: 3 }), Some((0, 11)));
         assert_eq!(e.screen_selection(Point { row: first, col: 0 }, Point { row: top + 3, col: 19 }), Some((0, 27)));
+    }
+
+    #[test]
+    fn a_copy_can_keep_the_look_of_the_text() {
+        let mut e = Emulator::new(GridSize::new(4, 30), Box::new(std::io::sink()));
+        e.feed(b"plain \x1b[1;31mbold red\x1b[0m <&>\r\n\x1b[3;4mslanted\x1b[0m   \x1b[42m  \x1b[0m  \r\nlast");
+        let plain = e.default_text_attributes();
+        let css = |c: Rgb| format!("#{:02x}{:02x}{:02x}", c.0, c.1, c.2);
+        let red = e.text_run_at(0, 7, 30).unwrap().attributes.fg;
+        let green = e.text_run_at(1, 10, 30).unwrap().attributes.bg;
+        let html = e.html_between(Point { row: 0, col: 0 }, Point { row: 2, col: 29 }, "JetBrains Mono\"; x");
+        let expected = format!(
+            concat!(
+                "<div style=\"font-family:'JetBrains Mono x',monospace;white-space:pre;color:{fg};background-color:{bg}\">",
+                "plain <span style=\"color:{red};font-weight:bold;\">bold red</span> &lt;&amp;&gt;<br>",
+                "<span style=\"font-style:italic;text-decoration:underline;\">slanted</span>   <span style=\"background-color:{green};\">  </span><br>",
+                "last</div>"
+            ),
+            fg = css(plain.fg),
+            bg = css(plain.bg),
+            red = css(red),
+            green = css(green),
+        );
+        assert_eq!(html, expected);
+        // Part of one row, as a selection inside a line is.
+        assert!(e.html_between(Point { row: 0, col: 6 }, Point { row: 0, col: 9 }, "Mono").contains(">bold</span></div>"));
     }
 
     #[test]

@@ -10,7 +10,7 @@ selection, copy and paste, mouse support for programs such as vim, scrollback, z
 Profiles, colour schemes and key bindings come from a Windows-Terminal-style `settings.json`, and
 there is a command palette. The agent pane is there too: a chat with Claude, Codex, Gemini or
 another agent, docked under the terminal, that knows what is on screen and can be asked about a
-failed command. A settings UI, the sidebar and agent session management are still to come. Background and plan:
+failed command. There is a settings window, a sidebar and a list of the agent's sessions. Background and plan:
 [docs/research/initial-research.md](docs/research/initial-research.md).
 
 ![Test pattern rendered by smarterterm](docs/screenshots/m1-test-pattern.png)
@@ -25,7 +25,8 @@ cargo build --release -p stctl -p st-session -p stlocal && tools/build-wta.sh --
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 156 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 223 checks
+tools/ssh-trial.sh                       # sessions on a host over real OpenSSH, against a private sshd on this machine
 tools/a11y-check.sh                      # what a screen reader reads, on a private display and bus
 ```
 
@@ -51,14 +52,21 @@ Keys are Windows Terminal's defaults, and can be changed in the settings file:
 | Alt+Arrow | Move focus to the pane on that side |
 | Alt+Shift+Arrow | Move the pane's edge |
 | F11, Alt+Enter | Full screen |
+| (no key) | Focus mode: the title bar and the tabs out of the way (`Terminal.ToggleFocusMode`, "Focus Mode" in the menu and the palette) |
+| (no key) | Zoom the pane: it fills the tab, the other panes out of view until asked again or until you split, close or move among them (`Terminal.TogglePaneZoom`) |
+| (no key) | Move the pane to a tab of its own, its program running on (`Terminal.MovePaneToNewTab`) |
+| (no key) | Swap the pane with the one on a side (`Terminal.SwapPaneLeft` … `Down`), turn a split from side by side to one above the other and back (`Terminal.ToggleSplitOrientation`) |
+| (no key) | Move the tab left or right (`Terminal.MoveTabBackward`, `Terminal.MoveTabForward`), close the other tabs or the tabs to the right (`Terminal.CloseOtherTabs`, `Terminal.CloseTabsAfter`) |
+| (no key) | Broadcast input: what you type or paste in one pane of the tab goes to all its panes, each marked "Broadcast" (`Terminal.ToggleBroadcastInput`) |
 | Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste (also Ctrl+Insert / Shift+Insert) |
 | Ctrl+Shift+A / Ctrl+Shift+K | Select everything / clear the screen and the history |
+| Ctrl+Shift+M | Mark mode: select with the keyboard. A mark starts at the cursor; arrows, Home, End, Page Up and Page Down move it (Ctrl+Home and Ctrl+End to the start and end of everything), with Shift they stretch the selection, Ctrl+A takes everything. Enter or Ctrl+C copies and leaves, Escape leaves, typing leaves and types |
 | Ctrl+Plus / Ctrl+Minus / Ctrl+0 | Font size up / down / reset |
 | Shift+PageUp/PageDown, Ctrl+Shift+Home/End | Scroll the history |
 | Ctrl+Shift+F | Find in the screen and history: Enter goes to the previous match, Shift+Enter to the next; `Aa` matches case, `.*` reads a regular expression |
 | Ctrl+Shift+Z / Ctrl+Shift+X | Scroll to the previous / next prompt (needs shell integration) |
 | Ctrl+Shift+O / Ctrl+Shift+L | Select what the previous / next command printed (needs shell integration) |
-| Ctrl+Shift+S | Sidebar: the tabs as a list at the left, each with its state (running, failed, idle, what the agent is doing), directory and git branch |
+| Ctrl+Shift+S | Sidebar: the tabs as a list at the left, each with its state (running, failed, idle, what the agent is doing), directory and git branch; "Agents" in its header keeps only the tabs an agent works in |
 | Ctrl+, | Settings window: start-up, appearance, the agent, each profile's own settings, and a list of all keys |
 | Ctrl+Shift+, | Open the settings file (created from a template if missing) |
 | Ctrl+Shift+. | Show or hide the agent pane (also the button at the left of the status bar) |
@@ -102,6 +110,7 @@ Protocol and to smarterterm through `stctl`.
 | `"agentPanePosition"` | `"bottom"` (default), `"top"`, `"left"` or `"right"`: the side of the tab the pane docks on. |
 | `"autoErrorDetectionEnabled"` | `true` (default): a failed command shows a warning in the status bar. |
 | `"autoFixEnabled"` | `false` (default): the agent is asked about a failure only when you press Ctrl+Alt+. or click the warning. `true`: it is asked about every failed command by itself. |
+| `"taskContextEnabled"` | `true` (default): a task typed after `?` in the command palette takes the pane's last lines along, secrets hidden (below). `false`: your words only. |
 | `"agentSessionManagement"` | `false` (default). `true` lets the helper install its hooks into the agents' own configuration (`~/.claude`, `~/.codex`, `~/.gemini`) to track their sessions. |
 
 Failures are noticed through shell integration (below), so this works in bash and zsh, and in fish
@@ -121,10 +130,39 @@ appears; smarterterm says so when the agent pane is opened in such a folder.
 A task can also go to the agent's own program, in a tab of its own behind the one you are in:
 open the command palette and type `?` and the task (`?why does the build fail`). The agent
 (`"acpAgent"`, or the first of Claude, Codex, Gemini and Grok that is installed) starts in the
-folder your pane is in, with the task as its first prompt; nothing of the pane's contents is
-sent along. The tab is named by the task and stays for you to go and look.
+folder your pane is in, with the task as its first prompt. The tab is named by the task and stays
+for you to go and look.
+
+What the pane shows goes along with the task, as in upstream: after your words, under a line
+saying it was added by the terminal, come the pane's folder, how its last command ended (where
+the shell reports that) and its last 30 lines (4,000 characters at most). What looks like a
+secret is replaced by `[hidden]` first: the value of a name such as `PASSWORD`, `TOKEN`,
+`API_KEY` or `client_secret`, an `Authorization` header, the password in a URL, the body of a
+private key, and keys recognisable by their shape (`sk-…`, `ghp_…`, `AKIA…`, a JWT). That is a
+net for the obvious, not a guarantee: `"taskContextEnabled": false` (or "Send what the pane shows
+with a task" in the settings window) sends your words only.
 
 ![A task typed after a question mark in the command palette](docs/screenshots/palette-task.png)
+
+Alt+V in the chat attaches the picture that is on the clipboard (a screenshot, an image copied
+in a browser, an image file copied in the file manager) to your next message, for agents that
+take images. The helper has no clipboard of its own: it asks the terminal, which hands it a file
+(`stctl clipboard-image` does the same from a script).
+
+When a tab has several panes and its agent pane shows, the pane the agent looks at, which is the
+one that last had the keyboard, carries the word "Agent" in its top right corner.
+
+In the sidebar, a tab counts as one an agent works in when its agent pane has been opened, when
+it was opened for a task (`?task`), when it runs an agent's own profile (Claude Code, Codex, …),
+or when its program reports its state as agents do (OSC 7501).
+
+Under the tabs the sidebar lists "Recent agent sessions": up to eight of the agent's
+conversations, the last used first, each with the agent's name and how long ago it was used (or
+what it is doing, if it is open now) and its folder. Choosing one goes to the tab that shows it,
+or opens it again in a new tab, as choosing it in the agent pane's own list does
+(Ctrl+Shift+/). The list comes from the agent helper, so it appears once the agent pane has
+been opened in this run of smarterterm, and is brought up to date every twelve seconds while
+the sidebar shows.
 
 The right end of the status bar names the tab's agent, its version and model, and, for agents
 that report it, how full the model's context is and what the session has cost so far.
@@ -199,6 +237,29 @@ is drawn by the terminal itself, so it works on Wayland, where no other program 
 window; menus and other popups are not in it, and a window that is hidden (behind another one,
 minimised, on another workspace) cannot be pictured until it is in front again. With several smarterterms running, name one with
 `SMARTERTERM_SOCKET=$XDG_RUNTIME_DIR/smarterterm/<pid>.sock`.
+
+### The quake window
+
+`stctl quake` shows a terminal across the top of the screen, as wide as the screen and half as
+high, without a title bar; run again while that window is in front, it hides it. What runs in
+it stays, and comes back with the window. If no smarterterm is running, one is started with
+only that window (`smarterterm --quake`). The same is "Quake Window" in the main menu and the
+command palette (`Terminal.QuakeMode`).
+
+To call it from anywhere, give the command a key in the desktop's own settings, since a
+program cannot claim a key for itself on Wayland: in GNOME, Settings → Keyboard → View and
+Customise Shortcuts → Custom Shortcuts, with `stctl quake` as the command (use the full path
+if `stctl` is not in `/usr/bin`). A shortcut started that way hands the window the right to come
+to the front.
+
+Where the window appears is the desktop's decision: on Wayland a program cannot place its own
+windows, so GNOME may centre it rather than put it at the top edge. Closing its last pane
+closes it; the next `stctl quake` opens a new one. With several smarterterms running, the one
+that has the quake window answers.
+
+`stctl sidebar` says whether the sidebar shows and how many tabs it lists;
+`--agents-only on|off` sets its "Agents" filter. `stctl press-button [TEXT]` presses the button of the newest notice in the window whose text
+contains TEXT ("Attach Again", say), for scripts that follow the `toast` events.
 
 Inside a pane, `$SMARTERTERM_SOCKET` and `$SMARTERTERM_PANE` tell programs which smarterterm and
 which pane they are in. Any program running as you can use the socket, including to type into
@@ -398,8 +459,65 @@ It needs tmux on the host and nothing of ours. A host whose SSH configuration gi
 `RemoteCommand` cannot be asked to run tmux this way, and with `"tmuxControlMode": false` the
 command is off.
 
-Limits: a profile you write yourself (`"commandline": "ssh build"`) is run as written, without
-connection sharing, and a split from it is a local shell. A login shell on the host that reads
+A host's profile can do this every time. With `"tmuxSession": true` in its entry (or "Open in a
+tmux session on the host" on its page of the settings window), a new tab of that profile opens
+the session instead of a plain shell, and chosen again while the session is shown it adds a
+window to it:
+
+```json
+{ "name": "SSH - build", "tmuxSession": true }
+```
+
+A name instead of `true` (`"tmuxSession": "work"`: letters, digits, `_` and `-`) is the session
+to use, so two profiles of one host can have a session each; `true` means `smarterterm`. In
+`profiles.defaults` the setting holds for every host. Such a session comes back by itself: when
+its connection is lost, smarterterm looks for the host (it opens and closes a connection to
+its SSH port every 2 to 30 seconds, for up to a day; nothing is logged in to) and attaches again
+when it answers, which also takes down the notice. A host reached through `ProxyJump` or a
+`ProxyCommand` has no address to try from here: there the button is the way back. So that a
+silent connection is noticed at all, these connections are made with
+`-o ServerAliveInterval=15 -o ServerAliveCountMax=4`, after your own options, which `ssh`
+prefers; a connection shared with panes that were already open keeps the settings it was made
+with. A connection that broke within 20 seconds of being made is not tried again by itself.
+`stctl new-tab -p` runs the profile's own command line, a plain shell on the host.
+
+### Without tmux on the host
+
+Where the host has no tmux, smarterterm's own helper can keep the shells there: `sthost`, the
+program that keeps sessions running on this machine (`keepSessionsRunning`), run on the host.
+"Attach to kept sessions on this host" (command palette, main menu;
+`Terminal.AttachSessionsOnHost`), from a pane on the host, shows every shell kept there, each
+in a tab, and starts one if there is none. Each is the host's login shell under a small process
+of its own, which holds its terminal, screen and history; the window talks to it through `ssh`
+(`sthost on-host attach NAME` at the far end, over the host's shared connection). A new tab or a
+split made from such a pane is another kept shell. When the connection is lost the tabs go, the
+window says how many shells stay on the host, and "Attach Again" brings each back in a tab with
+what it showed; closing the window lets them go the same way. Closing a pane or its tab ends
+its shell, as everywhere else.
+
+`"hostSessions": true` in a host's profile ("Keep its shells running on the host" in the
+settings window) makes a new tab of that profile do this every time, and come back by itself
+when the host answers again, as described above for tmux. `tmuxSession` goes first if both are
+set. A window that opens with such a profile as the default starts with the profile's plain
+shell (the place to log in, where the host asks for a password); its kept shells come with the
+first new tab of the profile.
+
+The helper is not on the host to begin with, and nothing is copied there unasked: the first
+time, the window says the host lacks it, with an "Install It" button. That copies one file, the
+`sthost` of this smarterterm, to `~/.local/share/smarterterm/sthost-<mark of its build>` on the
+host (an older build's file there is removed; shells it still runs carry on), after checking
+with `uname -sm` that the host is the same kind of machine: the helper is the program built for
+this one, so a host with another processor (a Raspberry Pi from a PC) cannot take it yet. The
+sockets of the kept shells are in `~/.local/state/smarterterm/sessions` there. To remove it all,
+delete those two folders on the host.
+
+These commands run without a terminal and ask no questions (`-T -o BatchMode=yes`), so a host
+that wants a password has to be logged in to first: open a pane on it, whose connection the
+helper then shares. Differences from tmux on the host: each kept shell is one pane (splits come
+back as tabs), and a layout saved with `persistedWindowLayout` leaves these tabs out, as it does
+tmux's.
+
+Limits: a login shell on the host that reads
 neither sh's nor csh's language (nushell, xonsh) cannot run the line above: if it reports its
 folder, a split from its pane fails with that shell's error. The shared connection is one TCP
 connection, so if it drops, every pane on that host ends together. Only `~/.ssh/config` is read
@@ -482,7 +600,13 @@ login shell as the default. A minimal file:
 
 With `"firstWindowPreference": "persistedWindowLayout"` a window opens the way the last one was
 closed: its tabs and their names, how each is split, and every pane's profile and directory. The
-programs themselves start afresh; their output is not kept (that comes with detach and attach).
+programs themselves start afresh, under what their pane showed: the screen and history of each
+pane come back, colours and all, followed by a dim line saying they were restored, and the new
+shell's prompt after it. A pane that was showing a full-screen program (an editor, `htop`) comes
+back empty. The texts are kept beside the layout, in `~/.local/state/smarterterm/scrollback/`, in
+files only you can read, and replaced each time a window is remembered; they hold whatever was
+on screen, so `"restoreScrollback": false` keeps none (and puts none back). This happens when a
+window is closed, not at a crash.
 
 A single tab can be kept running too: "Keep Running in the Background" in the tab's right-click
 menu (or the main menu, or the command palette) marks it, and its tab shows a ↻ icon. Closing that
@@ -504,13 +628,43 @@ go when closed, and shows up among these background sessions. Inline images come
 (up to 32 MiB of them per pane), and a program that leaves the alternate screen after a
 re-attach gets its normal screen back without the history from before.
 
-Keys read so far: `defaultProfile`, `firstWindowPreference`, `keepSessionsRunning`, `disabledProfileSources`
+Keys read so far: `defaultProfile`, `firstWindowPreference`, `restoreScrollback`, `keepSessionsRunning`, `disabledProfileSources`
 (the found profiles to leave out, by where they come from: `Windows.Terminal.SSH`, `smarterterm.shells`,
 `smarterterm.interpreters`, `smarterterm.agents`); per profile `name`, `guid`, `commandline`, `startingDirectory`,
-`colorScheme`, `font.face`, `font.size`, `cursorShape`, `historySize`, `shellIntegration`, `closeOnExit`, `hidden`;
+`colorScheme`, `font.face`, `font.size`, `cursorShape`, `historySize`, `shellIntegration`, `closeOnExit`, `hidden`,
+`tabColor` (a colour such as `"#ff8800"`: its tabs carry a dot of it, in the tab row and the sidebar),
+`backgroundImage` (a picture behind the text: a path, `~` allowed) with `backgroundImageOpacity` (0 to 1)
+and `backgroundImageStretchMode` (`"uniformToFill"`, the default, `"uniform"`, `"fill"`, `"none"`),
+and for a profile that is an SSH host `tmuxSession` and `hostSessions`; `taskContextEnabled`, `copyFormatting`,
+`launchMode`, `initialCols`, `initialRows`;
 `schemes`; and
 `keybindings` / `actions`, for example `{ "keys": "ctrl+t", "id": "Terminal.OpenNewTab" }`
 (`"id": null` frees a key).
+
+With `"copyFormatting": true` (or `"html"`, `"all"`) a copy offers the text a second way, as
+HTML that keeps its colours, bold, italic, underline and strike-through, in the terminal's font
+and background: pasted into a document or a message it looks as it did, and where only plain
+text is taken (another terminal, an editor) nothing changes. Windows Terminal's `"rtf"` is not
+available.
+
+How a window opens, as in Windows Terminal: `"launchMode"` is `"default"`, `"maximized"`,
+`"fullscreen"`, `"focus"` (without title bar and tabs) or `"maximizedFocus"`, and `"initialCols"`
+and `"initialRows"` give the first pane's size in cells (one of them alone takes Windows
+Terminal's 120 or 30 for the other). A window opened as the last one was left
+(`persistedWindowLayout`) keeps that window's size instead.
+
+A text you want typed for you is an action of your own, Windows Terminal's `sendInput`:
+
+```json
+"actions": [
+    { "command": { "action": "sendInput", "input": "git status\r" }, "keys": "ctrl+alt+g", "name": "Git status" },
+    { "command": { "action": "sendInput", "input": "docker compose logs -f --tail 50\r" }, "name": "Compose logs" }
+]
+```
+
+`input` is typed into the active pane as it is, so end a command that should run with `\r`
+(Enter); `\u001b` is Escape. Each such text is in the command palette under its `name` (without
+one, under the text itself), with or without a key.
 Windows Terminal's 16 colour schemes are built in, and Monokai, which is the default. The file is read at
 start and again whenever it is saved: open terminals take the new colours, fonts and cursors, and
 the keys, profile menu and palette follow. A mistake in it is reported in the window; a file that
@@ -537,15 +691,19 @@ Mouse in a terminal:
   text is pasted as it is.
 - While a program uses the mouse itself (vim, htop, tmux), hold Shift to select text instead.
 
-Planned:
+Still missing, compared with Intelligent Terminal and the Windows Terminal it is built on:
 
-- Windows-Terminal-style tabs, panes, profiles, colour schemes, command palette and `settings.json`
-- Agent session management, the sidebar's "agents only" filter and recent sessions
-- Modern terminal features: 24-bit colour, full Unicode, inline images (iTerm2, kitty, sixel),
-  hyperlinks, shell integration, clipboard and drag and drop
-- Session persistence: choosing among tmux sessions and tmux over SSH, a list of background sessions, GNU screen discovery
-- Rich output: LaTeX and Markdown rendered inline
-- First-class bash, zsh, fish, nushell and Python REPL profiles
+- An agent's own endpoint and key for Copilot and OpenCode (the helper's credential store is not
+  ported; a model on this machine works without one), and Copilot itself untried.
+- Windows: always on top, a quake window pinned to the top edge (a compositor's doing on Wayland),
+  start-up actions (`startupActions`, `smarterterm new-tab ; split-pane`).
+- Panes and tabs: moving a pane into another existing tab or window, a tab's colour chosen from its menu (a profile's `tabColor` works), the most-recently-used tab switcher, a
+  customised new-tab menu.
+- Input: the suggestions list, block (rectangular) selection.
+- Appearance: translucency (`opacity`, `useAcrylic`), a look of their own for unfocused panes, font
+  features and axes, shaders.
+- Fragment extensions (profiles added by other programs), copying as RTF.
+- For hosts of another kind of machine than this one, a session helper built for them.
 
 Not affiliated with or endorsed by Microsoft.
 

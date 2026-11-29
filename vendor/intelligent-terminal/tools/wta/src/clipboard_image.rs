@@ -63,8 +63,35 @@ pub fn read_clipboard_image() -> Option<PastedImage> {
     }
     #[cfg(not(windows))]
     {
-        None
+        read_clipboard_image_through_host()
     }
+}
+
+/// Outside Windows the helper has no clipboard of its own to open: the terminal that hosts
+/// it has, and its command-line tool (named in `WT_WTCLI_PATH`, as for requests) hands the
+/// image over as a file: one that was copied, or a PNG written for a copied picture.
+#[cfg(not(windows))]
+fn read_clipboard_image_through_host() -> Option<PastedImage> {
+    let tool = std::env::var_os("WT_WTCLI_PATH").filter(|tool| !tool.is_empty())?;
+    let output = std::process::Command::new(tool)
+        .args(["--json", "clipboard-image"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let answer: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    let path = std::path::PathBuf::from(answer.get("path")?.as_str()?);
+    let temporary = answer.get("temporary").and_then(serde_json::Value::as_bool).unwrap_or(false);
+    let mut image = image_from_path(&path)?;
+    if temporary {
+        // The file was written for this paste; a picture has no name of its own.
+        std::fs::remove_file(&path).ok();
+        image.label = "image".to_string();
+    }
+    Some(image)
 }
 
 /// Wrap a raw `CF_DIB` / `CF_DIBV5` payload in a 14-byte `BITMAPFILEHEADER` so

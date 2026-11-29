@@ -76,11 +76,48 @@ pub fn start() {
 
     glib::spawn_future_local(async move {
         while let Ok((request, reply)) = incoming.recv().await {
-            let outcome = handle(&request.method, &request.params);
+            // Reading the clipboard takes turns of the main loop; everything else is answered at once.
+            let outcome = match request.method.as_str() {
+                "clipboard_image" => clipboard_image().await,
+                _ => handle(&request.method, &request.params),
+            };
             // The client may have gone away; then nobody needs the answer.
             reply.send(Response::from(request.id, outcome)).ok();
         }
     });
+}
+
+/// The image on the clipboard, as a file an agent's helper can read: an image file that was
+/// copied (as it is), or a picture (a screenshot, an image copied in a browser), written as a
+/// PNG to the runtime directory, where the next one replaces it. An error when the clipboard
+/// holds neither.
+async fn clipboard_image() -> Result<Value, String> {
+    use gtk::prelude::*;
+    let display = gtk::gdk::Display::default().ok_or("there is no display")?;
+    let clipboard = display.clipboard();
+    // What the clipboard's owner offers, with the kinds of value GTK can make of that.
+    let formats = clipboard.formats().union_deserialize_types();
+    if formats.contains_type(gtk::gdk::FileList::static_type())
+        && let Ok(value) = clipboard.read_value_future(gtk::gdk::FileList::static_type(), glib::Priority::DEFAULT).await
+        && let Ok(list) = value.get::<gtk::gdk::FileList>()
+    {
+        let is_image = |path: &PathBuf| {
+            let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+            ["png", "jpg", "jpeg", "gif", "webp", "bmp"].contains(&extension.as_str())
+        };
+        if let Some(path) = list.files().iter().filter_map(|file| file.path()).find(is_image) {
+            return Ok(json!({ "path": path, "temporary": false }));
+        }
+    }
+    if !formats.contains_type(gtk::gdk::Texture::static_type()) {
+        return Err("the clipboard holds no image".into());
+    }
+    let texture = clipboard.read_texture_future().await.map_err(|err| err.to_string())?.ok_or("the clipboard holds no image")?;
+    let dir = st_proto::socket_dir().ok_or("XDG_RUNTIME_DIR is not set, so there is no place for the image")?;
+    let path = dir.join(format!("clipboard-{}.png", std::process::id()));
+    texture.save_to_png(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).ok();
+    Ok(json!({ "path": path, "temporary": true, "width": texture.width(), "height": texture.height() }))
 }
 
 /// Remove the socket file; called when the application shuts down.
@@ -275,6 +312,9 @@ fn pane_json(located: &Located) -> Value {
         "profile": pane.profile(),
         "is_active": active_in_tab,
         "is_agent_pane": located.is_agent,
+        // The word in the pane's corner, when it has one: "Agent" on the pane the tab's agent looks at.
+        "badge": pane.badge().unwrap_or_default(),
+        "mark_mode": pane.mark_mode(),
         "native_agent_provider_id": "",
         "pid": pid.unwrap_or(0),
         "rows": rows,
@@ -299,6 +339,23 @@ fn profile_for<'a>(window: &'a WindowHandle, params: &Value) -> Result<&'a Profi
 
 /// The command a `create_tab` or `split_pane` request asks for: its own command line if given,
 /// else the profile's; in the requested directory, else that of `beside`.
+/// The end of what a pane shows, for an agent: at most `max_lines` lines and `max_chars`
+/// characters, and whether something was left out to get there.
+pub(crate) fn tail_for_agent(pane: &TerminalView, max_lines: usize, max_chars: usize) -> (String, bool) {
+    let text = pane.tail_text(max_lines.saturating_add(1));
+    let mut lines: Vec<&str> = text.lines().collect();
+    let mut truncated = lines.len() > max_lines;
+    if truncated {
+        lines.remove(0);
+    }
+    // Keep the end of the text when it is too long: the newest output matters most.
+    while lines.len() > 1 && lines.iter().map(|l| l.chars().count() + 1).sum::<usize>() > max_chars {
+        lines.remove(0);
+        truncated = true;
+    }
+    (lines.join("\n"), truncated)
+}
+
 fn command_for(profile: &Profile, params: &Value, beside: Option<&TerminalView>) -> Result<st_pty::Command, String> {
     let cwd = text_param(params, "cwd")
         .map(std::path::PathBuf::from)
@@ -409,6 +466,51 @@ fn handle(method: &str, params: &Value) -> Outcome {
             Ok(json!({ "path": path, "width": width, "height": height, "window_id": window.id }))
         }
 
+        // The sidebar: whether it shows, whether it lists only the tabs an agent works in
+        // (which `agents_only` sets), and how many tabs it lists.
+        "sidebar" => {
+            let window = window_by_id(params)?;
+            let side = window::sidebar_of(&window.tabs).ok_or("the window has no sidebar")?;
+            if let Some(on) = params.get("agents_only").and_then(Value::as_bool) {
+                crate::sidebar::set_agents_only(&side, on);
+            }
+            // One of the agent's sessions it lists, chosen as a click on its row would.
+            if let Some(id) = text_param(params, "open_agent_session") {
+                if !crate::sidebar::sessions_listed(&side).iter().any(|listed| listed == id) {
+                    return Err(format!("the sidebar lists no agent session \"{id}\""));
+                }
+                window::open_recent_session(&window.tabs, id);
+            }
+            let (agents_only, rows) = crate::sidebar::shown(&side);
+            Ok(json!({
+                "visible": side.is_visible(),
+                "agents_only": agents_only,
+                "tabs_listed": rows,
+                "agent_sessions": crate::sidebar::sessions_listed(&side),
+                "window_id": window.id,
+            }))
+        }
+
+        // The button of a notice in the window ("Attach Again"), pressed from outside: for
+        // whoever drives the terminal through the socket and was told of the notice by its event.
+        "press_notice_button" => {
+            let said = window::press_notice_button(text_param(params, "text").unwrap_or_default()).ok_or("there is no such notice with a button")?;
+            Ok(json!({ "text": said }))
+        }
+
+        // The quake window: shown, or hidden when it is in front. With `only_existing`, a
+        // process that has none says so instead of opening one (whoever asks tries the others).
+        "quake" => {
+            let existing = window::quake_window().is_some();
+            if !existing && params.get("only_existing").and_then(Value::as_bool) == Some(true) {
+                return Ok(json!({ "found": false }));
+            }
+            let app = gtk::gio::Application::default().and_downcast::<adw::Application>().ok_or("the application is not running")?;
+            let state = window::toggle_quake(&app, &window::current_settings(), text_param(params, "activation_token"));
+            let id = window::quake_window().and_then(|quake| window::windows().into_iter().find(|w| w.window == quake)).map(|w| w.id);
+            Ok(json!({ "found": true, "state": state, "window_id": id }))
+        }
+
         "list_windows" => Ok(Value::Array(
             window::windows()
                 .iter()
@@ -417,6 +519,13 @@ fn handle(method: &str, params: &Value) -> Outcome {
                         "window_id": w.id,
                         "title": w.window.title().map(|t| t.to_string()).unwrap_or_default(),
                         "is_focused": w.window.is_active(),
+                        "is_visible": w.window.is_visible(),
+                        "is_quake": window::quake_window().as_ref() == Some(&w.window),
+                        "is_maximized": w.window.is_maximized(),
+                        "is_fullscreen": w.window.is_fullscreen(),
+                        "focus_mode": window::focus_mode(&w.window),
+                        "width": w.window.width(),
+                        "height": w.window.height(),
                         "tab_count": w.tabs.n_pages(),
                     })
                 })
@@ -439,6 +548,10 @@ fn handle(method: &str, params: &Value) -> Outcome {
                         "window_id": w.id,
                         "title": page.title().to_string(),
                         "is_active": selected.as_ref() == Some(&page),
+                        "has_agent": window::tab_has_agent(&page),
+                        "is_zoomed": panes::is_zoomed(&root),
+                        "color": window::tab_color(&page, &w.settings).map(|c| format!("#{:02x}{:02x}{:02x}", c.0, c.1, c.2)).unwrap_or_default(),
+                        "is_broadcasting": window::is_broadcasting(&root),
                         "pane_count": panes::terminals(&root).len(),
                     }));
                 }
@@ -516,23 +629,13 @@ fn handle(method: &str, params: &Value) -> Outcome {
             let located = target(params)?;
             let max_lines = params.get("max_lines").and_then(Value::as_u64).unwrap_or(30) as usize;
             let max_chars = params.get("max_chars").and_then(Value::as_u64).unwrap_or(4000) as usize;
-            let text = located.pane.tail_text(max_lines.saturating_add(1));
-            let mut lines: Vec<&str> = text.lines().collect();
-            let mut truncated = lines.len() > max_lines;
-            if truncated {
-                lines.remove(0);
-            }
-            // Keep the end of the text when it is too long: the newest output matters most.
-            while lines.len() > 1 && lines.iter().map(|l| l.chars().count() + 1).sum::<usize>() > max_chars {
-                lines.remove(0);
-                truncated = true;
-            }
+            let (content, truncated) = tail_for_agent(&located.pane, max_lines, max_chars);
             Ok(json!({
                 "pane": pane_json(&located),
-                "content": lines.join("\n"),
+                "line_count": content.lines().count(),
+                "content": content,
                 "output_source": "scrollback",
                 "fallback_reason": "",
-                "line_count": lines.len(),
                 "truncated": truncated,
                 "has_marks": false,
             }))

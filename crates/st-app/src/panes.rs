@@ -69,8 +69,56 @@ pub enum Direction {
     Down,
 }
 
+/// The class of a tab's content while one of its panes is zoomed.
+const ZOOMED: &str = "zoomed";
+
+/// Whether one pane of the tab fills it, the others being out of view.
+pub fn is_zoomed(root: &adw::Bin) -> bool {
+    root.has_css_class(ZOOMED)
+}
+
+/// Let `pane` fill its tab: at every split above it, the other half goes out of view. The
+/// programs in the panes that are hidden run on, at the sizes they had. Does nothing for a
+/// tab's only pane.
+pub fn zoom(pane: &TerminalView) {
+    let Some(root) = root_of(pane) else { return };
+    if terminals(&root).len() < 2 {
+        return;
+    }
+    let mut inner: gtk::Widget = pane.clone().upcast();
+    while let Some(paned) = inner.parent().and_downcast::<gtk::Paned>() {
+        for half in [paned.start_child(), paned.end_child()].into_iter().flatten() {
+            half.set_visible(half == inner);
+        }
+        inner = paned.upcast();
+    }
+    root.add_css_class(ZOOMED);
+}
+
+/// Show every pane of the tab again.
+pub fn unzoom(root: &adw::Bin) {
+    fn show(widget: &gtk::Widget) {
+        if let Some(paned) = widget.downcast_ref::<gtk::Paned>() {
+            for half in [paned.start_child(), paned.end_child()].into_iter().flatten() {
+                half.set_visible(true);
+                show(&half);
+            }
+        }
+    }
+    if root.has_css_class(ZOOMED) {
+        root.remove_css_class(ZOOMED);
+        if let Some(child) = root.child() {
+            show(&child);
+        }
+    }
+}
+
 /// Put `new` beside `existing`, each taking half of the space `existing` had.
 pub fn split(existing: &TerminalView, new: &TerminalView, how: Split) {
+    // A zoomed pane has not its own size but the tab's: back to the real layout first.
+    if let Some(root) = root_of(existing) {
+        unzoom(&root);
+    }
     let Some(slot) = Slot::of(existing) else { return };
     drop_focus(existing);
     let (orientation, half) = match how {
@@ -91,6 +139,39 @@ pub fn split(existing: &TerminalView, new: &TerminalView, how: Split) {
     slot.set(Some(paned.upcast_ref()));
 }
 
+/// Let two panes of a tab change places. Their sizes are those of the places.
+pub fn swap(first: &TerminalView, second: &TerminalView) {
+    if first == second {
+        return;
+    }
+    let (Some(root), Some(other_root)) = (root_of(first), root_of(second)) else { return };
+    if root != other_root {
+        return;
+    }
+    unzoom(&root);
+    let (Some(first_slot), Some(second_slot)) = (Slot::of(first), Slot::of(second)) else { return };
+    drop_focus(first);
+    first_slot.set(None);
+    second_slot.set(None);
+    first_slot.set(Some(second.upcast_ref()));
+    second_slot.set(Some(first.upcast_ref()));
+}
+
+/// Turn the split `pane` is part of: side by side becomes one above the other, and back,
+/// each half keeping its share. Does nothing for a tab's only pane.
+pub fn turn_split(pane: &TerminalView) {
+    let Some(paned) = pane.parent().and_downcast::<gtk::Paned>() else { return };
+    if let Some(root) = root_of(pane) {
+        unzoom(&root);
+    }
+    let sideways = paned.orientation() == gtk::Orientation::Horizontal;
+    let (width, height) = (paned.width().max(1), paned.height().max(1));
+    let (old, new) = if sideways { (width, height) } else { (height, width) };
+    let share = f64::from(paned.position()) / f64::from(old);
+    paned.set_orientation(if sideways { gtk::Orientation::Vertical } else { gtk::Orientation::Horizontal });
+    paned.set_position((share * f64::from(new)).round() as i32);
+}
+
 /// What became of the tab after a pane was removed from it.
 pub enum Removed {
     /// Other panes remain; this one should get the focus.
@@ -101,6 +182,10 @@ pub enum Removed {
 
 /// Take `pane` out of its tab; the sibling it was split with gets its space.
 pub fn remove(pane: &TerminalView) -> Removed {
+    // What takes the pane's place may be out of view while a pane is zoomed.
+    if let Some(root) = root_of(pane) {
+        unzoom(&root);
+    }
     drop_focus(pane);
     match Slot::of(pane) {
         Some(Slot::Root(bin)) => {

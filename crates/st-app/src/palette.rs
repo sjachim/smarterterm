@@ -35,9 +35,30 @@ fn task_of(query: &str) -> Option<&str> {
 }
 
 /// Whether every word of `query` occurs in `title`, ignoring case.
+#[cfg(test)]
 fn matches(title: &str, query: &str) -> bool {
-    let title = title.to_lowercase();
-    query.to_lowercase().split_whitespace().all(|word| title.contains(word))
+    rank(title, query).is_some()
+}
+
+/// How well `title` answers `query`, lower being better; `None` if it does not. A title that
+/// is what was typed comes first, then one that starts with it, then one that has it in one
+/// piece, then one that only has its words somewhere: so that "close tab" is "Close tab" and
+/// not the first action that mentions closing and tabs.
+fn rank(title: &str, query: &str) -> Option<u8> {
+    let (title, query) = (title.to_lowercase(), query.trim().to_lowercase());
+    // A title with a note after a colon is also known by what stands before it.
+    let name = title.split(':').next().unwrap_or(&title).trim_end();
+    if query.is_empty() {
+        Some(3)
+    } else if title == query || name == query {
+        Some(0)
+    } else if title.starts_with(&query) {
+        Some(1)
+    } else if title.contains(&query) {
+        Some(2)
+    } else {
+        query.split_whitespace().all(|word| title.contains(word)).then_some(3)
+    }
 }
 
 impl CommandPalette {
@@ -116,11 +137,18 @@ impl CommandPalette {
     /// What the palette offers under these settings: the actions with their titles and keys.
     fn entries_for(settings: &Settings) -> Vec<(Action, String, String)> {
         let names: Vec<&str> = settings.profiles.iter().map(|p| p.name.as_str()).collect();
+        // The texts the user wrote down for typing come after the built-in actions, by their names.
+        let typed = (0..settings.key_bindings.snippets().len()).filter_map(|index| u16::try_from(index).ok()).map(Action::SendInput);
         Action::palette(settings.profiles.len())
             .into_iter()
+            .chain(typed)
             .map(|action| {
                 let key = settings.key_bindings.chord_for(&action).map(|c| c.label()).unwrap_or_default();
-                (action, action.title(&names), key)
+                let title = match action {
+                    Action::SendInput(index) => settings.key_bindings.snippets()[usize::from(index)].name.clone(),
+                    _ => action.title(&names),
+                };
+                (action, title, key)
             })
             .collect()
     }
@@ -189,10 +217,11 @@ impl CommandPalette {
             self.list.select_row(self.list.row_at_index(0).as_ref());
             return;
         }
-        for (action, title, key) in self.entries.borrow().iter() {
-            if !matches(title, &query) {
-                continue;
-            }
+        // The best answers first; among equals, the order the actions are listed in.
+        let entries = self.entries.borrow();
+        let mut found: Vec<(u8, &(Action, String, String))> = entries.iter().filter_map(|entry| Some((rank(&entry.1, &query)?, entry))).collect();
+        found.sort_by_key(|(rank, _)| *rank);
+        for (_, (action, title, key)) in found {
             let row = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(12).build();
             row.append(&gtk::Label::builder().label(title.as_str()).xalign(0.0).hexpand(true).build());
             row.append(&gtk::Label::builder().label(key.as_str()).css_classes(["dim-label"]).build());
@@ -240,7 +269,7 @@ impl CommandPalette {
 
 #[cfg(test)]
 mod tests {
-    use super::{matches, task_of};
+    use super::{matches, rank, task_of};
 
     #[test]
     fn a_question_mark_starts_a_task_for_the_agent() {
@@ -248,6 +277,23 @@ mod tests {
         assert_eq!(task_of("  ? tidy up  "), Some("tidy up"));
         assert_eq!(task_of("?"), Some(""));
         assert_eq!(task_of("new tab?"), None);
+    }
+
+    #[test]
+    fn what_was_typed_outranks_what_only_has_its_words() {
+        let titles = ["Close the other tabs", "Close the tabs to the right", "Close tab", "New tab", "Mark mode: select text with the keyboard", "Focus mode: hide the title bar and the tabs, or show them again"];
+        let best = |query: &str| {
+            let mut found: Vec<(u8, &str)> = titles.iter().filter_map(|title| Some((rank(title, query)?, *title))).collect();
+            found.sort_by_key(|(rank, _)| *rank);
+            found.first().map(|(_, title)| *title)
+        };
+        assert_eq!(best("close tab"), Some("Close tab"));
+        assert_eq!(best("Close Tab"), Some("Close tab"));
+        assert_eq!(best("close the other"), Some("Close the other tabs"));
+        assert_eq!(best("tabs right"), Some("Close the tabs to the right"));
+        assert_eq!(best("mark mode"), Some("Mark mode: select text with the keyboard"));
+        assert_eq!(best("tab"), Some("Close the other tabs"), "equals stay in the order they are listed in");
+        assert_eq!(best("nothing like it"), None);
     }
 
     #[test]

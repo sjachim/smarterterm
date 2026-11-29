@@ -26,7 +26,7 @@ mod client;
 mod host;
 pub mod protocol;
 
-pub use client::{Control, Event, Events, Session, attach, attach_at, info_at, kill, kill_at, launch, list, list_in};
+pub use client::{Control, Event, Events, Session, attach, attach_at, attach_over, info_at, kill, kill_at, launch, list, list_in};
 pub use host::{Host, HostConfig};
 pub use protocol::{DetachReason, SessionInfo};
 pub use st_core::Snapshot;
@@ -43,6 +43,18 @@ pub fn sessions_dir() -> Option<PathBuf> {
 /// host with another `XDG_RUNTIME_DIR` than one's own.
 pub fn sessions_dir_in(runtime_dir: &Path) -> PathBuf {
     runtime_dir.join("smarterterm").join("sessions")
+}
+
+/// Where the sessions of a machine that is reached over SSH have their sockets:
+/// `$SMARTERTERM_SESSIONS_DIR`, else `~/.local/state/smarterterm/sessions`. Not under
+/// `XDG_RUNTIME_DIR`: that directory goes when the user's last login there ends, and these
+/// sessions are meant to be found again by the next one.
+pub fn on_host_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("SMARTERTERM_SESSIONS_DIR").map(PathBuf::from).filter(|dir| dir.is_absolute()) {
+        return Some(dir);
+    }
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    home.is_absolute().then(|| home.join(".local/state/smarterterm/sessions"))
 }
 
 /// The socket of the session called `id`.

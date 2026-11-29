@@ -34,6 +34,18 @@ Usage: stctl [--json] <command> [options]
   listen       [-t PANE] [--event NAME|PREFIX*] [--time]   print events as they happen, one JSON per line
   publish      JSON | --stdin           hand an event to everyone listening
   send-event   -e NAME [-p PANE] [JSON] publish an agent event with extra fields
+  sidebar      [-w WINDOW] [--agents-only on|off] [--open-session ID]
+                                        the sidebar: whether it shows, how many tabs it lists (only
+                                        those an agent works in, with --agents-only on) and which
+                                        of the agent's sessions; --open-session goes to one of them
+  clipboard-image                       the image on the clipboard as a file: prints its path (a copied
+                                        image file, or a PNG written for a copied picture)
+  press-button [TEXT]                   press the button of the newest notice in the window (the
+                                        one whose text contains TEXT), as a click on it would
+  quake                                 show the quake window (a terminal across the top of the
+                                        screen), or hide it when it is in front; starts smarterterm
+                                        if none is running. Give this command a key in the desktop's
+                                        keyboard settings to call the terminal from anywhere.
   info                                  connection and protocol
 
 PANE is a session id from list-panes; without -t a command acts on the active pane.
@@ -560,11 +572,89 @@ fn run(session: &Session, command: &str, args: &[String]) -> Result<(), String> 
             let done = session.call("send_event", st_proto::event("agent_event", params))?;
             session.show(&done, |_| {});
         }
+        "sidebar" => {
+            let opts = parse(args, &Spec { values: &[(&["-w", "--window"], "window"), (&["--agents-only"], "agents_only"), (&["--open-session"], "open_session")], flags: &[] })?;
+            let agents_only = match opts.value("agents_only") {
+                Some("on") => Some(true),
+                Some("off") => Some(false),
+                Some(other) => return Err(format!("--agents-only wants on or off, not \"{other}\"")),
+                None => None,
+            };
+            let state = session.call(
+                "sidebar",
+                json!({ "window_id": opts.value("window"), "agents_only": agents_only, "open_agent_session": opts.value("open_session") }),
+            )?;
+            session.show(&state, |v| {
+                println!(
+                    "{}, {} tab{} listed{}",
+                    if v["visible"].as_bool() == Some(true) { "shown" } else { "hidden" },
+                    text(v, "tabs_listed"),
+                    if v["tabs_listed"].as_u64() == Some(1) { "" } else { "s" },
+                    if v["agents_only"].as_bool() == Some(true) { ", agents only" } else { "" }
+                );
+                for id in v["agent_sessions"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    println!("agent session {id}");
+                }
+            });
+        }
+        "clipboard-image" => {
+            parse(args, &NO_OPTIONS)?;
+            let image = session.call("clipboard_image", json!({}))?;
+            session.show(&image, |v| println!("{}", text(v, "path")));
+        }
+        "press-button" => {
+            let opts = parse(args, &NO_OPTIONS)?;
+            let done = session.call("press_notice_button", json!({ "text": opts.rest.join(" ") }))?;
+            session.show(&done, |v| println!("{}", text(v, "text")));
+        }
         "agent-hook" => {
             return Err(format!("\"{command}\" is not available yet"));
         }
         other => return Err(format!("unknown command \"{other}\"; run stctl --help")),
     }
+    Ok(())
+}
+
+/// Show or hide the quake window. The smarterterm that has one toggles it; if none has, the
+/// one this was called from (or the first found) opens it; if none is running, one is started
+/// with only that window.
+fn quake(json: bool) -> Result<(), String> {
+    // What lets the window come to the front when a desktop shortcut ran this command.
+    let token = std::env::var("XDG_ACTIVATION_TOKEN").ok().or_else(|| std::env::var("DESKTOP_STARTUP_ID").ok());
+    let say = |state: &str| {
+        if json {
+            println!("{}", json!({ "state": state }));
+        } else {
+            println!("{state}");
+        }
+    };
+    let sockets = st_proto::live_sockets();
+    for socket in &sockets {
+        let answer = st_proto::call(socket, "quake", json!({ "only_existing": true, "activation_token": token }));
+        if let Ok(answer) = answer
+            && answer["found"].as_bool() == Some(true)
+        {
+            say(answer["state"].as_str().unwrap_or("shown"));
+            return Ok(());
+        }
+    }
+    let own = std::env::var_os(st_proto::SOCKET_ENV).filter(|path| !path.is_empty()).map(std::path::PathBuf::from);
+    if let Some(socket) = own.as_ref().or(sockets.first()) {
+        let answer = st_proto::call(socket, "quake", json!({ "activation_token": token }))?;
+        say(answer["state"].as_str().unwrap_or("opened"));
+        return Ok(());
+    }
+    // No smarterterm yet: the one beside this program, else the one on the PATH.
+    let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join("smarterterm"))).filter(|path| path.is_file());
+    let program = beside.unwrap_or_else(|| "smarterterm".into());
+    std::process::Command::new(&program)
+        .arg("--quake")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|err| format!("{} could not be started: {err}", program.display()))?;
+    say("started");
     Ok(())
 }
 
@@ -592,6 +682,17 @@ fn main() -> ExitCode {
     if matches!(command.as_str(), "-h" | "--help" | "help") {
         print!("{USAGE}");
         return ExitCode::SUCCESS;
+    }
+
+    // The quake window belongs to whichever smarterterm has it: every one is asked.
+    if command == "quake" {
+        return match quake(json) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("stctl: {err}");
+                ExitCode::FAILURE
+            }
+        };
     }
 
     let socket = match st_proto::find_socket() {

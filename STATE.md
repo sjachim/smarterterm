@@ -1,5 +1,5 @@
 # STATE — smarterterm (Intelligent Terminal for Ubuntu, GTK4 + Rust)
-Updated: 2026-11-29 · by Claude Code (Fable 5.2)
+Updated: 2026-11-29 (night) · by Claude Code (Fable 5.2)
 
 ## Goal
 A Linux (Ubuntu first) terminal emulator in Rust + GTK4 that matches Microsoft's Intelligent Terminal
@@ -25,7 +25,12 @@ and tmux sessions as native tabs and panes (`st-tmux`, tmux control mode; also f
 pane, locally or over `ssh -t`) were added in the night of
 2026-11-24, and so were programs that outlive the window (`st-session`'s `sthost`; experimental, behind
 `"keepSessionsRunning"`). A settings window (Ctrl+,) edits the settings file in place.
-471 tests, the 156 checks of `tools/gui-smoke.sh` and the 18 of `tools/a11y-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
+In the night of 2026-11-29: a host's profile can open in tmux there every time and come back by
+itself, hosts without tmux can keep shells through our own helper, `?task` takes the pane along,
+there is a quake window, and a round of parity features went in (image paste, the sidebar's agent
+filter and recent sessions, scrollback restore, focus mode, pane zoom, broadcast input, snippets,
+mark mode, pane and tab moves, launch size, HTML copy, background images, tab colours).
+489 tests, the 223 checks of `tools/gui-smoke.sh`, the 23 of `tools/ssh-trial.sh` and the 18 of `tools/a11y-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -38,21 +43,24 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 - Nothing half-done; no background branch is out.
 
 ## Next
-What is left after 2026-11-28 (done items are under "Done (recent)"):
-1. Szymon: try on the real desktop the scrollbar and its ticks, box drawing, two `tmux -CC` sessions,
-   "Attach to screen", the local model with its Model row, an "SSH - host" profile with a split (his `~/.ssh/config` has `pidp11`, `pve`
-   and `fidopi` since 2026-11-28; the installed build lists all three), and
-   Orca on the terminal (reading, selection, bold and colours); answer the OPEN-QUESTIONS rows.
-2. `?task` in the palette: the pane's contents as context (Szymon's call, OPEN-QUESTIONS). Copilot
-   signed in (no Copilot account here; the sign-in screen and its device code work).
-3. M8, what is left: ideas not started. A profile setting that opens a host's profile in its tmux
-   session every time; our own remote helper (`sthost` on the host) for hosts without tmux (`pve` and
-   `fidopi` have none). The hidden-connection build of "Attach to tmux on this host" is installed and
-   Szymon tried it on `pidp11` on 2026-11-29: "works really nice" (which of the paths he tried, a lost
-   connection or "Attach Again", he did not say).
-4. M10: text extents for screen readers once the baseline is GTK 4.16; a maintainer for the package.
-5. M7: a built-in agent's cloud back ends (needs API keys: not for an unattended run).
-6. Agent pane: `stctl agent-hook` (only for `agentSessionManagement`, off by default; waits for the
+What is left after the night of 2026-11-29 (done items are under "Done (recent)"):
+1. Szymon: try on the real desktop what the night added (list in `docs/NIGHT-REPORT.md`, newest
+   entry): a `tmuxSession` profile for `pidp11` coming back by itself, quake mode with a key bound
+   to `stctl quake`, Alt+V in the agent pane with a real agent, the sidebar's agent sessions,
+   mark mode, a restored window's scrollback. Still open from before: the scrollbar and its ticks,
+   box drawing, two `tmux -CC` sessions, "Attach to screen", the local model's Model row, Orca.
+   Answer the OPEN-QUESTIONS rows (six new ones on 2026-11-29).
+2. The session helper for hosts of another kind (`fidopi`, `pidp11` are ARM): a cross-built
+   `sthost` (aarch64, and musl for older C libraries). Needs a toolchain outside the repository
+   (`rustup target add`, a linker or `cross`): Szymon's go-ahead. Then `remote::install` picks the
+   build that matches `uname -sm`.
+3. The README's "Still missing" list: an agent's own endpoint and key (the helper's credential
+   store, `oo7`/Secret Service), always on top, `startupActions`, the MRU tab switcher, the
+   suggestions list, block selection, translucency, font features, fragments, RTF copy.
+4. Copilot signed in (no Copilot account here; the sign-in screen and its device code work).
+5. M10: text extents for screen readers once the baseline is GTK 4.16; a maintainer for the package.
+6. M7: a built-in agent's cloud back ends (needs API keys: not for an unattended run).
+7. Agent pane: `stctl agent-hook` (only for `agentSessionManagement`, off by default; waits for the
    answer to the 2026-11-24 question on hooks in the agents' own configuration).
 
 ## Blockers & open questions
@@ -138,6 +146,21 @@ What is left after 2026-11-28 (done items are under "Done (recent)"):
 - 2026-11-23 Rust installed with rustup (stable 1.100) at Szymon's approval; apt's newest is 1.89.
 
 ## Gotchas
+- The command palette offers, among actions that answer the typed words equally well, the one listed
+  first in `Action::palette()`: a new action whose title contains the words of an old one's
+  ("close", "tab") must be listed after it, and tests that pick actions by typing depend on it.
+- `XDG_RUNTIME_DIR` on an SSH host goes away with the user's last login there, so anything that
+  must be found again after a disconnect (the kept sessions' sockets) lives under the home
+  directory instead. tmux uses `/tmp/tmux-UID` for the same reason.
+- A remote command line for `ssh` runs in the user's login shell there, which may be fish or csh:
+  keep to `"$HOME/..."`, `&&`, `>` and `exec`, and never rely on a pattern that may match nothing
+  (`rm -f dir/x-*` is an error in fish and csh): run that as a command of its own.
+- A Rust raw string `r#"..."#` ends at the first `"#`, which a JSON colour (`"#ff8800"`) contains:
+  use `r##"..."##` in tests with colours.
+- Without a window manager (Xvfb) GTK takes a few pixels of a window's default size for its own
+  border, and `maximize()` does nothing; `is_active()` follows the pointer.
+- A row added to a settings page moves the rows above it when the page is scrolled to its end: the
+  smoke test clicks the Model row by position (`x click 640 141`).
 - Tests with private directories deep under a scratch folder hit socket-path limits (about 107
   bytes): the control socket ("path must be shorter than SUN_LEN"), ssh's `ControlPath`, and tmux,
   which resolves a symlinked `TMUX_TMPDIR` to its long real path. Use a short real directory.
@@ -331,6 +354,39 @@ What is left after 2026-11-28 (done items are under "Done (recent)"):
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-29 (night, unattended) Hosts, quake mode and a round of parity features. Details and how
+  each was checked: `docs/NIGHT-REPORT.md`; defaults taken: six rows in `docs/OPEN-QUESTIONS.md`.
+  - `tmuxSession` (profile; `true` or a session name): a host's profile opens in its tmux session,
+    chosen again it adds a window; a lost connection is taken up again when the host answers
+    (`tmux::await_host`: a thread opens a TCP connection to the address `ssh -G` names, 2 to 30 s
+    apart, for a day; `KEEPALIVE` options make `ssh` notice silence). `HostGateway` is keyed by
+    host and session.
+  - `hostSessions` and "Attach to kept sessions on this host" (`st-app/src/remote.rs`): `sthost`
+    on the host (`sthost on-host attach|list|kill|version`, sockets in
+    `~/.local/state/smarterterm/sessions`, `SMARTERTERM_SESSIONS_DIR` for tests), reached through
+    `ssh -T -o BatchMode=yes`; the client protocol runs over a `UnixStream::pair` bridged to ssh's
+    pipes (`st_session::attach_over`). Installed only by the "Install It" button, to
+    `~/.local/share/smarterterm/sthost-<FNV hash of the binary>`, same `uname -sm` only.
+  - `?task` sends the pane's folder, last exit code and last 30 lines, secrets hidden
+    (`st_settings::hide_secrets`, `secrets.rs`); `taskContextEnabled` turns it off.
+  - Quake mode: `stctl quake`, `smarterterm --quake`, `Terminal.QuakeMode`; one quake window per
+    process (`window::toggle_quake`), found by asking every live socket (`st_proto::live_sockets`).
+  - Agent side: Alt+V image paste (vendored change 11: the helper asks `stctl clipboard-image`),
+    sidebar "Agents" filter and "Recent agent sessions" (`wta sessions list|activate` through
+    `agent::master_query`), the "Agent" badge (`TerminalView::set_badge`), scrollback restored with
+    a layout (`layout::save_text`, `TerminalView::text_snapshot`/`show_restored`,
+    `restoreScrollback`).
+  - Windows Terminal's own: focus mode (`AdwToolbarView::reveal-top-bars`), pane zoom
+    (`panes::zoom`), broadcast input (`TerminalView::connect_typed`/`type_input`), `sendInput`
+    snippets (`KeyBindings::snippets`, `Action::SendInput(index)`), mark mode
+    (`TerminalView::toggle_mark_mode`, Ctrl+Shift+M), pane swap, split turning, pane to its own
+    tab, tab moving, closing other tabs, `launchMode`, `initialCols`/`initialRows`,
+    `copyFormatting` (`Emulator::html_between`), `backgroundImage`, `tabColor`.
+  - The command palette ranks what was typed (exact, leading, in one piece, then words): with
+    "Close the other tabs" in the list, "close tab" had started to mean it.
+  - `stctl`: `quake`, `press-button`, `sidebar`, `clipboard-image`; more fields in `list-windows`,
+    `list-tabs`, `list-panes`. `tools/ssh-trial.sh`: both kinds of host sessions over real OpenSSH
+    against a private sshd.
 - 2026-11-28 (night) The connection's tab of a tmux session on a host is hidden (Szymon, on seeing
   it on `pidp11`: yes to hiding it). It is a tab while `ssh` logs in; when the session's tabs show
   it is taken out of its tab with its program running (`window::take_out`, `HostGateway` in

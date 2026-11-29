@@ -17,7 +17,9 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::Write;
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::glib;
@@ -41,9 +43,21 @@ const BATCH_BUDGET: Duration = Duration::from_millis(8);
 /// Rows of each pane's history fetched when attaching.
 const HISTORY: u32 = 2000;
 /// The session attached to, or created, when none is named.
-const SESSION: &str = "smarterterm";
+const SESSION: &str = st_settings::DEFAULT_TMUX_SESSION;
+/// For the connection of a profile that opens in its tmux session: `ssh` notices within a
+/// minute that the host no longer answers, so the session can be shown again when it does.
+/// (A connection shared with panes already open keeps the settings it was made with.)
+const KEEPALIVE: [&str; 4] = ["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"];
+/// A connection that broke sooner than this is not tried again by itself: something other
+/// than the network is wrong.
+const SETTLED_AFTER: Duration = Duration::from_secs(20);
+/// How long a host that stopped answering is looked for.
+const LOOK_FOR: Duration = Duration::from_secs(24 * 3600);
 
 thread_local! {
+    /// The hosts whose connection was lost and that are being looked for, to show their
+    /// session again.
+    static AWAITED: RefCell<Vec<Awaited>> = const { RefCell::new(Vec::new()) };
     /// The panes opened by "Attach to tmux on this host": a session already shown, or still
     /// on its way, is not attached to a second time.
     static HOST_GATEWAYS: RefCell<Vec<HostGateway>> = const { RefCell::new(Vec::new()) };
@@ -59,6 +73,12 @@ type ClientId = u64;
 /// control-mode client. It is a tab while it logs in, and out of view once the session's own
 /// tabs are there; how it ended is then said in the window.
 struct HostGateway {
+    /// The session on the host.
+    session: String,
+    /// Opened by a profile that opens in its session (`tmuxSession`): a lost connection is
+    /// taken up again when the host answers.
+    auto: bool,
+    started: Instant,
     pane: glib::WeakRef<TerminalView>,
     /// The pane itself while it is out of view: nothing else holds it then.
     hidden: Option<TerminalView>,
@@ -149,21 +169,111 @@ fn report_host_gateway(pane: &TerminalView, code: u32) {
     if let Some(last) = pane.tail_text(8).lines().rev().find(|line| !line.trim().is_empty()) {
         eprintln!("smarterterm: ssh to {}: {}", entry.host, last.trim());
     }
-    let text = format!("The connection to {} was lost. Its tmux session keeps running there.", entry.host);
+    let settings = window::current_settings();
+    // Where to look for the host, if this session is one that comes back by itself.
+    let look = (entry.auto && entry.started.elapsed() >= SETTLED_AFTER)
+        .then(|| profile_named(&settings, &entry.profile).and_then(|profile| Some((profile.command()?.0, profile.ssh.clone()?))))
+        .flatten();
+    let text = match look {
+        Some(_) => format!("The connection to {0} was lost. Its tmux session keeps running there, and is shown again when {0} answers.", entry.host),
+        None => format!("The connection to {} was lost. Its tmux session keeps running there.", entry.host),
+    };
     eprintln!("smarterterm: {text}");
     let Some(toasts) = tabs.ancestor(adw::ToastOverlay::static_type()).and_downcast::<adw::ToastOverlay>() else { return };
     let (host, profile) = (entry.host, entry.profile);
-    window::toast_with_button(&toasts, &text, "Attach Again", glib::clone!(
+    let again = glib::clone!(
         #[weak]
         tabs,
+        #[strong]
+        host,
+        #[strong]
+        profile,
         move || {
             let settings = window::current_settings();
-            match settings.profiles.iter().chain(&settings.hidden_profiles).find(|candidate| candidate.name == profile) {
-                Some(profile) => attach_to_host(&tabs, &settings, profile, None),
+            match profile_named(&settings, &profile) {
+                Some(profile) => attach_to_host(&tabs, &settings, profile, None, false),
                 None => say(&tabs, &format!("The profile of {host} is no longer in the settings.")),
             }
         }
-    ));
+    );
+    let toast = window::toast_with_button(&toasts, &text, "Attach Again", again.clone());
+    if let Some((program, ssh)) = look {
+        await_host(host, entry.session, toast, program, ssh, again);
+    }
+}
+
+fn profile_named<'a>(settings: &'a Settings, name: &str) -> Option<&'a st_settings::Profile> {
+    settings.profiles.iter().chain(&settings.hidden_profiles).find(|profile| profile.name == name)
+}
+
+/// A host that stopped answering, looked for by a thread of its own.
+struct Awaited {
+    host: String,
+    session: String,
+    /// Set to end the search: by the thread when the host answers, from here when the
+    /// session is attached to by other means.
+    found: Arc<AtomicBool>,
+    /// The notice of the lost connection: it goes when the session is back.
+    toast: adw::Toast,
+}
+
+/// Look for a host until it accepts connections again, then do `attach`. Nothing is logged
+/// in to meanwhile: a connection to the host's SSH port is opened and closed. `session` is
+/// what is waited for there, and `toast` the notice that goes when it is back
+/// ([`no_longer_awaited`] ends the search).
+pub(crate) fn await_host(name: String, session: String, toast: adw::Toast, program: String, host: st_settings::SshHost, attach: impl Fn() + 'static) {
+    let awaited = Awaited { host: name, session, found: Arc::new(AtomicBool::new(false)), toast };
+    let found = awaited.found.clone();
+    let (sender, receiver) = async_channel::bounded::<()>(1);
+    std::thread::spawn(move || {
+        let Some((name, port)) = crate::ssh::address(&program, &host) else { return };
+        let started = Instant::now();
+        let mut wait = Duration::from_secs(2);
+        while started.elapsed() < LOOK_FOR {
+            let until = Instant::now() + wait;
+            while Instant::now() < until {
+                if found.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            if answers(&name, port) {
+                sender.send_blocking(()).ok();
+                return;
+            }
+            wait = (wait * 2).min(Duration::from_secs(30));
+        }
+    });
+    let (host, session, found) = (awaited.host.clone(), awaited.session.clone(), awaited.found.clone());
+    AWAITED.with_borrow_mut(|all| all.push(awaited));
+    glib::spawn_future_local(async move {
+        // Attached to meanwhile by the user, the search has been ended and says nothing.
+        if receiver.recv().await.is_ok() && !found.load(Ordering::Relaxed) {
+            eprintln!("smarterterm: {host} answers again: attaching again ({session})");
+            attach();
+        }
+    });
+}
+
+/// Whether something accepts connections at `name`:`port`.
+fn answers(name: &str, port: u16) -> bool {
+    use std::net::ToSocketAddrs;
+    let Ok(addresses) = (name, port).to_socket_addrs() else { return false };
+    addresses.take(3).any(|address| std::net::TcpStream::connect_timeout(&address, Duration::from_secs(5)).is_ok())
+}
+
+/// The session of `host` is being attached to: it is no longer looked for.
+pub(crate) fn no_longer_awaited(host: &str, session: &str) {
+    AWAITED.with_borrow_mut(|all| {
+        all.retain(|awaited| {
+            let this = awaited.host == host && awaited.session == session;
+            if this {
+                awaited.found.store(true, Ordering::Relaxed);
+                awaited.toast.dismiss();
+            }
+            !this
+        })
+    });
 }
 
 /// Do `f` with the client `id`, if it is still there. `f` must not reach for the clients itself.
@@ -410,8 +520,8 @@ fn attach_to(tabs: &adw::TabView, settings: &Settings, name: &str) {
 
 /// What runs on a host to show its session here: tmux as a control-mode client, attached to
 /// our session there, which is made if the host has none.
-fn remote_client() -> String {
-    format!("tmux -CC new-session -A -s {SESSION}")
+fn remote_client(session: &str) -> String {
+    format!("tmux -CC new-session -A -s {session}")
 }
 
 /// Show the tmux session on the SSH host of `pane` as tabs: a new tab runs `tmux -CC` there
@@ -426,13 +536,38 @@ pub fn attach_on_host(tabs: &adw::TabView, settings: &Settings, pane: Option<&Te
     let Some(profile) = window::host_profile_of(settings, pane) else {
         return say(tabs, "Attach to tmux on this host: this pane is not on an SSH host. Open one from an \"SSH - host\" profile first.");
     };
-    attach_to_host(tabs, settings, profile, pane.working_directory());
+    attach_to_host(tabs, settings, profile, pane.working_directory(), false);
+}
+
+/// Whether a new tab of `profile` opens in a tmux session on its host (`tmuxSession`), which
+/// [`open_in_session`] then does.
+pub fn opens_in_session(settings: &Settings, profile: &st_settings::Profile) -> bool {
+    settings.tmux_control_mode && profile.tmux_session.is_some() && profile.ssh.as_ref().is_some_and(|host| !host.remote_command)
+}
+
+/// Whether the session of `profile` is shown, or on its way, in a window of this process.
+pub fn session_known(profile: &st_settings::Profile) -> bool {
+    let Some(host) = profile.ssh.as_ref() else { return false };
+    let session = profile.tmux_session.as_deref().unwrap_or(SESSION);
+    HOST_GATEWAYS.with_borrow(|gateways| {
+        gateways.iter().any(|entry| {
+            entry.host == host.name && entry.session == session && !entry.left && entry.pane.upgrade().is_some_and(|pane| pane.exit_code().is_none())
+        })
+    })
+}
+
+/// A new tab of a profile that opens in its tmux session: the session's tabs, or, when they
+/// are already there, one more window in it.
+pub fn open_in_session(tabs: &adw::TabView, settings: &Settings, profile: &st_settings::Profile, cwd: Option<std::path::PathBuf>) {
+    attach_to_host(tabs, settings, profile, cwd, true);
 }
 
 /// Show the tmux session on the host of `profile`, a profile that is an SSH host. `cwd` is
-/// where `ssh` starts on this machine.
-fn attach_to_host(tabs: &adw::TabView, settings: &Settings, profile: &st_settings::Profile, cwd: Option<std::path::PathBuf>) {
+/// where `ssh` starts on this machine. A session that is already shown is gone to; with
+/// `another` it is given one more window, which becomes the tab in front.
+fn attach_to_host(tabs: &adw::TabView, settings: &Settings, profile: &st_settings::Profile, cwd: Option<std::path::PathBuf>, another: bool) {
     let Some(host) = profile.ssh.as_ref() else { return };
+    let session = profile.tmux_session.as_deref().unwrap_or(SESSION);
     if !settings.tmux_control_mode {
         return say(tabs, "tmux sessions as tabs are turned off (\"tmuxControlMode\": false).");
     }
@@ -445,18 +580,25 @@ fn attach_to_host(tabs: &adw::TabView, settings: &Settings, profile: &st_setting
             let shown = panes::root_of(&pane).is_some();
             // One the user has left is on its way out.
             let runs = pane.exit_code().is_none() && !entry.left && (shown || entry.hidden.is_some());
-            if !runs && shown && entry.host == host.name {
+            if !runs && shown && entry.host == host.name && entry.session == session {
                 ended.push(pane);
             }
             runs
         });
-        (gateways.iter().find(|entry| entry.host == host.name).and_then(|entry| entry.pane.upgrade()), ended)
+        (gateways.iter().find(|entry| entry.host == host.name && entry.session == session).and_then(|entry| entry.pane.upgrade()), ended)
     });
+    no_longer_awaited(&host.name, session);
     if let Some(gateway) = known {
         let shown = CLIENTS.with_borrow(|clients| {
             let client = clients.values().find(|client| client.gateway.as_ref().and_then(|g| g.upgrade()).as_ref() == Some(&gateway))?;
             Some((client.tabs.upgrade()?, client.windows.values().next()?.clone()))
         });
+        // One more window in the session: its tab comes to the front when tmux reports it.
+        if another
+            && let Some(pane) = shown.as_ref().and_then(|(_, root)| panes::terminals(root).into_iter().next())
+        {
+            return new_window(&pane);
+        }
         // Its session's first tab; while it is still logging in, the gateway's own.
         let (tabs_of, root) = shown.map_or_else(|| (tabs.clone(), panes::root_of(&gateway)), |(tabs_of, root)| (tabs_of, Some(root)));
         if let Some(page) = root.and_then(|root| window::page_of(&tabs_of, &root)) {
@@ -464,7 +606,8 @@ fn attach_to_host(tabs: &adw::TabView, settings: &Settings, profile: &st_setting
         }
         return;
     }
-    let Some(arguments) = crate::ssh::arguments_running(host, &remote_client()) else {
+    let auto = profile.tmux_session.is_some();
+    let Some(arguments) = crate::ssh::arguments_running(host, &remote_client(session), if auto { &KEEPALIVE } else { &[] }) else {
         return say(tabs, &format!("The SSH configuration already gives {} a RemoteCommand, so tmux cannot be started there from here.", host.name));
     };
     let Some((program, _)) = profile.command() else { return };
@@ -475,6 +618,9 @@ fn attach_to_host(tabs: &adw::TabView, settings: &Settings, profile: &st_setting
     match window::open_tab(tabs, &command, &window::options_for(settings, profile), Some(&title), false) {
         Some(gateway) => HOST_GATEWAYS.with_borrow_mut(|gateways| {
             gateways.push(HostGateway {
+                session: session.to_string(),
+                auto,
+                started: Instant::now(),
                 pane: gateway.downgrade(),
                 hidden: None,
                 host: host.name.clone(),
@@ -1058,7 +1204,7 @@ fn cell_size(options: &TerminalOptions) -> (f32, f32) {
 }
 
 /// How many cells the tab area holds: the size tmux is told its client has.
-fn client_size(tabs: &adw::TabView, options: &TerminalOptions) -> (u32, u32) {
+pub(crate) fn client_size(tabs: &adw::TabView, options: &TerminalOptions) -> (u32, u32) {
     let (cell_width, cell_height) = cell_size(options);
     let (width, height) = (tabs.width().max(1) as f32, tabs.height().max(1) as f32);
     (((width / cell_width).floor() as u32).max(20), ((height / cell_height).floor() as u32).max(5))

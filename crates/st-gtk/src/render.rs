@@ -283,10 +283,18 @@ impl TerminalView {
         // When the next frame of an animation on screen is due.
         let mut next_frame: Option<std::time::Duration> = None;
 
-        snapshot.append_color(
-            &rgba(frame.default_bg, 1.0),
-            &graphene::Rect::new(0.0, 0.0, self.width() as f32, self.height() as f32),
-        );
+        let whole = graphene::Rect::new(0.0, 0.0, self.width() as f32, self.height() as f32);
+        snapshot.append_color(&rgba(frame.default_bg, 1.0), &whole);
+        // The picture behind the text, if the profile has one: over the background colour,
+        // under everything a program draws.
+        if let Some((background, Some(texture))) = imp.background.borrow().as_ref() {
+            let (x, y, width, height) = background.fit.place((texture.width() as f32, texture.height() as f32), (whole.width(), whole.height()));
+            snapshot.push_clip(&whole);
+            snapshot.push_opacity(f64::from(background.opacity));
+            snapshot.append_texture(texture, &graphene::Rect::new(x, y, width, height));
+            snapshot.pop();
+            snapshot.pop();
+        }
         // Everything else is drawn in grid coordinates, inside the padding.
         let pad = imp.padding.get();
         snapshot.translate(&graphene::Point::new(pad.left, pad.top));

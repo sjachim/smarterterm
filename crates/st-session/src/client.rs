@@ -82,6 +82,12 @@ pub fn attach(id: &str, size: Option<PtyGeometry>) -> Result<Session> {
 /// A client that was attached before is detached: a session has one client, the newest.
 pub fn attach_at(socket: &Path, size: Option<PtyGeometry>) -> Result<Session> {
     let stream = UnixStream::connect(socket).with_context(|| format!("no session host at {}", socket.display()))?;
+    attach_over(stream, size)
+}
+
+/// Attach over a connection that already leads to a session's host: its socket, or something
+/// that carries its bytes from further away (`sthost on-host attach` at the end of `ssh`).
+pub fn attach_over(stream: UnixStream, size: Option<PtyGeometry>) -> Result<Session> {
     let control = Control { stream: Arc::new(Mutex::new((stream.try_clone()?, Vec::new()))) };
     control.send(&ClientMessage::Attach { size })?;
     Ok(Session { events: Events { reader: BufReader::with_capacity(64 * 1024, stream), ended: false }, control })

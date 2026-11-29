@@ -34,6 +34,9 @@ const MIN_FONT_PT: i32 = 6;
 const MAX_FONT_PT: i32 = 72;
 const INITIAL_ROWS: usize = 24;
 const INITIAL_COLS: usize = 80;
+/// The grid a terminal asks for as its natural size, columns then rows: what a window that
+/// holds one terminal opens at unless it is given a size.
+pub const NATURAL_GRID: (usize, usize) = (INITIAL_COLS, INITIAL_ROWS);
 /// Rows of history moved per mouse-wheel step.
 const WHEEL_ROWS: f64 = 3.0;
 /// How long one batch of program output may be processed before the screen is repainted.
@@ -125,6 +128,49 @@ pub struct TerminalOptions {
     pub scrollbar: bool,
     /// Failed commands marked on the scrollbar too (with `mark_failed_commands`).
     pub scrollbar_marks: bool,
+    /// A copy also offers the text as HTML that keeps its colours and styles.
+    pub copy_html: bool,
+    /// A picture behind the text.
+    pub background: Option<Background>,
+}
+
+/// A picture behind a terminal's text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Background {
+    pub path: std::path::PathBuf,
+    /// How much of it shows over the background colour, from 0 to 1.
+    pub opacity: f32,
+    pub fit: Fit,
+}
+
+/// How a background picture is fitted to the terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fit {
+    /// At its own size, in the middle.
+    Centre,
+    /// Stretched to the terminal's size.
+    Stretch,
+    /// As large as fits whole, keeping its shape.
+    Contain,
+    /// Covering the terminal, keeping its shape.
+    Cover,
+}
+
+impl Fit {
+    /// Where a picture of `picture` size goes in an area of `area` size: x, y, width, height.
+    pub fn place(self, picture: (f32, f32), area: (f32, f32)) -> (f32, f32, f32, f32) {
+        let (pw, ph) = (picture.0.max(1.0), picture.1.max(1.0));
+        let (width, height) = match self {
+            Fit::Centre => (pw, ph),
+            Fit::Stretch => area,
+            Fit::Contain | Fit::Cover => {
+                let (by_width, by_height) = (area.0 / pw, area.1 / ph);
+                let scale = if self == Fit::Contain { by_width.min(by_height) } else { by_width.max(by_height) };
+                (pw * scale, ph * scale)
+            }
+        };
+        ((area.0 - width) / 2.0, (area.1 - height) / 2.0, width, height)
+    }
 }
 
 /// Room round the text, in pixels, on each side of the terminal.
@@ -158,6 +204,8 @@ impl Default for TerminalOptions {
             id_env: Vec::new(),
             scrollbar: true,
             scrollbar_marks: true,
+            copy_html: false,
+            background: None,
         }
     }
 }
@@ -230,9 +278,20 @@ mod imp {
         /// Commands that failed, marked beside their rows; refreshed when a prompt starts.
         pub(super) failed: RefCell<Vec<FailedCommand>>,
         pub(super) mark_failed: Cell<bool>,
+        /// A copy also offers HTML (`copy_html` of the options).
+        pub(super) copy_html: Cell<bool>,
+        /// The font's family, for that HTML.
+        pub(super) font_family: RefCell<String>,
+        /// The picture behind the text, as asked for and as loaded (`None` if it cannot be read).
+        pub(super) background: RefCell<Option<(super::Background, Option<gdk::Texture>)>>,
         /// The scrollbar at the right edge, a child of the view; its adjustment counts rows.
         pub(super) scrollbar: gtk::Scrollbar,
         pub(super) show_scrollbar: Cell<bool>,
+        /// Mark mode: the keyboard moves a selection instead of going to the program. The
+        /// selection's fixed end and its moving end, while the mode is on.
+        pub(super) mark: Cell<Option<(Point, Point)>>,
+        /// A word shown in a pill at the top right of the pane (see `set_badge`).
+        pub(super) badge: RefCell<Option<String>>,
         pub(super) scrollbar_marks: Cell<bool>,
         /// Set while the scrollbar is brought up to date, so that this scrolls nothing.
         pub(super) syncing: Cell<bool>,
@@ -291,6 +350,8 @@ mod imp {
         pub(super) on_mark: RefCell<Option<MarkCallback>>,
         pub(super) on_menu: RefCell<Option<MenuCallback>>,
         pub(super) on_dismiss: RefCell<Option<FocusCallback>>,
+        /// Told of everything the user types or pastes here (see `connect_typed`).
+        pub(super) on_typed: RefCell<Option<super::TypedCallback>>,
         pub(super) on_attention: RefCell<Option<AttentionCallback>>,
         pub(super) on_status: RefCell<Option<FocusCallback>>,
         /// What the program last reported itself to be doing (OSC 7501).
@@ -363,14 +424,20 @@ mod imp {
                 on_mark: RefCell::new(None),
                 on_menu: RefCell::new(None),
                 on_dismiss: RefCell::new(None),
+                on_typed: RefCell::new(None),
                 on_attention: RefCell::new(None),
                 on_status: RefCell::new(None),
                 status: RefCell::new(None),
                 keep_open: Cell::new(KeepOpen::default()),
                 failed: RefCell::default(),
                 mark_failed: Cell::new(true),
+                copy_html: Cell::new(false),
+                font_family: RefCell::new(String::new()),
+                background: RefCell::new(None),
                 scrollbar: gtk::Scrollbar::new(gtk::Orientation::Vertical, Some(&gtk::Adjustment::new(0.0, 0.0, 1.0, 1.0, 1.0, 1.0))),
                 show_scrollbar: Cell::new(true),
+                badge: RefCell::new(None),
+                mark: Cell::new(None),
                 scrollbar_marks: Cell::new(true),
                 syncing: Cell::new(false),
                 sync_queued: Cell::new(false),
@@ -541,6 +608,12 @@ mod imp {
                 let range = obj.scroll_range(&session.emulator);
                 obj.paint_scrollbar_marks(snapshot, &session.emulator, range);
                 obj.queue_scrollbar_sync(range);
+            }
+            // Mark mode says so where a badge would be; it is the more pressing thing to know.
+            if self.mark.get().is_some() {
+                self.obj().paint_badge(snapshot, "Mark");
+            } else if let Some(badge) = self.badge.borrow().as_deref() {
+                self.obj().paint_badge(snapshot, badge);
             }
         }
     }
@@ -721,6 +794,9 @@ impl TerminalView {
         imp.profile.replace(options.profile.clone());
         imp.keep_open.set(options.keep_open);
         imp.mark_failed.set(options.mark_failed_commands);
+        imp.copy_html.set(options.copy_html);
+        view.set_background(options.background.as_ref());
+        imp.font_family.replace(font_from(&options.font).family().map(|family| family.to_string()).unwrap_or_default());
         imp.padding.set(options.padding);
         view.set_scrollbar(options.scrollbar, options.scrollbar_marks);
 
@@ -749,6 +825,9 @@ impl TerminalView {
         imp.profile.replace(options.profile.clone());
         imp.keep_open.set(options.keep_open);
         imp.mark_failed.set(options.mark_failed_commands);
+        imp.copy_html.set(options.copy_html);
+        view.set_background(options.background.as_ref());
+        imp.font_family.replace(font_from(&options.font).family().map(|family| family.to_string()).unwrap_or_default());
         imp.padding.set(options.padding);
         view.set_scrollbar(options.scrollbar, options.scrollbar_marks);
         // Held back, as a program's own input is, while a control-mode client reads it.
@@ -850,6 +929,34 @@ impl TerminalView {
         self.queue_accessible_text();
     }
 
+    /// What the pane shows, with up to `max_history` rows of its history, as something another
+    /// pane can be given with [`show_restored`](Self::show_restored). `None` while a
+    /// full-screen program has the screen: its picture means nothing without the program.
+    pub fn text_snapshot(&self, max_history: usize) -> Option<st_core::Snapshot> {
+        self.with_emulator(|emulator| emulator.snapshot(max_history)).filter(|snapshot| !snapshot.alt_screen)
+    }
+
+    /// Put what an earlier pane showed (its [`text_snapshot`](Self::text_snapshot): `rows` by
+    /// `cols`, `bytes`) above what this pane's program is about to print, followed by `note`
+    /// on a dim line of its own. For a pane that has shown nothing yet.
+    pub fn show_restored(&self, rows: usize, cols: usize, bytes: &[u8], note: &str) {
+        self.feed_snapshot(rows, cols, bytes);
+        // The modes of the program that was running then are not this program's: mouse
+        // reporting, bracketed paste, the keypad and cursor keys, kitty's keyboard, a hidden
+        // cursor. Then the note, and a fresh line for the program.
+        let after = format!(
+            "\x1b[0m\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1l\x1b>\x1b[<99u\x1b[?25h\r\n\x1b[2m[{note}]\x1b[0m\r\n"
+        );
+        self.with_emulator(|emulator| {
+            emulator.feed(after.as_bytes());
+            emulator.take_shell_marks();
+            emulator.take_requests();
+        });
+        self.imp().rows.borrow_mut().clear();
+        self.queue_draw();
+        self.queue_accessible_text();
+    }
+
     /// The program of an [attached](Self::attach) terminal has ended, with this exit code.
     pub fn report_exit(&self, code: u32) {
         let imp = self.imp();
@@ -900,6 +1007,9 @@ impl TerminalView {
         imp.profile.replace(options.profile.clone());
         imp.keep_open.set(options.keep_open);
         imp.mark_failed.set(options.mark_failed_commands);
+        imp.copy_html.set(options.copy_html);
+        self.set_background(options.background.as_ref());
+        imp.font_family.replace(font_from(&options.font).family().map(|family| family.to_string()).unwrap_or_default());
         let scrollbar_changed = imp.show_scrollbar.get() != options.scrollbar;
         self.set_scrollbar(options.scrollbar, options.scrollbar_marks);
         let padding_changed = imp.padding.replace(options.padding) != options.padding || scrollbar_changed;
@@ -1102,11 +1212,56 @@ impl TerminalView {
         self.text_typed(text);
     }
 
-    /// Put the selected text on the clipboard. Does nothing without a selection.
+    /// Put the selected text on the clipboard: as plain text, and with `copy_html` also as
+    /// HTML that keeps its look, for whatever it is pasted into to choose. Does nothing
+    /// without a selection.
     pub fn copy_selection(&self) {
-        if let Some(text) = self.selected_text() {
-            self.clipboard().set_text(&text);
+        // A copy is what mark mode is for: it ends with it.
+        let marking = self.imp().mark.take().is_some();
+        let Some(text) = self.selected_text() else { return };
+        match self.selected_html().filter(|_| self.imp().copy_html.get()) {
+            Some(html) => {
+                let offered = [
+                    gdk::ContentProvider::for_bytes("text/html", &glib::Bytes::from_owned(html.into_bytes())),
+                    gdk::ContentProvider::for_value(&text.to_value()),
+                ];
+                if self.clipboard().set_content(Some(&gdk::ContentProvider::new_union(&offered))).is_err() {
+                    self.clipboard().set_text(&text);
+                }
+            }
+            None => self.clipboard().set_text(&text),
         }
+        if marking {
+            self.set_selection(None);
+            self.queue_draw();
+        }
+    }
+
+    /// Take the picture behind the text from the options: loaded when it is new, kept when
+    /// it is the same file as before.
+    fn set_background(&self, wanted: Option<&Background>) {
+        let imp = self.imp();
+        let same_file = imp.background.borrow().as_ref().map(|(had, _)| had.path.clone()) == wanted.map(|wanted| wanted.path.clone());
+        let texture = match (wanted, same_file) {
+            (Some(_), true) => imp.background.borrow().as_ref().and_then(|(_, texture)| texture.clone()),
+            (Some(wanted), false) => match gdk::Texture::from_filename(&wanted.path) {
+                Ok(texture) => Some(texture),
+                Err(err) => {
+                    eprintln!("smarterterm: the background image {} is not used: {err}", wanted.path.display());
+                    None
+                }
+            },
+            (None, _) => None,
+        };
+        imp.background.replace(wanted.map(|wanted| (wanted.clone(), texture)));
+        self.queue_draw();
+    }
+
+    /// The selection as HTML that keeps its colours and styles.
+    pub fn selected_html(&self) -> Option<String> {
+        let (a, b) = self.imp().selection.get()?;
+        let family = self.imp().font_family.borrow().clone();
+        self.with_emulator(|e| e.html_between(a, b, &family))
     }
 
     /// Paste the clipboard into the program.
@@ -1278,6 +1433,124 @@ impl TerminalView {
     /// (or Ctrl+D), which calls what [`connect_dismissed`](Self::connect_dismissed) was given.
     pub fn show_ended(&self, code: u32) {
         self.show_gone(&format!("process exited with code {code}"));
+    }
+
+    /// Whether the keyboard is selecting text ([`toggle_mark_mode`](Self::toggle_mark_mode)).
+    pub fn mark_mode(&self) -> bool {
+        self.imp().mark.get().is_some()
+    }
+
+    /// Enter mark mode, in which the keyboard selects text, or leave it. The mark starts at
+    /// the program's cursor. Arrows, Home, End, Page Up and Page Down move it (with Ctrl, Home
+    /// and End go to the start and end of everything); with Shift they stretch the selection
+    /// from where it began. Ctrl+A selects everything. Enter or Ctrl+C copies the selection and
+    /// leaves; Escape leaves without copying. Anything typed leaves and is typed.
+    pub fn toggle_mark_mode(&self) {
+        let imp = self.imp();
+        if imp.mark.take().is_some() {
+            self.set_selection(None);
+        } else if !imp.ended.get() && !imp.control.get() {
+            let Some((cursor, live_top)) = self.with_emulator(|e| (e.cursor(), e.top_row(0))) else { return };
+            let start = Point { row: live_top + cursor.y as i64, col: cursor.x.min(imp.grid.get().1.saturating_sub(1)) };
+            imp.mark.set(Some((start, start)));
+            self.set_selection(Some((start, start)));
+        }
+        self.queue_draw();
+    }
+
+    /// A key in mark mode. Every key is taken: none reaches the program.
+    fn mark_key(&self, keyval: gdk::Key, mods: Modifiers) {
+        let imp = self.imp();
+        let Some((mut anchor, mut head)) = imp.mark.get() else { return };
+        let (rows, cols) = imp.grid.get();
+        let Some((first_row, live_top)) = self.with_emulator(|e| (e.top_row(e.scrollback_len()), e.top_row(0))) else { return };
+        let (last_row, last_col) = (live_top + rows as i64 - 1, cols.saturating_sub(1));
+        let page = rows.max(2) as i64 - 1;
+        match keyval {
+            gdk::Key::Escape => return self.toggle_mark_mode(),
+            gdk::Key::Return | gdk::Key::KP_Enter => {
+                self.copy_selection();
+                return;
+            }
+            gdk::Key::c | gdk::Key::C if mods.ctrl => {
+                self.copy_selection();
+                return;
+            }
+            gdk::Key::a | gdk::Key::A if mods.ctrl => {
+                anchor = Point { row: first_row, col: 0 };
+                head = Point { row: last_row, col: last_col };
+                imp.mark.set(Some((anchor, head)));
+                self.set_selection(Some((anchor, head)));
+                self.selection_to_primary();
+                return;
+            }
+            gdk::Key::Left | gdk::Key::KP_Left => {
+                if head.col > 0 {
+                    head.col -= 1;
+                } else if head.row > first_row {
+                    head = Point { row: head.row - 1, col: last_col };
+                }
+            }
+            gdk::Key::Right | gdk::Key::KP_Right => {
+                if head.col < last_col {
+                    head.col += 1;
+                } else if head.row < last_row {
+                    head = Point { row: head.row + 1, col: 0 };
+                }
+            }
+            gdk::Key::Up | gdk::Key::KP_Up => head.row = (head.row - 1).max(first_row),
+            gdk::Key::Down | gdk::Key::KP_Down => head.row = (head.row + 1).min(last_row),
+            gdk::Key::Page_Up | gdk::Key::KP_Page_Up => head.row = (head.row - page).max(first_row),
+            gdk::Key::Page_Down | gdk::Key::KP_Page_Down => head.row = (head.row + page).min(last_row),
+            gdk::Key::Home | gdk::Key::KP_Home if mods.ctrl => head = Point { row: first_row, col: 0 },
+            gdk::Key::End | gdk::Key::KP_End if mods.ctrl => head = Point { row: last_row, col: last_col },
+            gdk::Key::Home | gdk::Key::KP_Home => head.col = 0,
+            gdk::Key::End | gdk::Key::KP_End => head.col = last_col,
+            _ => return,
+        }
+        // Without Shift the mark only moves: the selection is the cell it is on.
+        if !mods.shift {
+            anchor = head;
+        }
+        imp.mark.set(Some((anchor, head)));
+        self.set_selection(Some((anchor, head)));
+        self.selection_to_primary();
+        self.reveal_row(head.row);
+    }
+
+    /// Show `text` in a small pill at the top right corner of the pane, over its contents, or
+    /// take the pill away with `None`. The window uses it to mark the pane an agent is looking at.
+    pub fn set_badge(&self, text: Option<&str>) {
+        if self.imp().badge.borrow().as_deref() != text {
+            self.imp().badge.replace(text.map(str::to_string));
+            self.queue_draw();
+        }
+    }
+
+    /// The pill's word, while there is one.
+    pub fn badge(&self) -> Option<String> {
+        self.imp().badge.borrow().clone()
+    }
+
+    fn paint_badge(&self, snapshot: &gtk::Snapshot, text: &str) {
+        let layout = self.create_pango_layout(Some(text));
+        let mut font = pango::FontDescription::from_string("Sans Bold");
+        font.set_absolute_size(11.0 * f64::from(pango::SCALE));
+        layout.set_font_description(Some(&font));
+        let (text_width, text_height) = layout.pixel_size();
+        let (pad_x, pad_y, margin) = (8.0, 3.0, 6.0);
+        let (width, height) = (text_width as f32 + 2.0 * pad_x, text_height as f32 + 2.0 * pad_y);
+        // Left of the scrollbar, where there is one.
+        let right = self.width() as f32 - if self.imp().show_scrollbar.get() { 16.0 } else { 0.0 };
+        let area = gtk::graphene::Rect::new(right - margin - width, margin, width, height);
+        let pill = gtk::gsk::RoundedRect::from_rect(area, height / 2.0);
+        snapshot.push_rounded_clip(&pill);
+        snapshot.append_color(&gdk::RGBA::new(0.21, 0.52, 0.89, 0.92), &area);
+        snapshot.pop();
+        snapshot.save();
+        snapshot.translate(&gtk::graphene::Point::new(area.x() + pad_x, area.y() + pad_y));
+        snapshot.append_layout(&layout, &gdk::RGBA::WHITE);
+        snapshot.restore();
     }
 
     /// Like [`show_ended`](Self::show_ended), for a program that runs on but is no longer
@@ -2291,7 +2564,38 @@ impl TerminalView {
         if self.imp().ended.get() {
             return;
         }
+        // Typing is for the program: mark mode is over.
+        if self.imp().mark.take().is_some() {
+            self.set_selection(None);
+        }
         self.with_emulator(|e| e.type_text(text));
+        self.input_started();
+        self.typed(Typed::Text(text.to_string()));
+    }
+
+    /// Call `f` with everything the user types or pastes into this terminal, after the
+    /// terminal has had it: for whoever wants the same typed elsewhere.
+    pub fn connect_typed(&self, f: impl Fn(&TypedInput) + 'static) {
+        self.imp().on_typed.replace(Some(Box::new(f)));
+    }
+
+    fn typed(&self, input: Typed) {
+        if let Some(f) = self.imp().on_typed.borrow().as_ref() {
+            f(&TypedInput(input));
+        }
+    }
+
+    /// Type here what was typed in another terminal: this terminal's program gets it as it
+    /// would from the keyboard, encoded for its own modes. Nobody is told of it in turn.
+    pub fn type_input(&self, input: &TypedInput) {
+        if self.imp().ended.get() || self.imp().control.get() {
+            return;
+        }
+        self.with_emulator(|e| match &input.0 {
+            Typed::Text(text) => e.type_text(text),
+            Typed::Key(key, mods, action) => e.key_event(*key, *mods, *action),
+            Typed::Paste(text) => e.paste(text),
+        });
         self.input_started();
     }
 
@@ -2318,6 +2622,16 @@ impl TerminalView {
             return glib::Propagation::Stop;
         }
 
+        // In mark mode the keys move the selection; a key that types something comes as text
+        // (above) and ends the mode.
+        if self.imp().mark.get().is_some() {
+            let moves = key_for(keyval).is_some() || (mods.ctrl && !mods.alt);
+            if moves {
+                self.mark_key(keyval, mods);
+                return glib::Propagation::Stop;
+            }
+            return glib::Propagation::Proceed;
+        }
         let Some(key) = key_for(keyval) else { return glib::Propagation::Proceed };
         // Shift goes along: the character is the shifted one already, but the kitty keyboard
         // protocol reports Shift too. Held down, a key arrives again and again: a repeat.
@@ -2325,6 +2639,7 @@ impl TerminalView {
         let action = if repeat { KeyAction::Repeat } else { KeyAction::Press };
         self.with_emulator(|e| e.key_event(key, mods, action));
         self.input_started();
+        self.typed(Typed::Key(key, mods, action));
         glib::Propagation::Stop
     }
 
@@ -2336,6 +2651,7 @@ impl TerminalView {
             return;
         }
         self.with_emulator(|e| e.key_event(key, modifiers(state), KeyAction::Release));
+        self.typed(Typed::Key(key, modifiers(state), KeyAction::Release));
     }
 
     /// Open a link with the desktop's program for it. Only web, mail and file links: a
@@ -2359,8 +2675,21 @@ impl TerminalView {
             let (Some(view), Ok(Some(text))) = (view.upgrade(), text) else { return };
             view.with_emulator(|e| e.paste(&text));
             view.input_started();
+            view.typed(Typed::Paste(text.to_string()));
         });
     }
+}
+
+type TypedCallback = Box<dyn Fn(&TypedInput)>;
+
+/// Something the user typed or pasted into a terminal, as [`TerminalView::connect_typed`]
+/// reports it and [`TerminalView::type_input`] repeats it in another one.
+pub struct TypedInput(Typed);
+
+enum Typed {
+    Text(String),
+    Key(Key, Modifiers, KeyAction),
+    Paste(String),
 }
 
 /// `text` as one word of a shell command line: unchanged if it is made of characters no shell
@@ -2373,6 +2702,18 @@ pub fn quote_for_shell(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_background_picture_is_fitted_as_asked() {
+        use super::Fit;
+        let (picture, area) = ((200.0, 100.0), (400.0, 400.0));
+        assert_eq!(Fit::Centre.place(picture, area), (100.0, 150.0, 200.0, 100.0));
+        assert_eq!(Fit::Stretch.place(picture, area), (0.0, 0.0, 400.0, 400.0));
+        // Whole and as large as fits: bars above and below.
+        assert_eq!(Fit::Contain.place(picture, area), (0.0, 100.0, 400.0, 200.0));
+        // Covering: its sides are cut off.
+        assert_eq!(Fit::Cover.place(picture, area), (-200.0, 0.0, 800.0, 400.0));
+    }
 
     #[test]
     fn a_screen_reader_gets_characters_words_and_lines() {

@@ -195,6 +195,9 @@ pub struct AgentSettings {
     /// `autoFixEnabled`: send a failed command's context to the agent without being asked.
     /// Off by default, because it sends terminal output to a model on its own.
     pub auto_fix: bool,
+    /// `taskContextEnabled` (our own setting): a task handed over from the command palette
+    /// (`?task`) takes along what the pane shows, as upstream's does. On unless turned off.
+    pub task_context: bool,
     /// `agentSessionManagement`: let the agent tooling install its hook plugins into the agents'
     /// own configuration (`~/.claude`, `~/.codex`, `~/.gemini`) to track their sessions. Off by
     /// default in smarterterm, because it edits other programs' settings.
@@ -270,10 +273,43 @@ pub struct Delegation {
     pub args: Vec<String>,
 }
 
+/// What the pane a task was typed in shows: it goes to the agent with the task.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaskContext {
+    /// The folder the pane is in.
+    pub folder: Option<String>,
+    /// How the pane's last command ended, where the shell reports that.
+    pub exit_code: Option<i32>,
+    /// The last lines of the pane.
+    pub text: String,
+}
+
+impl TaskContext {
+    /// The task as the agent gets it: the user's words first, then what the pane shows, said
+    /// to be an addition of the terminal's and with what looks like a secret hidden.
+    fn after(&self, task: &str) -> String {
+        let text = crate::hide_secrets(self.text.trim_end());
+        let text = text.trim_matches('\n');
+        if text.trim().is_empty() {
+            return task.to_string();
+        }
+        let mut prompt = format!("{task}\n\n---\nContext added by smarterterm, the terminal this task was typed in (not part of the task):\n");
+        if let Some(folder) = &self.folder {
+            prompt.push_str(&format!("The pane's folder: {folder}\n"));
+        }
+        if let Some(code) = self.exit_code {
+            prompt.push_str(&format!("Its last command ended with exit code {code}.\n"));
+        }
+        prompt.push_str(&format!("The last lines the pane shows ({} stands for what looked like a secret):\n\n{text}\n", crate::HIDDEN));
+        prompt
+    }
+}
+
 impl AgentSettings {
     /// How to start the agent's own program on `task`: the chosen agent, or the first one
-    /// installed that can be started that way. `Err` says, in words for the user, why not.
-    pub fn delegate(&self, machine: &Machine, task: &str) -> Result<Delegation, String> {
+    /// installed that can be started that way. `context` is what the pane shows, sent along
+    /// unless `taskContextEnabled` is off. `Err` says, in words for the user, why not.
+    pub fn delegate(&self, machine: &Machine, task: &str, context: Option<&TaskContext>) -> Result<Delegation, String> {
         let task = task.trim();
         if task.is_empty() {
             return Err("type the task after the question mark".into());
@@ -306,7 +342,11 @@ impl AgentSettings {
             args.push(option.to_string());
         }
         // The task must not read as one of the program's options.
-        args.push(if task.starts_with('-') { format!("Task: {task}") } else { task.to_string() });
+        let task = if task.starts_with('-') { format!("Task: {task}") } else { task.to_string() };
+        args.push(match context.filter(|_| self.task_context) {
+            Some(context) => context.after(&task),
+            None => task,
+        });
         Ok(Delegation { name: agent.name.to_string(), program: agent.program.to_string(), args })
     }
 }
@@ -478,7 +518,7 @@ mod tests {
     fn a_task_goes_to_the_agents_own_program() {
         let (machine, dir) = machine_with(&["gemini", "grok", "copilot", "opencode"]);
         let settings = |agent: Option<&str>| AgentSettings { agent: agent.map(String::from), ..Default::default() };
-        let task = |settings: &AgentSettings, task: &str| settings.delegate(&machine, task);
+        let task = |settings: &AgentSettings, task: &str| settings.delegate(&machine, task, None);
         // No agent chosen: the first one installed that takes a task.
         let first = task(&settings(None), "  why does the build fail?  ").unwrap();
         assert_eq!((first.name.as_str(), first.program.as_str(), first.args), ("Gemini", "gemini", vec!["why does the build fail?".to_string()]));
@@ -495,6 +535,18 @@ mod tests {
         assert_eq!(task(&opencode, "-x").unwrap().args, ["--model", "ollama/gemma4:26b", "--prompt", "Task: -x"]);
         assert!(task(&settings(Some("ollama")), "x").unwrap_err().contains("does not know how to hand Local model (Ollama) a task"));
         assert!(task(&settings(Some("custom:mock")), "x").unwrap_err().contains("custom agent"));
+        // What the pane shows goes along after the task, secrets hidden; not when turned off.
+        let context = TaskContext { folder: Some("/srv/app".into()), exit_code: Some(101), text: "$ make\nTOKEN=abc123 failed\n\n".into() };
+        let sending = AgentSettings { task_context: true, ..settings(Some("gemini")) };
+        let sent = sending.delegate(&machine, "why?", Some(&context)).unwrap().args;
+        let prompt = sent.last().unwrap();
+        assert!(prompt.starts_with("why?\n\n---\nContext added by smarterterm"), "{prompt}");
+        assert!(prompt.contains("The pane's folder: /srv/app\n") && prompt.contains("exit code 101"), "{prompt}");
+        assert!(prompt.ends_with("$ make\nTOKEN=[hidden] failed\n") && !prompt.contains("abc123"), "{prompt}");
+        assert_eq!(settings(Some("gemini")).delegate(&machine, "why?", Some(&context)).unwrap().args, ["why?"]);
+        // A pane that shows nothing adds nothing.
+        let empty = TaskContext { text: " \n\n".into(), ..context.clone() };
+        assert_eq!(sending.delegate(&machine, "why?", Some(&empty)).unwrap().args, ["why?"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

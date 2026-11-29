@@ -1,7 +1,9 @@
 //! The layout a window was closed with: its tabs, how each is split, and which profile and
 //! directory every pane had. Kept between runs so that a window can open the way the last one
-//! was left (`"firstWindowPreference": "persistedWindowLayout"`). Programs and their output are
-//! not kept: each pane starts its profile afresh in the remembered directory.
+//! was left (`"firstWindowPreference": "persistedWindowLayout"`). Programs are not kept: each
+//! pane starts its profile afresh in the remembered directory. What each pane showed is kept
+//! beside the layout (unless `"restoreScrollback"` is off) and put back above the new program's
+//! first prompt.
 
 use std::path::PathBuf;
 
@@ -35,6 +37,9 @@ pub enum Node {
         /// to again instead of starting the profile anew.
         #[serde(default)]
         session: Option<String>,
+        /// The file, in [`texts_dir`], that holds what the pane showed, if that was kept.
+        #[serde(default)]
+        text: Option<String>,
     },
     Split {
         /// The second half is below the first rather than to its right.
@@ -54,6 +59,45 @@ pub fn path() -> Option<PathBuf> {
         .filter(|path| path.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))?;
     Some(state.join("smarterterm").join("layout.json"))
+}
+
+/// Where what the panes showed is kept: `scrollback/` beside the layout, the user's alone.
+pub fn texts_dir() -> Option<PathBuf> {
+    Some(path()?.parent()?.join("scrollback"))
+}
+
+/// Forget what the panes of the last remembered window showed.
+pub fn clear_texts() {
+    if let Some(dir) = texts_dir() {
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+/// Keep what a pane showed (a terminal snapshot: its size and the bytes that rebuild it)
+/// under `name`. Returns the name if it was written.
+pub fn save_text(name: &str, rows: usize, cols: usize, bytes: &[u8]) -> Option<String> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let dir = texts_dir()?;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).ok()?;
+    // Terminal text can hold anything that was on screen: nobody else's to read.
+    let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(dir.join(name)).ok()?;
+    file.write_all(format!("{rows} {cols}\n").as_bytes()).ok()?;
+    file.write_all(bytes).ok()?;
+    Some(name.to_string())
+}
+
+/// What was kept under `name`: the size and the bytes. `None` for a name that is not one of
+/// ours or a file that is not what [`save_text`] writes.
+pub fn load_text(name: &str) -> Option<(usize, usize, Vec<u8>)> {
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.') || name.starts_with('.') {
+        return None;
+    }
+    let bytes = std::fs::read(texts_dir()?.join(name)).ok()?;
+    let end = bytes.iter().position(|byte| *byte == b'\n')?;
+    let (rows, cols) = std::str::from_utf8(&bytes[..end]).ok()?.split_once(' ')?;
+    let (rows, cols): (usize, usize) = (rows.parse().ok()?, cols.parse().ok()?);
+    ((1..=1000).contains(&rows) && (1..=2000).contains(&cols)).then(|| (rows, cols, bytes[end + 1..].to_vec()))
 }
 
 /// Remember a window. Failing to is not worth interrupting the user for.
@@ -80,7 +124,7 @@ mod tests {
 
     #[test]
     fn a_layout_survives_being_written_and_read() {
-        let pane = |profile: &str, cwd: &str| Node::Pane { profile: profile.into(), cwd: Some(cwd.into()), session: None };
+        let pane = |profile: &str, cwd: &str| Node::Pane { profile: profile.into(), cwd: Some(cwd.into()), session: None, text: None };
         let window = SavedWindow {
             width: 1200,
             height: 700,
@@ -98,7 +142,7 @@ mod tests {
                             down: true,
                             fraction: 0.5,
                             first: Box::new(pane("Python", "/src")),
-                            second: Box::new(Node::Pane { profile: "Bash".into(), cwd: None, session: Some("abc-1".into()) }),
+                            second: Box::new(Node::Pane { profile: "Bash".into(), cwd: None, session: Some("abc-1".into()), text: Some("pane-3".into()) }),
                         }),
                     },
                 },
@@ -109,5 +153,15 @@ mod tests {
         // A file from something else, or cut short, is no layout.
         assert!(serde_json::from_str::<SavedWindow>("{}").is_err());
         assert!(serde_json::from_str::<SavedWindow>(&text[..text.len() / 2]).is_err());
+        // A layout written before panes' texts were kept is still read.
+        let old = r#"{"width":1,"height":1,"selected":0,"sidebar":false,"tabs":[{"name":null,"panes":{"pane":{"profile":"Bash","cwd":null}}}]}"#;
+        assert_eq!(serde_json::from_str::<SavedWindow>(old).unwrap().tabs[0].panes, Node::Pane { profile: "Bash".into(), cwd: None, session: None, text: None });
+    }
+
+    #[test]
+    fn only_names_of_ours_are_read_as_kept_texts() {
+        for name in ["", "../layout.json", "a/b", ".hidden", "pane 1"] {
+            assert_eq!(load_text(name), None, "{name:?}");
+        }
     }
 }

@@ -96,10 +96,48 @@ pub fn arguments(host: &SshHost, remote_dir: Option<&Path>) -> Vec<String> {
 
 /// The arguments for `ssh` to run `command` in a terminal on `host`, over the connection the
 /// host's panes share. `None` for a host whose configuration gives it a `RemoteCommand`:
-/// `ssh` refuses a second command.
-pub fn arguments_running(host: &SshHost, command: &str) -> Option<Vec<String>> {
+/// `ssh` refuses a second command. `more` are options of ours for this one connection; they
+/// come after the user's own, which `ssh` then prefers.
+pub fn arguments_running(host: &SshHost, command: &str, more: &[&str]) -> Option<Vec<String>> {
     let control_dir = if host.own_sharing { None } else { control_dir() };
-    (!host.remote_command).then(|| assemble(host, Some(command.into()), control_dir.as_deref()))
+    if host.remote_command {
+        return None;
+    }
+    let with_more = SshHost { options: host.options.iter().cloned().chain(more.iter().map(|option| option.to_string())).collect(), ..host.clone() };
+    Some(assemble(&with_more, Some(command.into()), control_dir.as_deref()))
+}
+
+/// The arguments for `ssh` to run `command` on `host` for a program to talk to: no terminal
+/// there (its bytes pass as they are) and no questions asked here, where nobody could answer
+/// them. Over the connection the host's panes share; `more` as for [`arguments_running`].
+pub fn arguments_piped(host: &SshHost, command: &str, more: &[&str]) -> Option<Vec<String>> {
+    // (Nor is a host that does not answer waited for longer than a person would.)
+    let quiet = ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"];
+    let mut arguments = arguments_running(host, command, &[more, &quiet[..]].concat())?;
+    // `-t` is for a command a person looks at.
+    let at = arguments.iter().rposition(|argument| argument == "-t")?;
+    arguments.remove(at);
+    Some(arguments)
+}
+
+/// Where `ssh` would connect for `host`, as `ssh -G` tells it: the name or address and the
+/// port. `None` when it goes through another host or a command of the user's (a proxy), or
+/// cannot be told: there is then no address to try from here.
+pub fn address(program: &str, host: &SshHost) -> Option<(String, u16)> {
+    let output = std::process::Command::new(program).arg("-G").args(&host.options).arg(&host.name).stdin(std::process::Stdio::null()).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    address_in(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn address_in(configuration: &str) -> Option<(String, u16)> {
+    let value = |key: &str| configuration.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(' ')).map(str::trim);
+    let set = |key: &str| value(key).is_some_and(|value| !value.is_empty() && !value.eq_ignore_ascii_case("none"));
+    if set("proxyjump") || set("proxycommand") {
+        return None;
+    }
+    Some((value("hostname").filter(|name| !name.is_empty())?.to_string(), value("port")?.parse().ok()?))
 }
 
 fn arguments_with(host: &SshHost, remote_dir: Option<&Path>, control_dir: Option<&Path>) -> Vec<String> {
@@ -170,9 +208,27 @@ mod tests {
         assert_eq!(assemble(&hand, Some("tmux -CC new -A -s work".into()), Some(dir))[6..], ["-p", "2222", "-t", "me@box", "tmux -CC new -A -s work"]);
         // Where the configuration already runs a command there, ours cannot be given.
         let mux = SshHost { remote_command: true, ..host("mux") };
-        assert_eq!(arguments_running(&mux, "tmux -CC new"), None);
+        assert_eq!(arguments_running(&mux, "tmux -CC new", &[]), None);
         let own = SshHost { own_sharing: true, ..host("own") };
-        assert_eq!(arguments_running(&own, "tmux -CC new").unwrap(), ["-t", "own", "tmux -CC new"]);
+        assert_eq!(arguments_running(&own, "tmux -CC new", &[]).unwrap(), ["-t", "own", "tmux -CC new"]);
+        // For a program to talk to, there is no terminal and nothing is asked.
+        assert_eq!(arguments_piped(&own, "helper list", &[]).unwrap(), ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "own", "helper list"]);
+        // Options of ours for the one connection come after the user's own.
+        let ported = SshHost { options: vec!["-p".into(), "2222".into()], ..own.clone() };
+        assert_eq!(
+            arguments_running(&ported, "tmux -CC new", &["-o", "ServerAliveInterval=15"]).unwrap(),
+            ["-p", "2222", "-o", "ServerAliveInterval=15", "-t", "own", "tmux -CC new"]
+        );
+    }
+
+    #[test]
+    fn where_ssh_would_connect_is_read_from_its_own_account() {
+        assert_eq!(address_in("user me\nhostname 192.168.1.7\nport 2222\nproxyjump none\n"), Some(("192.168.1.7".into(), 2222)));
+        assert_eq!(address_in("hostname box.local\nport 22\n"), Some(("box.local".into(), 22)));
+        // Through another host or a command, there is nothing to reach from here.
+        assert_eq!(address_in("hostname inner\nport 22\nproxyjump gate\n"), None);
+        assert_eq!(address_in("hostname inner\nport 22\nproxycommand nc %h %p\n"), None);
+        assert_eq!(address_in("port 22\n"), None);
     }
 
     #[test]

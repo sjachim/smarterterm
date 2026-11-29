@@ -61,6 +61,21 @@ pub enum Action {
     SplitPane(Side),
     ResizePane(Side),
     MoveFocus(Side),
+    /// Change places with the pane on that side.
+    SwapPane(Side),
+    /// Select text with the keyboard: arrows move a mark from the cursor, Shift extends the
+    /// selection, Enter copies it; or leave that mode.
+    ToggleMarkMode,
+    /// Take the pane out of its tab and give it a tab of its own, with its program running.
+    MovePaneToNewTab,
+    /// Turn the split the pane is part of: side by side becomes one above the other, and back.
+    ToggleSplitOrientation,
+    /// Move the tab one place towards the end of the row (`true`) or towards its start.
+    MoveTab(bool),
+    /// Close every tab but this one.
+    CloseOtherTabs,
+    /// Close the tabs after this one.
+    CloseTabsAfter,
     ToggleFullscreen,
     CommandPalette,
     /// Show or hide the tab's agent pane.
@@ -98,6 +113,23 @@ pub enum Action {
     /// Keep the tab's programs running in the background when the tab or window is closed, or stop
     /// doing so (upstream's per-tab "headless mode").
     ToggleKeepRunning,
+    /// Show the quake window, a terminal across the top of the screen, or hide it when it is
+    /// in front. No key of ours: the key that calls it from anywhere is the desktop's to give
+    /// (to `stctl quake`).
+    QuakeMode,
+    /// Hide the window's title bar and tab strip, or show them again (Windows Terminal's
+    /// "focus mode").
+    ToggleFocusMode,
+    /// Let the active pane fill its tab, the others out of view, or show them all again.
+    TogglePaneZoom,
+    /// What is typed in one pane of the tab goes to all of them, or stops doing so.
+    ToggleBroadcastInput,
+    /// Type a text the user wrote down in the settings (Windows Terminal's `sendInput`): the
+    /// one at this place among [`KeyBindings::snippets`].
+    SendInput(u16),
+    /// Show the shells kept on the SSH host of the pane by smarterterm's own helper, each in
+    /// a tab; one is started if there is none.
+    AttachSessionsOnHost,
     /// End every tab kept running in the background.
     CloseBackgroundTabs,
     ScrollUp,
@@ -143,6 +175,14 @@ impl Action {
             Action::SplitPane(side) => format!("Terminal.DuplicatePane{}", side.capitalised()),
             Action::ResizePane(side) => format!("Terminal.ResizePane{}", side.capitalised()),
             Action::MoveFocus(side) => format!("Terminal.MoveFocus{}", side.capitalised()),
+            Action::SwapPane(side) => format!("Terminal.SwapPane{}", side.capitalised()),
+            Action::ToggleSplitOrientation => "Terminal.ToggleSplitOrientation".into(),
+            Action::MovePaneToNewTab => "Terminal.MovePaneToNewTab".into(),
+            Action::ToggleMarkMode => "Terminal.ToggleMarkMode".into(),
+            Action::MoveTab(true) => "Terminal.MoveTabForward".into(),
+            Action::MoveTab(false) => "Terminal.MoveTabBackward".into(),
+            Action::CloseOtherTabs => "Terminal.CloseOtherTabs".into(),
+            Action::CloseTabsAfter => "Terminal.CloseTabsAfter".into(),
             Action::ToggleFullscreen => "Terminal.ToggleFullscreen".into(),
             Action::CommandPalette => "Terminal.ToggleCommandPalette".into(),
             Action::OpenAgentPane => "Terminal.OpenAgentPane".into(),
@@ -163,6 +203,12 @@ impl Action {
             Action::RenameTab => "Terminal.OpenTabRenamer".into(),
             Action::CloseTab => "Terminal.CloseTab".into(),
             Action::ToggleKeepRunning => "Terminal.ToggleKeepRunning".into(),
+            Action::QuakeMode => "Terminal.QuakeMode".into(),
+            Action::ToggleFocusMode => "Terminal.ToggleFocusMode".into(),
+            Action::TogglePaneZoom => "Terminal.TogglePaneZoom".into(),
+            Action::ToggleBroadcastInput => "Terminal.ToggleBroadcastInput".into(),
+            Action::SendInput(index) => format!("User.SendInput{index}"),
+            Action::AttachSessionsOnHost => "Terminal.AttachSessionsOnHost".into(),
             Action::CloseBackgroundTabs => "Terminal.CloseBackgroundTabs".into(),
             Action::ScrollUp => "Terminal.ScrollUp".into(),
             Action::ScrollDown => "Terminal.ScrollDown".into(),
@@ -187,6 +233,10 @@ impl Action {
 
     /// The action with a Windows Terminal id, if smarterterm has it.
     pub fn from_id(id: &str) -> Option<Self> {
+        // A text of the user's own, by its place in the settings.
+        if let Some(index) = id.strip_prefix("User.SendInput") {
+            return index.parse().ok().map(Action::SendInput);
+        }
         let rest = id.strip_prefix("Terminal.")?;
         let number = |prefix: &str| rest.strip_prefix(prefix)?.parse::<usize>().ok();
         let side = |prefix: &str| Side::parse(&rest.strip_prefix(prefix)?.to_lowercase());
@@ -222,6 +272,18 @@ impl Action {
             "OpenTabRenamer" => Action::RenameTab,
             "CloseTab" => Action::CloseTab,
             "ToggleKeepRunning" => Action::ToggleKeepRunning,
+            "QuakeMode" => Action::QuakeMode,
+            "ToggleFocusMode" => Action::ToggleFocusMode,
+            "ToggleSplitOrientation" => Action::ToggleSplitOrientation,
+            "MovePaneToNewTab" => Action::MovePaneToNewTab,
+            "ToggleMarkMode" => Action::ToggleMarkMode,
+            "MoveTabForward" => Action::MoveTab(true),
+            "MoveTabBackward" => Action::MoveTab(false),
+            "CloseOtherTabs" => Action::CloseOtherTabs,
+            "CloseTabsAfter" => Action::CloseTabsAfter,
+            "TogglePaneZoom" => Action::TogglePaneZoom,
+            "ToggleBroadcastInput" => Action::ToggleBroadcastInput,
+            "AttachSessionsOnHost" => Action::AttachSessionsOnHost,
             "CloseBackgroundTabs" => Action::CloseBackgroundTabs,
             "ScrollUp" => Action::ScrollUp,
             "ScrollDown" => Action::ScrollDown,
@@ -250,6 +312,8 @@ impl Action {
                     Action::SplitPane(s)
                 } else if let Some(s) = side("ResizePane") {
                     Action::ResizePane(s)
+                } else if let Some(s) = side("SwapPane") {
+                    Action::SwapPane(s)
                 } else {
                     Action::MoveFocus(side("MoveFocus")?)
                 }
@@ -282,6 +346,15 @@ impl Action {
             },
             "resizePane" => Action::ResizePane(Side::parse(text("direction")?)?),
             "moveFocus" => Action::MoveFocus(Side::parse(text("direction")?)?),
+            "swapPane" => Action::SwapPane(Side::parse(text("direction")?)?),
+            "toggleSplitOrientation" => Action::ToggleSplitOrientation,
+            // Windows Terminal moves a pane to the tab at an index; one past the last is a new tab,
+            // which is the only place smarterterm moves one to.
+            "movePane" | "movePaneToNewTab" => Action::MovePaneToNewTab,
+            "markMode" => Action::ToggleMarkMode,
+            "moveTab" => Action::MoveTab(text("direction") != Some("backward")),
+            "closeOtherTabs" => Action::CloseOtherTabs,
+            "closeTabsAfter" => Action::CloseTabsAfter,
             "toggleFullscreen" => Action::ToggleFullscreen,
             "commandPalette" => Action::CommandPalette,
             "openAgentPane" => Action::OpenAgentPane,
@@ -302,6 +375,11 @@ impl Action {
             "openTabRenamer" | "renameTab" => Action::RenameTab,
             "closeTab" => Action::CloseTab,
             "toggleKeepRunning" => Action::ToggleKeepRunning,
+            "quakeMode" => Action::QuakeMode,
+            "toggleFocusMode" => Action::ToggleFocusMode,
+            "togglePaneZoom" => Action::TogglePaneZoom,
+            "toggleBroadcastInput" => Action::ToggleBroadcastInput,
+            "attachSessionsOnHost" => Action::AttachSessionsOnHost,
             "closeBackgroundTabs" => Action::CloseBackgroundTabs,
             "scrollUp" => Action::ScrollUp,
             "scrollDown" => Action::ScrollDown,
@@ -352,6 +430,19 @@ impl Action {
             Action::SplitPane(side) => format!("Split pane {}", side.word()),
             Action::ResizePane(side) => format!("Resize pane {}", side.word()),
             Action::MoveFocus(side) => format!("Move focus {}", side.word()),
+            Action::SwapPane(side) => format!("Swap with the pane {}", match side {
+                Side::Left => "to the left",
+                Side::Right => "to the right",
+                Side::Up => "above",
+                Side::Down => "below",
+            }),
+            Action::ToggleSplitOrientation => "Turn the split: side by side or one above the other".into(),
+            Action::MovePaneToNewTab => "Move the pane to a tab of its own".into(),
+            Action::ToggleMarkMode => "Mark mode: select text with the keyboard".into(),
+            Action::MoveTab(true) => "Move the tab to the right".into(),
+            Action::MoveTab(false) => "Move the tab to the left".into(),
+            Action::CloseOtherTabs => "Close the other tabs".into(),
+            Action::CloseTabsAfter => "Close the tabs to the right".into(),
             Action::ToggleFullscreen => "Toggle full screen".into(),
             Action::CommandPalette => "Command palette".into(),
             Action::OpenAgentPane => "Show or hide the agent pane".into(),
@@ -372,6 +463,12 @@ impl Action {
             Action::RenameTab => "Rename tab".into(),
             Action::CloseTab => "Close tab".into(),
             Action::ToggleKeepRunning => "Keep this tab running in the background (or stop keeping it)".into(),
+            Action::QuakeMode => "Quake window: show the drop-down terminal, or hide it".into(),
+            Action::ToggleFocusMode => "Focus mode: hide the title bar and the tabs, or show them again".into(),
+            Action::TogglePaneZoom => "Zoom the pane: let it fill the tab, or show the other panes again".into(),
+            Action::ToggleBroadcastInput => "Broadcast input: type into every pane of the tab at once, or stop".into(),
+            Action::SendInput(index) => format!("Type text {}", index + 1),
+            Action::AttachSessionsOnHost => "Attach to kept sessions on this host: shells there that outlive the connection, without tmux".into(),
             Action::CloseBackgroundTabs => "Close the tabs kept running in the background".into(),
             Action::ScrollUp => "Scroll up a line".into(),
             Action::ScrollDown => "Scroll down a line".into(),
@@ -421,6 +518,7 @@ impl Action {
             Action::ToggleAgentSessions,
             Action::AttachTmux,
             Action::AttachTmuxOnHost,
+            Action::AttachSessionsOnHost,
             Action::AttachScreen,
             Action::ToggleFullscreen,
             Action::ToggleSidebar,
@@ -431,6 +529,10 @@ impl Action {
             Action::RenameTab,
             Action::CloseTab,
             Action::ToggleKeepRunning,
+            Action::QuakeMode,
+            Action::ToggleFocusMode,
+            Action::TogglePaneZoom,
+            Action::ToggleBroadcastInput,
             Action::CloseBackgroundTabs,
             Action::ScrollUpPage,
             Action::ScrollDownPage,
@@ -451,6 +553,14 @@ impl Action {
             Action::OpenSettings,
             Action::OpenSettingsFile,
         ]);
+        // The rarer ones last: among actions that answer what was typed equally well, the
+        // palette offers the earlier one first, and "close" should not start with the action
+        // that closes the most.
+        actions.push(Action::ToggleMarkMode);
+        for side in [Side::Left, Side::Right, Side::Up, Side::Down] {
+            actions.push(Action::SwapPane(side));
+        }
+        actions.extend([Action::ToggleSplitOrientation, Action::MovePaneToNewTab, Action::MoveTab(false), Action::MoveTab(true), Action::CloseOtherTabs, Action::CloseTabsAfter]);
         actions
     }
 }
@@ -606,7 +716,16 @@ impl KeyChord {
 
 /// Which key does what.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeyBindings(Vec<(KeyChord, Action)>);
+pub struct KeyBindings(Vec<(KeyChord, Action)>, Vec<Snippet>);
+
+/// A text the user wrote down to have typed (Windows Terminal's `sendInput` action).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snippet {
+    /// What the command palette calls it; without a name of its own, the text itself.
+    pub name: String,
+    /// What is typed: characters as they are, so a command that is to run ends in `\r`.
+    pub input: String,
+}
 
 /// Windows Terminal's default bindings, for the actions smarterterm has.
 const DEFAULTS: &[(&str, &str)] = &[
@@ -617,6 +736,7 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("ctrl+,", "Terminal.OpenSettingsUI"),
     ("ctrl+shift+,", "Terminal.OpenSettingsFile"),
     ("ctrl+shift+p", "Terminal.ToggleCommandPalette"),
+    ("ctrl+shift+m", "Terminal.ToggleMarkMode"),
     ("ctrl+shift+s", "Terminal.ToggleSidebar"),
     ("ctrl+shift+period", "Terminal.OpenAgentPane"),
     ("ctrl+shift+i", "Terminal.FocusAgentPane"),
@@ -698,7 +818,7 @@ impl Default for KeyBindings {
                 (chord, action)
             })
             .collect();
-        KeyBindings(bindings)
+        KeyBindings(bindings, Vec::new())
     }
 }
 
@@ -725,11 +845,55 @@ impl KeyBindings {
         self.0.iter().filter(|(_, bound)| bound == action).map(|(chord, _)| chord).collect()
     }
 
+    /// The texts the settings have for typing (`sendInput`), in the order they were found:
+    /// [`Action::SendInput`] names one by its place here.
+    pub fn snippets(&self) -> &[Snippet] {
+        &self.1
+    }
+
+    /// The place of the text `input` among the snippets, adding it if it is new. `None` when
+    /// there are more texts than places.
+    fn snippet(&mut self, input: &str, name: Option<&str>) -> Option<u16> {
+        // What it is called when it has no name: the text, with what cannot be seen spelled out.
+        let shown = || {
+            let visible: String = input.chars().map(|c| if c == '\r' || c == '\n' { '⏎' } else if c.is_control() { '·' } else { c }).take(48).collect();
+            format!("Type: {visible}")
+        };
+        let at = match self.1.iter().position(|snippet| snippet.input == input) {
+            Some(at) => at,
+            None => {
+                self.1.push(Snippet { name: name.map_or_else(shown, str::to_string), input: input.to_string() });
+                self.1.len() - 1
+            }
+        };
+        // A name given later (the same text bound twice) is taken.
+        if let Some(name) = name {
+            self.1[at].name = name.to_string();
+        }
+        u16::try_from(at).ok()
+    }
+
     /// Apply the `keybindings` and `actions` sections of a settings file on top of these.
     /// Returns a warning for each entry that could not be used.
     pub fn apply(&mut self, keybindings: &[Value], actions: &[Value]) -> Vec<String> {
         let mut warnings = Vec::new();
         for entry in keybindings.iter().chain(actions) {
+            // A text to type is an action of the user's own making: it is known from here on,
+            // for the command palette, whether or not a key is given to it.
+            let typed = entry.get("command").filter(|command| command.get("action").and_then(Value::as_str) == Some("sendInput"));
+            let typed = match typed {
+                Some(command) => match command.get("input").and_then(Value::as_str).filter(|input| !input.is_empty()) {
+                    Some(input) => match self.snippet(input, entry.get("name").and_then(Value::as_str)) {
+                        Some(index) => Some(Action::SendInput(index)),
+                        None => continue,
+                    },
+                    None => {
+                        warnings.push("a \"sendInput\" action needs an \"input\": the text to type".to_string());
+                        continue;
+                    }
+                },
+                None => None,
+            };
             // `keys` is a string, or a list holding one string. Entries without keys only name
             // an action (for the palette) and bind nothing.
             let keys = match entry.get("keys") {
@@ -745,6 +909,7 @@ impl KeyBindings {
                 continue;
             };
             let action = match (entry.get("id"), entry.get("command")) {
+                _ if typed.is_some() => typed,
                 // `"id": null` and `"command": "unbound"` free the key.
                 (Some(Value::Null), _) | (_, Some(Value::Null)) => None,
                 (_, Some(Value::String(c))) if c == "unbound" => None,
@@ -842,7 +1007,7 @@ mod tests {
         ]) {
             assert_eq!(Action::from_id(&action.id()), Some(action), "{}", action.id());
         }
-        assert_eq!(Action::from_id("Terminal.QuakeMode"), None);
+        assert_eq!(Action::from_id("Terminal.QuakeMode"), Some(Action::QuakeMode));
         assert_eq!(Action::from_id("Terminal.DuplicatePaneLeft"), None, "panes split right or down");
     }
 
@@ -866,7 +1031,7 @@ mod tests {
             &[
                 json!({ "keys": "ctrl+t", "id": "Terminal.OpenNewTab" }),
                 json!({ "keys": "ctrl+shift+t", "id": null }),
-                json!({ "keys": "ctrl+shift+m", "id": "Terminal.ToggleMarkMode" }),
+                json!({ "keys": "ctrl+shift+m", "id": "Terminal.ToggleShaderEffects" }),
                 json!({ "keys": "win+sc(41)", "id": "Terminal.OpenNewTab" }),
                 json!({ "id": "User.Something", "command": "newTab" }),
             ],
@@ -882,7 +1047,7 @@ mod tests {
         assert_eq!(keys.action_for(&chord("ctrl+shift+y")), Some(Action::NewTab(Some(1))));
         assert_eq!(keys.action_for(&chord("alt+left")), None);
         assert_eq!(warnings.len(), 2, "{warnings:?}");
-        assert!(warnings[0].contains("Terminal.ToggleMarkMode"));
+        assert!(warnings[0].contains("Terminal.ToggleShaderEffects"));
         assert!(warnings[1].contains("win+sc(41)"));
     }
 
@@ -919,5 +1084,45 @@ mod tests {
         assert_eq!(keys.action_for(&KeyChord::parse("ctrl+shift+f").unwrap()), Some(Action::Find));
         assert_eq!(keys.action_for(&KeyChord::parse("ctrl+shift+z").unwrap()), Some(Action::PrevPrompt));
         assert_eq!(keys.action_for(&KeyChord::parse("ctrl+shift+o").unwrap()), Some(Action::SelectPrevOutput));
+    }
+    #[test]
+    fn texts_to_type_are_actions_of_the_users_own() {
+        let mut keys = KeyBindings::default();
+        let warnings = keys.apply(
+            &[],
+            &[
+                json!({ "command": { "action": "sendInput", "input": "git status\r" }, "keys": "ctrl+alt+g", "name": "Git status" }),
+                json!({ "command": { "action": "sendInput", "input": "\u{1b}[A" } }),
+                json!({ "command": { "action": "sendInput", "input": "git status\r" }, "keys": "ctrl+alt+s" }),
+                json!({ "command": { "action": "sendInput" }, "keys": "ctrl+alt+x" }),
+            ],
+        );
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        // One text is one snippet, however many keys it has; one without a key is still known.
+        let snippets: Vec<(&str, &str)> = keys.snippets().iter().map(|snippet| (snippet.name.as_str(), snippet.input.as_str())).collect();
+        assert_eq!(snippets, [("Git status", "git status\r"), ("Type: ·[A", "\u{1b}[A")]);
+        assert_eq!(keys.action_for(&chord("ctrl+alt+g")), Some(Action::SendInput(0)));
+        assert_eq!(keys.action_for(&chord("ctrl+alt+s")), Some(Action::SendInput(0)));
+        assert_eq!(keys.action_for(&chord("ctrl+alt+x")), None);
+        assert_eq!(Action::from_id(&Action::SendInput(1).id()), Some(Action::SendInput(1)));
+        assert_eq!(Action::from_id(&Action::ToggleBroadcastInput.id()), Some(Action::ToggleBroadcastInput));
+        assert_eq!(Action::from_command(&json!("togglePaneZoom")), Some(Action::TogglePaneZoom));
+        assert_eq!(Action::from_command(&json!("toggleFocusMode")), Some(Action::ToggleFocusMode));
+        for action in [
+            Action::SwapPane(Side::Left),
+            Action::SwapPane(Side::Down),
+            Action::ToggleSplitOrientation,
+            Action::MovePaneToNewTab,
+            Action::ToggleMarkMode,
+            Action::MoveTab(true),
+            Action::MoveTab(false),
+            Action::CloseOtherTabs,
+            Action::CloseTabsAfter,
+        ] {
+            assert_eq!(Action::from_id(&action.id()), Some(action), "{}", action.id());
+        }
+        assert_eq!(Action::from_command(&json!({ "action": "swapPane", "direction": "up" })), Some(Action::SwapPane(Side::Up)));
+        assert_eq!(Action::from_command(&json!({ "action": "moveTab", "direction": "backward" })), Some(Action::MoveTab(false)));
+        assert_eq!(Action::from_command(&json!({ "action": "moveTab", "direction": "forward" })), Some(Action::MoveTab(true)));
     }
 }

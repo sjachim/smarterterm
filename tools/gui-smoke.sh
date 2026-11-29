@@ -48,14 +48,20 @@ ollama_port=$((20000 + n))
 # angle brackets) and is a shell on this machine. No connection is made to anywhere. Asked to
 # run tmux as a control-mode client "on the host", it runs it here on a server of this run's
 # own, and ends as ssh does when its connection breaks (255) if that client is killed.
+# Asked where it would connect (-G), it names this machine and the port in ssh-port.
 cat > "$work/bin/ssh" <<SSH
 #!/bin/sh
+if [ "\$1" = -G ]; then printf 'hostname 127.0.0.1\nport %s\n' "\$(cat "$work/ssh-port")"; exit 0; fi
 for a in "\$@"; do printf "<%s>" "\$a"; done >> "$work/ssh.log"
 echo >> "$work/ssh.log"
 for last in "\$@"; do :; done
 case "\$last" in
     "tmux -CC "*) tmux -S "$work/remote.sock" \${last#tmux }; status=\$?
                   [ \$status -gt 128 ] && exit 255; exit \$status ;;
+    # What smarterterm runs on a host for the shells its own helper keeps there: run here,
+    # with a home and a place for the sessions that are this run's own.
+    *" on-host "*|"uname -sm"|"mkdir -p "*|"rm -f "*)
+                  HOME="$work/rh" SMARTERTERM_SESSIONS_DIR="$work/rs" exec sh -c "\$last" ;;
 esac
 exec /bin/bash --noprofile
 SSH
@@ -87,6 +93,17 @@ pane_ids() { # the panes that are not agent panes, by id
 }
 profile_of() { # profile_of PANE: the name of the profile the pane runs
     st --json list-panes | python3 -I -c "import sys,json; print([p['profile'] for p in json.load(sys.stdin)['panes'] if p['session_id']=='$1'][0])"
+}
+kept() { HOME="$work/rh" SMARTERTERM_SESSIONS_DIR="$work/rs" "$bin/sthost" on-host "$@"; }   # the "host's" kept sessions
+some_pane_has() { local pane; for pane in $(pane_ids); do screen_has "$1" "$pane" && return 0; done; return 1; }
+windows() { # how many windows, then the quake window's visible/focused/size, if there is one
+    st --json list-windows | python3 -I -c "
+import sys, json
+d = json.load(sys.stdin); d = d['windows'] if isinstance(d, dict) else d
+q = [w for w in d if w.get('is_quake')]
+# (Without a window manager GTK takes a few pixels of the size for the window's own border.)
+size = lambda w: 'across' if w['width'] >= 1260 and 380 <= w['height'] <= 400 else '%sx%s' % (w['width'], w['height'])
+print(len(d), *([q[0]['is_visible'], q[0]['is_focused'], size(q[0])] if q else []))"
 }
 screen_has() { st capture-pane ${2:+-t "$2"} -l 400 | grep -qF -- "$1"; }
 events_have() { grep -qF -- "$1" "$work/events.jsonl"; }
@@ -147,6 +164,7 @@ cleanup() {
     # Only ever the server on our own socket, and screens in our own directory.
     [ -S "$work/tmux.sock" ] && tmux -S "$work/tmux.sock" kill-server 2>/dev/null
     [ -S "$work/remote.sock" ] && tmux -S "$work/remote.sock" kill-server 2>/dev/null
+    for id in $(kept list 2>/dev/null | cut -f1); do kept kill "$id" 2>/dev/null; done
     for screen in $(SCREENDIR="$work/screens" screen -ls 2>/dev/null | awk '/^\t/ { print $1 }'); do
         SCREENDIR="$work/screens" screen -S "$screen" -X quit 2>/dev/null
     done
@@ -299,11 +317,95 @@ shot formulas
 check "stex draws a formula" screen_has "stex-ok"
 check "stmd shows a Markdown document" screen_has "stmd-ok"
 
+# ---- a text typed for you, focus mode, a pane zoomed, typing broadcast ----
+convert -size 64x64 xc:'#ff00ff' "$work/magenta.png"
+settings '"copyFormatting": true, "actions": [ { "command": { "action": "sendInput", "input": "echo typed-for-me\r" }, "keys": "ctrl+alt+g", "name": "Say typed" } ],' \
+    ", { \"name\": \"Pictured\", \"commandline\": \"bash --norc\", \"backgroundImage\": \"$work/magenta.png\", \"tabColor\": \"#00ff00\" }"
+sleep 1.5
+winfo() { st --json list-windows | python3 -I -c "import sys,json; d=json.load(sys.stdin); d=d['windows'] if isinstance(d,dict) else d; print(d[0]['$1'])"; }
+tinfo() { st --json list-tabs | python3 -I -c "import sys,json; d=json.load(sys.stdin); d=d['tabs'] if isinstance(d,dict) else d; print([t['$1'] for t in d if t['is_active']][0])"; }
+cols_of() { st --json list-panes | python3 -I -c "import sys,json; print([p['columns'] for p in json.load(sys.stdin)['panes'] if p['session_id']=='$1'][0])"; }
+lines_of() { st capture-pane -t "$1" -l 60 | grep -c "^$2"; }   # lines_of PANE TEXT: lines of the pane that start with TEXT
+x key ctrl+alt+g sleep 0.6
+check "a text written down in the settings is typed by its key (sendInput)" is "$(lines_of "$(focused_pane)" typed-for-me)" 1
+x key ctrl+shift+p sleep 0.5 type "say typed" sleep 0.4 key Return sleep 0.6
+check "and from the command palette, under its name" is "$(lines_of "$(focused_pane)" typed-for-me)" 2
+x key ctrl+shift+p sleep 0.5 type "focus mode" sleep 0.4 key Return sleep 0.8
+check "focus mode takes the title bar and the tabs out of the way" is "$(winfo focus_mode)" True
+x type "echo still-typing" key Return sleep 0.4
+check "the terminal works as before in it" is "$(lines_of "$(focused_pane)" still-typing)" 1
+x key ctrl+shift+p sleep 0.5 type "focus mode" sleep 0.4 key Return sleep 0.8
+check "and asked again, they are back" is "$(winfo focus_mode)" False
+left=$(focused_pane)
+x key alt+shift+plus sleep 1.2
+right=$(focused_pane); half=$(cols_of "$right")
+x key ctrl+shift+p sleep 0.5 type "zoom the pane" sleep 0.4 key Return sleep 1
+check "a zoomed pane fills its tab" sh -c "[ $(tinfo is_zoomed) = True ] && [ $(cols_of "$right") -gt $((half * 2 - 6)) ]"
+x key ctrl+shift+p sleep 0.5 type "zoom the pane" sleep 0.4 key Return sleep 1
+check "and goes back to its place" is "$(tinfo is_zoomed)/$(cols_of "$right")" "False/$half"
+x key ctrl+shift+p sleep 0.5 type "broadcast input" sleep 0.4 key Return sleep 0.8
+check "with broadcast input on, every pane of the tab says so" \
+    is "$(tinfo is_broadcasting) $(st --json list-panes | python3 -I -c "import sys,json; print(sum(1 for p in json.load(sys.stdin)['panes'] if p['badge']=='Broadcast'))")" "True 2"
+x type "echo to-both-panes" key Return sleep 0.8
+check "and what is typed in one goes to the other too" is "$(lines_of "$left" to-both-panes)/$(lines_of "$right" to-both-panes)" "1/1"
+x key ctrl+shift+p sleep 0.5 type "broadcast input" sleep 0.4 key Return sleep 0.8
+x type "echo only-here" key Return sleep 0.6
+check "turned off, typing stays where it is" is "$(tinfo is_broadcasting)/$(lines_of "$left" only-here)/$(lines_of "$right" only-here)" "False/0/1"
+# Panes change places, a split is turned, a pane becomes a tab, tabs are moved and closed.
+tab_panes() { local tab; tab=$(tinfo tab_id); st --json list-panes | python3 -I -c "import sys,json; print(' '.join(p['session_id'] for p in json.load(sys.stdin)['panes'] if str(p['tab_id'])=='$tab' and not p['is_agent_pane']))"; }
+position() { st --json list-tabs | python3 -I -c "import sys,json; d=json.load(sys.stdin); d=d['tabs'] if isinstance(d,dict) else d; print([i for i,t in enumerate(d) if t['is_active']][0])"; }
+pinfo() { st --json list-panes | python3 -I -c "import sys,json; print([p['$2'] for p in json.load(sys.stdin)['panes'] if p['session_id']=='$1'][0])"; }
+palette() { x key ctrl+shift+p sleep 0.5 type "$1" sleep 0.4 key Return sleep "${2:-1}"; }
+palette "swap with the pane to the left"
+check "two panes change places, the keyboard staying with its pane" is "$(tab_panes)/$(focused_pane)" "$right $left/$right"
+palette "turn the split"
+check "a split is turned from side by side to one above the other" sh -c "[ $(cols_of "$right") -gt $((half * 2 - 6)) ] && [ $(cols_of "$left") -gt $((half * 2 - 6)) ]"
+tabs_n=$(count tabs)
+palette "move the pane to a tab" 1.2
+check "a pane moved to a tab of its own keeps its program and what it showed" \
+    is "$(count tabs)/$(tab_panes)/$(lines_of "$right" to-both-panes)" "$((tabs_n + 1))/$right/1"
+x key ctrl+shift+t sleep 1 key ctrl+shift+t sleep 1 key ctrl+Page_Up sleep 0.5 key ctrl+Page_Up sleep 0.5
+palette "close the tabs to the right" 1.2
+check "the tabs to the right of one are closed, the rest stay" is "$(count tabs)/$(focused_pane)" "$((tabs_n + 1))/$right"
+at=$(position)
+palette "move the tab to the left"
+check "a tab is moved along the row" is "$(position)" "$((at - 1))"
+palette "move the tab to the right"
+# Selecting with the keyboard, and a copy that keeps the look.
+x type "echo mark-me-please" key Return sleep 0.5 key ctrl+shift+m sleep 0.5
+check "Ctrl+Shift+M starts mark mode" is "$(pinfo "$right" mark_mode)" True
+x key Up sleep 0.2 key Home sleep 0.2 key shift+End sleep 0.3 key Return sleep 0.6
+check "arrows move the mark, Shift stretches the selection, Enter copies it and leaves the mode" \
+    is "$(DISPLAY=:$n xclip -o -selection clipboard)/$(pinfo "$right" mark_mode)" "mark-me-please/False"
+check "with copyFormatting the copy is offered as HTML too, in the terminal's look" \
+    sh -c "DISPLAY=:$n xclip -o -selection clipboard -t text/html | grep -q 'white-space:pre.*mark-me-please</div>'"
+x type "echo typing-again" key Return sleep 0.4
+check "and the keys go to the program again" is "$(lines_of "$right" typing-again)" 1
+# A profile's picture behind the text, and its colour on the tab.
+palette "pictured" 1.5
+check "a profile's tabColor marks its tab" is "$(tinfo color)" "#00ff00"
+st screenshot -o "$work/pictured.png" >/dev/null
+check "a profile's backgroundImage is drawn behind its text" \
+    sh -c "[ \$(convert '$work/pictured.png' -depth 8 txt:- | grep -c '(255,0,255') -gt 100000 ]"
+x key ctrl+shift+w sleep 0.8
+st kill-pane -t "$right" >/dev/null; sleep 0.8
+st focus-pane -t "$left" >/dev/null; sleep 0.6
+
 # ---- program status and the sidebar ----
 x key ctrl+shift+s sleep 0.6
 printf '\033]7501;state=blocked:kind=question\007' > "$work/status"
 x type "cat $work/status" key Return sleep 0.6
 shot sidebar
+# "Agents" in its header keeps only the tabs an agent works in: here, the one whose program
+# has just reported a state of its own, as agents do.
+x key ctrl+shift+t sleep 1.2
+tabs_listed() { st --json sidebar "$@" | python3 -I -c "import sys,json; d=json.load(sys.stdin); print(d['tabs_listed'], d['agents_only'])"; }
+all_tabs=$(count tabs)
+check "the sidebar lists every tab" is "$(tabs_listed)" "$all_tabs False"
+check "with Agents on, only the tabs an agent works in" is "$(tabs_listed --agents-only on)" "1 True"
+check "which the list of tabs says too" is "$(st --json list-tabs | python3 -I -c "import sys,json; d=json.load(sys.stdin); d=d['tabs'] if isinstance(d,dict) else d; print(sum(t['has_agent'] for t in d))")" 1
+check "and off again, all of them" is "$(tabs_listed --agents-only off)" "$all_tabs False"
+x key ctrl+shift+w sleep 0.8
 x key ctrl+shift+s sleep 0.4
 
 # ---- settings reload ----
@@ -388,6 +490,24 @@ check "and hands it the task" screen_has "FAKE-AGENT: say hi from smoke" "$last_
 sleep 3.5
 x type "echo back-in-the-shell" key Return sleep 0.4
 check "when that tab closes by itself, the keyboard is still in the shell" screen_has "back-in-the-shell"
+# What the pane shows goes along with a task, without what looks like a secret.
+x type "echo API_TOKEN=abc123secret and-then-it-failed" key Return sleep 0.4
+x key ctrl+shift+p sleep 0.5 type "?why did that fail" sleep 0.3 key Return sleep 1.5
+last_pane=$(st --json list-panes | python3 -I -c "import sys,json; print(json.load(sys.stdin)['panes'][-1]['session_id'])")
+st capture-pane -t "$last_pane" -l 400 > "$work/task-context"
+check "a task takes along what the pane shows" sh -c "grep -q 'FAKE-AGENT: why did that fail' '$work/task-context' && grep -q 'Context added by smarterterm' '$work/task-context' && grep -q 'and-then-it-failed' '$work/task-context'"
+check "with what looks like a secret hidden" sh -c "grep -qF 'API_TOKEN=[hidden]' '$work/task-context' && ! grep -q abc123secret '$work/task-context'"
+sleep 3.5
+cat > "$home/.config/smarterterm/settings.json" <<JSON
+{ "defaultProfile": "Bash", "acpAgent": "claude", "taskContextEnabled": false,
+  "profiles": { "list": [ { "name": "Python", "hidden": true }, { "name": "IPython", "hidden": true } ] } }
+JSON
+sleep 1.5
+x key ctrl+shift+p sleep 0.5 type "?only the words" sleep 0.3 key Return sleep 1.5
+last_pane=$(st --json list-panes | python3 -I -c "import sys,json; print(json.load(sys.stdin)['panes'][-1]['session_id'])")
+st capture-pane -t "$last_pane" -l 400 > "$work/task-context"
+check "with taskContextEnabled off, only the words go" sh -c "grep -q 'FAKE-AGENT: only the words' '$work/task-context' && ! grep -q 'Context added' '$work/task-context'"
+sleep 3.5
 settings
 sleep 1.0
 
@@ -409,11 +529,40 @@ check "the agent answers in the pane" screen_has "MOCK-REPLY" "$agent"
 check "the agent's session starts in the pane's folder" screen_has "session folder: $home/proj" "$agent"
 # The first message starts with the user's words (agents title a session by it), then our instructions.
 check "the first message starts with what was typed" screen_has "prompt began: hello --- # Working in smarterterm" "$agent"
+# A picture on the clipboard goes into the chat with Alt+V: the helper has no clipboard of its
+# own and asks the terminal for it.
+convert -size 40x30 xc:green "$work/clip.png"
+DISPLAY=":$n" xclip -selection clipboard -t image/png -i "$work/clip.png"
+check "stctl clipboard-image hands over a picture on the clipboard as a PNG file" \
+    sh -c "f=\$('$bin/stctl' clipboard-image) && [ \"\$(identify -format '%wx%h' \"\$f\")\" = 40x30 ]"
+x key alt+v sleep 2 type "what is this" key Return sleep 3
+check "Alt+V in the agent pane attaches it, and the agent gets it with the prompt" screen_has "images: 1 (image/png" "$agent"
+# With several panes in the tab, the one the agent looks at says so in its corner.
+badges() { st --json list-panes | python3 -I -c "import sys,json; p=json.load(sys.stdin)['panes']; print(sum(1 for q in p if q['badge']=='Agent'), sum(1 for q in p if q['badge']=='Agent' and q['session_id']=='$(focused_pane)'))"; }
+x key ctrl+shift+i sleep 0.5
+check "a tab's only pane needs no mark" is "$(badges)" "0 0"
+x key alt+shift+plus sleep 1.5
+check "of two panes, the one with the keyboard is marked Agent" is "$(badges)" "1 1"
+shot agent-badge
+x key alt+Left sleep 0.6
+check "and the mark follows the keyboard" is "$(badges)" "1 1"
+x key alt+Right sleep 0.5 key ctrl+shift+w sleep 1 key ctrl+shift+i sleep 0.5
 x key ctrl+shift+i sleep 0.5 type "ls /nonexistent-third" key Return sleep 1.5
 check "the helper reports the failure (autofix_state detected)" events_have '"state":"detected"'
 x key ctrl+alt+period sleep 4
 check "Ctrl+Alt+. has the agent look at it (pending)" events_have '"state":"pending"'
 shot agent-pane
+# The sidebar lists the agent's sessions (asked of the helper), and one chosen there is gone to.
+active_tab() { st --json list-tabs | python3 -I -c "import sys,json; d=json.load(sys.stdin); d=d['tabs'] if isinstance(d,dict) else d; print([t['tab_id'] for t in d if t['is_active']][0])"; }
+agent_tab=$(active_tab)
+x key ctrl+shift+s sleep 3
+check "the sidebar lists the agent's recent sessions" sh -c "'$bin/stctl' --json sidebar | grep -q '\"agent_sessions\": *\[\"mock-session-1\"'"
+x key ctrl+shift+t sleep 1.2
+other_tab=$(focused_pane)
+st sidebar --open-session mock-session-1 >/dev/null; sleep 3
+check "one chosen there is gone to: the tab that shows it comes to the front" is "$(active_tab)" "$agent_tab"
+st kill-pane -t "$other_tab" >/dev/null; sleep 1
+x key ctrl+shift+s sleep 0.6
 x key ctrl+shift+period sleep 0.8
 check "hiding the pane keeps the helper" sh -c "pgrep -f 'wta --connect-master smarterterm-$app' >/dev/null"
 # Choosing an earlier session in the helper's list of sessions: the helper asks for a new tab
@@ -554,7 +703,7 @@ Host ownbox
     ControlPath ~/.ssh/cm-%C
 CONF
 printf 'Host included\n' > "$home/.ssh/conf.d/10-more.conf"
-settings '' ', { "name": "Hand box", "commandline": "ssh -p 2222 me@handbox" }'
+settings '' ', { "name": "Hand box", "commandline": "ssh -p 2222 me@handbox" }, { "name": "Mux box", "commandline": "ssh me@muxbox", "tmuxSession": "work" }, { "name": "Kept box", "commandline": "ssh me@keptbox", "hostSessions": true }'
 sleep 1.5
 tabs_before=$(count tabs)
 st list-profiles > "$work/profiles"
@@ -623,7 +772,36 @@ if command -v tmux >/dev/null; then
     check "closing the session's tab leaves it running on the host, and nothing is said" \
         is "$(count tabs)/$(rt list-clients | wc -l)/$(rt ls | grep -c '^smarterterm:')/$(grep -c '"toast"' "$work/events.jsonl")" "$tabs_now/0/1/$toasts"
     rt kill-server; sleep 2
-    ssh_runs=9
+    # A profile told to open in its tmux session ("tmuxSession") does so from the start.
+    port=$((21000 + n)); echo "$port" > "$work/ssh-port"
+    x key ctrl+shift+p sleep 0.5 type "mux box" sleep 0.4 key Return sleep 4
+    check "a profile with tmuxSession opens in that session on its host, on a connection that notices silence" \
+        is "$(sed -n 10p "$work/ssh.log")/$(count tabs)/$(rt list-clients | wc -l)" \
+        "$sharing<-o><ServerAliveInterval=15><-o><ServerAliveCountMax=4><-t><me@muxbox><tmux -CC new-session -A -s work>/$((tabs_now + 1))/1"
+    x key ctrl+shift+p sleep 0.5 type "mux box" sleep 0.4 key Return sleep 2
+    check "chosen again, it is one more window of the session, over the same connection" \
+        is "$(count tabs)/$(wc -l < "$work/ssh.log")/$(rt list-windows -t work | wc -l)" "$((tabs_now + 2))/10/2"
+    x type "echo back-by-itself" key Return sleep 16
+    # The connection breaks while nothing answers at the host's address: it is looked for.
+    kill -9 "$(rt list-clients -F '#{client_pid}')"; sleep 2.5
+    check "its lost connection is said, with the promise to come back" \
+        sh -c "[ $(count tabs) = $tabs_now ] && grep -F 'The connection to me@muxbox was lost' '$work/events.jsonl' | grep -q 'shown again when me@muxbox answers'"
+    sleep 3
+    check "while the host does not answer, nothing is attached to" is "$(count tabs)/$(wc -l < "$work/ssh.log")" "$tabs_now/10"
+    python3 -I -c "
+import socket, time
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(('127.0.0.1', $port)); s.listen(4); time.sleep(40)" &
+    listener=$!
+    for _ in $(seq 40); do [ "$(wc -l < "$work/ssh.log")" = 11 ] && break; sleep 0.5; done
+    sleep 4
+    kill "$listener" 2>/dev/null
+    check "once the host answers, the session is attached to again by itself, with its windows" \
+        is "$(count tabs)/$(wc -l < "$work/ssh.log")/$(rt list-clients | wc -l)" "$((tabs_now + 2))/11/1"
+    check "and with what it showed" screen_has "back-by-itself"
+    x key ctrl+shift+p sleep 0.5 type "close tab" sleep 0.4 key Return sleep 4.5
+    check "closing a tab of it leaves the session, which runs on" is "$(count tabs)/$(rt ls | grep -c '^work:')" "$tabs_now/1"
+    rt kill-server; sleep 2
+    ssh_runs=11
 fi
 # What was opened for "Hand box" is closed by name, wherever the keyboard is by now.
 for pane in $(pane_ids); do
@@ -634,6 +812,37 @@ st focus-pane -t "$own" >/dev/null; sleep 0.6
 # The four panes on "hosts" are closed from the keyboard, the last tab first.
 x key ctrl+shift+w sleep 0.8 key ctrl+shift+w sleep 0.8 key ctrl+shift+w sleep 0.8 key ctrl+shift+w sleep 0.8
 check "closing them leaves the tabs there were" is "$(count tabs)/$(wc -l < "$work/ssh.log")" "$tabs_before/$ssh_runs"
+# Shells kept on a host by smarterterm's own helper ("hostSessions"), for hosts without tmux.
+tabs_now=$(count tabs)
+x key ctrl+shift+p sleep 0.5 type "kept box" sleep 0.4 key Return sleep 3
+check "a host that lacks the session helper is said to, and nothing is copied there unasked" \
+    sh -c "grep -F 'me@keptbox has no session helper' '$work/events.jsonl' | grep -q 'Install It' && [ ! -e '$work/rh/.local/share/smarterterm' ] && [ $(count tabs) = $tabs_now ]"
+st press-button "has no session helper" >/dev/null; sleep 5
+check "Install It copies the helper to the host, and a shell it keeps there opens in a tab" \
+    is "$(count tabs)/$(ls "$work/rh/.local/share/smarterterm" 2>/dev/null | grep -c '^sthost-[0-9a-f]*$')/$(kept list | wc -l)" "$((tabs_now + 1))/1/1"
+x type "echo kept-on-the-host" key Return sleep 0.6
+check "typing reaches the shell there" screen_has "kept-on-the-host"
+check "which runs under the helper there" sh -c "HOME='$work/rh' SMARTERTERM_SESSIONS_DIR='$work/rs' '$bin/sthost' on-host list | grep -q 'attached.*bash'"
+x key ctrl+shift+p sleep 0.5 type "kept box" sleep 0.4 key Return sleep 3
+check "the profile chosen again starts one more kept shell" is "$(count tabs)/$(kept list | wc -l)" "$((tabs_now + 2))/2"
+panes_kept=$(count panes)
+x key alt+shift+plus sleep 2.5
+check "and so does a split beside one" is "$(count panes)/$(kept list | wc -l)" "$((panes_kept + 1))/3"
+# The connection breaks: what carried the sessions dies without a word. They stay on the host.
+toasts=$(grep -c '"toast"' "$work/events.jsonl")
+for pid in $(ps -eo pid=,args= | awk -v dir="$work/rh/" 'index($0, dir) && /on-host attach/ { print $1 }'); do kill -9 "$pid"; done
+sleep 2.5
+check "when the connection breaks, the tabs go and the shells stay on the host, which is said once" \
+    is "$(count tabs)/$(kept list | grep -c detached)/$(($(grep -c '"toast"' "$work/events.jsonl") - toasts))" "$tabs_now/3/1"
+check "with a way back, and the promise to come back when the host answers" \
+    sh -c "grep -F 'The connection to me@keptbox was lost. Its 3 sessions keep running there, and shown again when me@keptbox answers.' '$work/events.jsonl' | grep -q 'Attach Again'"
+st press-button "The connection to me@keptbox was lost" >/dev/null; sleep 5
+check "Attach Again shows each kept shell in a tab, as it is" sh -c "[ $(count tabs) = $((tabs_now + 3)) ] && [ $(kept list | grep -c attached) = 3 ]"
+check "with what it showed" some_pane_has "kept-on-the-host"
+x key ctrl+shift+w sleep 1.5
+check "closing a kept shell's pane ends it on the host" is "$(count tabs)/$(kept list | wc -l)" "$((tabs_now + 2))/2"
+x key ctrl+shift+w sleep 1.2 key ctrl+shift+w sleep 1.5
+check "and so the others" is "$(count tabs)/$(kept list | wc -l)" "$tabs_now/0"
 settings '"disabledProfileSources": ["Windows.Terminal.SSH"],'
 sleep 1.5
 check "disabledProfileSources turns the SSH profiles off" sh -c "'$bin/stctl' list-profiles > '$work/profiles' && grep -q Bash '$work/profiles' && ! grep -q 'SSH - ' '$work/profiles'"
@@ -662,6 +871,7 @@ check "Close background tabs ends it" events_have '"Terminal.CloseBackgroundTabs
 # ---- the layout comes back ----
 settings '"firstWindowPreference": "persistedWindowLayout",'
 sleep 1.5
+x type "printf '\\033[31mshown-before-closing\\033[0m\\n'" key Return sleep 0.3
 x type "cd /tmp" key Return sleep 0.3 key alt+shift+minus sleep 1.2
 before="$(count tabs)/$(shell_panes)"
 kill "$listener" 2>/dev/null; listener=
@@ -671,6 +881,9 @@ check "no agent helper is left behind" sh -c "! pgrep -f 'wta --(master|connect-
 launch
 check "the next window has the same tabs and panes" is "$(count tabs)/$(shell_panes)" "$before"
 check "and a pane is in the directory it was left in" sh -c "'$bin/stctl' --json list-panes | grep -q '\"cwd\": *\"/tmp\"'"
+check "what the panes showed is back, under a line that says so" sh -c "for p in $(pane_ids); do '$bin/stctl' capture-pane -t \$p -l 400; done | grep -A400 '^shown-before-closing' | grep -q 'restored: what this pane showed'"
+check "and the new shell's prompt comes after it" sh -c "for p in $(pane_ids); do '$bin/stctl' capture-pane -t \$p -l 400; done | grep -A8 'restored: what this pane showed' | grep -q '^smoke\\$'"
+check "the kept text is the user's alone to read" is "$(stat -c %a "$home/.local/state/smarterterm/scrollback" "$home/.local/state/smarterterm/scrollback/pane-1" | tr '\n' ' ')" "700 600 "
 
 # ---- a model on this machine: smarterterm's own agent (stlocal), with a stand-in for Ollama ----
 # (In this run of the app no agent helper has started yet, so the agent chosen here is the one used.)
@@ -711,7 +924,7 @@ x key ctrl+shift+period sleep 0.5
 # The settings window offers the models Ollama has (General page, scrolled to the Agent group).
 x key ctrl+comma sleep 2
 for i in $(seq 20); do x click 450 400 5; done
-x click 640 196 sleep 1 key Down sleep 0.3 key Return sleep 1
+x click 640 141 sleep 1 key Down sleep 0.3 key Return sleep 1
 check "the settings window asks Ollama for its models" grep -qF '"/api/tags"' "$work/ollama.log"
 check "and one chosen there is written to the file" grep -qF '"acpModel": "other-model"' "$home/.config/smarterterm/settings.json"
 x key Escape sleep 1
@@ -765,6 +978,21 @@ if command -v tmux >/dev/null; then
     tmux -S "$work/tmux.sock" kill-server 2>/dev/null; sleep 0.5
 fi
 
+# ---- the quake window: a terminal across the top of the screen, shown and hidden by one command ----
+check "stctl quake opens the quake window" is "$(st quake)" opened
+sleep 2.5
+check "across the screen and half as high, in front, beside the window there was" is "$(windows)" "2 True True across"
+x type "echo in-the-quake-window" key Return sleep 0.6
+check "typing goes to it" screen_has "in-the-quake-window"
+check "asked again while it is in front, it hides" is "$(st quake)" hidden
+sleep 1
+check "and its window is out of view, not closed" is "$(windows | cut -d' ' -f1-2)" "2 False"
+check "asked once more, it comes back" is "$(st quake)" shown
+sleep 1.5
+check "with what it showed" sh -c "'$bin/stctl' capture-pane -l 50 | grep -q '^in-the-quake-window'"
+x key ctrl+shift+w sleep 1.2
+check "closing its last pane closes it" is "$(windows)" "1"
+
 # ---- a colour of a scheme chosen in the settings window (last: GTK's own chooser, there being no
 # portal here, leaves the display's keyboard focus on a stray window when it closes) ----
 settings
@@ -773,6 +1001,16 @@ x key ctrl+comma sleep 1.5 click 510 52 sleep 1 click 474 222 sleep 1 key Return
 # The chooser opens at the top left: its first yellow, then Select.
 x click 680 465 sleep 1.5 click 138 25 sleep 0.3 click 440 287 sleep 1.2
 check "a colour chosen for a scheme is written to it" grep -qF '"foreground": "#f9f06b"' "$home/.config/smarterterm/settings.json"
+
+# ---- how a window opens: its size in cells and its mode (asked through stctl only: the
+# colour chooser above has left the display's keyboard focus astray) ----
+kill "$app" 2>/dev/null; sleep 1; kill -9 "$app" 2>/dev/null
+settings '"launchMode": "focus", "initialCols": 100, "initialRows": 30,'
+launch
+check "a window opens at the size asked for in cells (initialCols, initialRows)" \
+    is "$(st --json list-panes | python3 -I -c "import sys,json; p=json.load(sys.stdin)['panes'][0]; print(p['columns'], p['rows'])")" "100 30"
+check "and in the mode asked for (launchMode)" \
+    is "$(st --json list-windows | python3 -I -c "import sys,json; d=json.load(sys.stdin); d=d['windows'] if isinstance(d,dict) else d; print(d[0]['focus_mode'])")" True
 
 echo
 # (dconf: GTK's colour chooser keeps custom colours there, and there is no session bus.)

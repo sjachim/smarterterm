@@ -24,7 +24,7 @@ for line in sys.stdin:
     if method == "initialize":
         send({"jsonrpc": "2.0", "id": mid, "result": {
             "protocolVersion": 1,
-            "agentCapabilities": {"loadSession": True, "promptCapabilities": {}},
+            "agentCapabilities": {"loadSession": True, "promptCapabilities": {"image": True}},
             "agentInfo": {"name": "mock-agent", "version": "0.0.1"},
             "authMethods": []}})
     elif method == "session/new":
@@ -37,6 +37,9 @@ for line in sys.stdin:
         reply = "MOCK-REPLY: hello from a **Linux** mock agent. Prompt had %d characters." % len(text)
         reply += "\n\nsession folder: %s" % folders.get(sid, "?")
         reply += "\n\nprompt began: %s" % " ".join(text.split())[:40]
+        images = [b for b in params.get("prompt", []) if b.get("type") == "image"]
+        if images:
+            reply += "\n\nimages: %d (%s, base64 of %d characters)" % (len(images), images[0].get("mimeType"), len(images[0].get("data", "")))
         send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {
             "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}}}})
         send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})

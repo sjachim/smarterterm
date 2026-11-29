@@ -346,6 +346,17 @@ pub fn show(parent: &impl IsA<gtk::Widget>, settings: &Settings, open_file: impl
     agent_group.add(&position);
     agent_group.add(&detect);
     agent_group.add(&fix);
+    let context = switch(
+        "Send what the pane shows with a task",
+        "With a ?task from the palette; what looks like a secret is hidden",
+        settings.agent.task_context,
+    );
+    context.connect_active_notify(glib::clone!(
+        #[strong]
+        apply,
+        move |row| apply(&["taskContextEnabled"], Some(json!(row.is_active())))
+    ));
+    agent_group.add(&context);
 
     // ---- Everything else ----
     let file_group = adw::PreferencesGroup::builder().title("Everything else").build();
@@ -790,6 +801,32 @@ fn profile_group(
     group.add(&own_padding);
     group.add(&integration);
     group.add(&own_marks);
+    if profile.ssh.is_some() {
+        let in_tmux = switch(
+            "Open in a tmux session on the host",
+            "What runs there outlives the connection; needs tmux on the host",
+            profile.tmux_session.is_some(),
+        );
+        let name = profile.name.clone();
+        in_tmux.connect_active_notify(glib::clone!(
+            #[strong]
+            apply_profile,
+            move |row| apply_profile(&name, &["tmuxSession"], Some(json!(row.is_active())))
+        ));
+        group.add(&in_tmux);
+        let kept = switch(
+            "Keep its shells running on the host",
+            "For hosts without tmux: a helper of ours, copied there when you agree",
+            profile.host_sessions,
+        );
+        let name = profile.name.clone();
+        kept.connect_active_notify(glib::clone!(
+            #[strong]
+            apply_profile,
+            move |row| apply_profile(&name, &["hostSessions"], Some(json!(row.is_active())))
+        ));
+        group.add(&kept);
+    }
     group
 }
 

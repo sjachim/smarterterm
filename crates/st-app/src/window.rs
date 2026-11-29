@@ -272,6 +272,9 @@ pub fn reload_settings() {
             pane.apply_options(&TerminalOptions { scrollbar, ..options });
             pane.set_control_mode_detection(settings.tmux_control_mode);
         }
+        for index in 0..ctx.tabs.n_pages() {
+            show_tab_color(&ctx.tabs.nth_page(index), &settings);
+        }
         refresh_status(&ctx.tabs);
         if settings.warnings.is_empty() {
             toast(&ctx.toasts, "Settings reloaded", 2);
@@ -308,11 +311,43 @@ pub(crate) fn toast(toasts: &adw::ToastOverlay, text: &str, seconds: u32) {
 }
 
 /// Say something that stays until it is dismissed, with a button that does `act`.
-pub(crate) fn toast_with_button(toasts: &adw::ToastOverlay, text: &str, button: &str, act: impl Fn() + 'static) {
+pub(crate) fn toast_with_button(toasts: &adw::ToastOverlay, text: &str, button: &str, act: impl Fn() + 'static) -> adw::Toast {
     let toast = adw::Toast::builder().title(text).button_label(button).timeout(0).build();
-    toast.connect_button_clicked(move |_| act());
-    toasts.add_toast(toast);
+    let act: Rc<dyn Fn()> = Rc::new(act);
+    toast.connect_button_clicked(glib::clone!(
+        #[strong]
+        act,
+        move |_| act()
+    ));
+    toasts.add_toast(toast.clone());
+    NOTICES.with_borrow_mut(|notices| {
+        notices.retain(|(toast, _, _)| toast.upgrade().is_some());
+        notices.push((toast.downgrade(), text.to_string(), act));
+    });
+    toast.connect_dismissed(|gone| NOTICES.with_borrow_mut(|notices| notices.retain(|(toast, _, _)| toast.upgrade().as_ref() != Some(gone))));
     crate::control::emit("toast", json!({ "text": text, "button": button }));
+    toast
+}
+
+thread_local! {
+    /// The notices with a button that are up or waiting their turn: the notice, its text and
+    /// what its button does.
+    #[allow(clippy::type_complexity)]
+    static NOTICES: RefCell<Vec<(glib::WeakRef<adw::Toast>, String, Rc<dyn Fn()>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Press the button of the newest notice whose text contains `text`, as a click on it would,
+/// and take the notice down. Returns the notice's text, or `None` if there is no such notice.
+pub(crate) fn press_notice_button(text: &str) -> Option<String> {
+    let (toast, said, act) = NOTICES.with_borrow_mut(|notices| {
+        let at = notices.iter().rposition(|(toast, said, _)| toast.upgrade().is_some() && said.contains(text))?;
+        Some(notices.remove(at))
+    })?;
+    act();
+    if let Some(toast) = toast.upgrade() {
+        toast.dismiss();
+    }
+    Some(said)
 }
 
 /// Problems in the settings file are shown, not just logged: the user may never see stderr.
@@ -494,6 +529,17 @@ pub(crate) fn options_for(settings: &Settings, profile: &Profile) -> TerminalOpt
         mark_failed_commands: profile.mark_failed_commands,
         scrollbar: profile.scrollbar,
         scrollbar_marks: profile.marks_on_scrollbar,
+        copy_html: settings.copy_formatting,
+        background: profile.background_image.as_ref().map(|picture| st_gtk::Background {
+            path: picture.path.clone(),
+            opacity: picture.opacity as f32,
+            fit: match picture.stretch {
+                st_settings::StretchMode::None => st_gtk::Fit::Centre,
+                st_settings::StretchMode::Fill => st_gtk::Fit::Stretch,
+                st_settings::StretchMode::Uniform => st_gtk::Fit::Contain,
+                st_settings::StretchMode::UniformToFill => st_gtk::Fit::Cover,
+            },
+        }),
         padding: st_gtk::Padding {
             left: profile.padding.left as f32,
             top: profile.padding.top as f32,
@@ -604,6 +650,17 @@ pub(crate) fn wire_terminal(tabs: &adw::TabView, pane: &TerminalView) {
             let alone = panes::root_of(&pane).is_some_and(|root| panes::terminals(&root).len() == 1);
             if alone || pane.has_focus() {
                 show_title(&tabs, &pane);
+            }
+        }
+    ));
+    // Broadcast input: what is typed here is typed in the tab's other panes too.
+    pane.connect_typed(glib::clone!(
+        #[weak]
+        pane,
+        move |input| {
+            let Some(root) = panes::root_of(&pane).filter(is_broadcasting) else { return };
+            for other in panes::terminals(&root).iter().filter(|other| **other != pane) {
+                other.type_input(input);
             }
         }
     ));
@@ -775,18 +832,35 @@ fn show_context_menu(pane: &TerminalView, x: f64, y: f64) {
     popover.popup();
 }
 
+/// How much of the pane goes with a task: what the agent pane is given about a failed command.
+const TASK_CONTEXT_LINES: usize = 30;
+const TASK_CONTEXT_CHARS: usize = 4000;
+
 /// Hand `task` to the agent's own program in a new tab behind the current one, started in the
-/// folder the active pane is in. Nothing of the pane's contents is sent along.
+/// folder the active pane is in. What that pane shows goes along as context (its last lines,
+/// with what looks like a secret hidden), unless `taskContextEnabled` is off.
 fn delegate(ctx: &Ctx, task: &str) {
     let settings = current_settings();
-    let started = settings.agent.delegate(&st_settings::Machine::detect(), task).and_then(|delegation| {
+    let pane = active_pane(&ctx.tabs);
+    let cwd = pane.as_ref().and_then(|pane| pane.working_directory()).filter(|dir| dir.is_dir());
+    let context = pane.as_ref().map(|pane| st_settings::TaskContext {
+        folder: cwd.as_ref().map(|dir| dir.display().to_string()),
+        exit_code: pane.last_command_exit_code(),
+        text: crate::control::tail_for_agent(pane, TASK_CONTEXT_LINES, TASK_CONTEXT_CHARS).0,
+    });
+    let started = settings.agent.delegate(&st_settings::Machine::detect(), task, context.as_ref()).and_then(|delegation| {
         let mut command = Command::new(delegation.program.as_str()).args(delegation.args.iter().cloned());
-        command.cwd = active_pane(&ctx.tabs).and_then(|pane| pane.working_directory()).filter(|dir| dir.is_dir());
+        command.cwd = cwd.clone();
         // The tab is named by the task until the agent's program sets a title of its own.
         let short: String = task.trim().chars().take(40).collect();
         let options = options_for(&settings, settings.default_profile());
         open_tab(&ctx.tabs, &command, &options, Some(&format!("? {short}")), true)
-            .map(|_| delegation.name.clone())
+            .map(|pane| {
+                if let Some(root) = panes::root_of(&pane) {
+                    TASK_TABS.with_borrow_mut(|tabs| tabs.insert(tab_id(&root)));
+                }
+                delegation.name.clone()
+            })
             .ok_or_else(|| format!("`{}` could not be started", delegation.program))
     });
     crate::control::emit("user_action", json!({ "action": "delegate", "applied": started.is_ok(), "window_id": window_id(&ctx.tabs).to_string() }));
@@ -991,8 +1065,176 @@ fn open_background_session(tabs: &adw::TabView, id: &str) {
     }
 }
 
+thread_local! {
+    /// The agent's sessions as the helper last listed them: what the sidebar shows, kept to
+    /// open one by its id.
+    static RECENT: RefCell<Vec<crate::agent::AgentSession>> = const { RefCell::new(Vec::new()) };
+    /// The helper is being asked for them.
+    static ASKING_RECENT: Cell<bool> = const { Cell::new(false) };
+    static RECENT_TURN: Cell<u32> = const { Cell::new(1) };
+}
+
+/// The agent's sessions are asked for on every this-many-th look for background sessions.
+const RECENT_EVERY: u32 = 4;
+
+/// Ask the agent helper for the agent's sessions, off the main loop, and list the most recent
+/// in the sidebar. Without a helper running (the agent pane has not been used in this run)
+/// there is nobody to ask, and the section stays away.
+pub(crate) fn refresh_recent_sessions(side: &gtk::Box) {
+    let Some(query) = crate::agent::master_query() else {
+        return sidebar::refresh_sessions(side, Vec::new());
+    };
+    if ASKING_RECENT.replace(true) {
+        return;
+    }
+    let (sender, receiver) = async_channel::bounded(1);
+    std::thread::spawn(move || sender.send_blocking(query.sessions()).ok());
+    glib::spawn_future_local(glib::clone!(
+        #[weak]
+        side,
+        async move {
+            let listed = receiver.recv().await;
+            ASKING_RECENT.set(false);
+            let Ok(Ok(mut sessions)) = listed else { return };
+            sessions.truncate(sidebar::RECENT_SESSIONS);
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+            let rows = sessions
+                .iter()
+                .map(|session| {
+                    let agent = st_settings::KNOWN_AGENTS
+                        .iter()
+                        .find(|known| known.id == session.provider)
+                        .map_or_else(|| session.provider.trim_start_matches("custom:").to_string(), |known| known.name.to_string());
+                    // One that is over says when it was last used; one that is open, what it is doing.
+                    let over = matches!(session.status.as_str(), "Historical" | "Ended" | "");
+                    let state = match session.last_activity_ms.filter(|_| over) {
+                        Some(then) => sidebar::ago(then, now),
+                        None if over => "earlier".to_string(),
+                        None => session.status.to_lowercase(),
+                    };
+                    sidebar::RecentSession {
+                        id: session.id.clone(),
+                        title: session.title.clone().unwrap_or_else(|| format!("Session {}", session.id.chars().take(12).collect::<String>())),
+                        detail: format!("{agent} · {state}"),
+                        cwd: session.cwd.clone(),
+                    }
+                })
+                .collect();
+            RECENT.replace(sessions);
+            sidebar::refresh_sessions(&side, rows);
+        }
+    ));
+}
+
+/// Go to one of the agent's sessions listed in the sidebar: the helper shows the tab it is
+/// in, or opens it again in a new tab of this window, as its own list of sessions does.
+pub(crate) fn open_recent_session(tabs: &adw::TabView, id: &str) {
+    let Some(session) = RECENT.with_borrow(|sessions| sessions.iter().find(|session| session.id == id).cloned()) else { return };
+    let Some(query) = crate::agent::master_query() else { return };
+    let window = window_id(tabs);
+    let (sender, receiver) = async_channel::bounded(1);
+    std::thread::spawn(move || sender.send_blocking(query.activate(&session, window)).ok());
+    glib::spawn_future_local(glib::clone!(
+        #[weak]
+        tabs,
+        async move {
+            if let Ok(Err(message)) = receiver.recv().await
+                && let Some(toasts) = tabs.ancestor(adw::ToastOverlay::static_type()).and_downcast::<adw::ToastOverlay>()
+            {
+                toast(&toasts, &format!("The session could not be opened: {message}"), 10);
+            }
+        }
+    ));
+}
+
+/// The colour that marks a tab: its profile's `tabColor` (the profile of its first pane).
+pub(crate) fn tab_color(page: &adw::TabPage, settings: &Settings) -> Option<st_settings::Color> {
+    let pane = pane_root(page).and_then(|root| panes::terminals(&root).into_iter().next())?;
+    let profile = pane.profile();
+    settings.profiles.iter().chain(&settings.hidden_profiles).find(|candidate| candidate.name == profile)?.tab_color
+}
+
+/// Show a tab's colour as a dot beside its title, or no dot for a tab without one.
+fn show_tab_color(page: &adw::TabPage, settings: &Settings) {
+    page.set_icon(tab_color(page, settings).map(color_dot).as_ref());
+}
+
+/// A filled circle of a colour, as an icon.
+pub(crate) fn color_dot(color: st_settings::Color) -> gio::Icon {
+    const SIZE: usize = 32;
+    let mut pixels = vec![0u8; SIZE * SIZE * 4];
+    let (centre, radius) = ((SIZE as f32 - 1.0) / 2.0, SIZE as f32 / 2.0 - 3.0);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let distance = ((x as f32 - centre).powi(2) + (y as f32 - centre).powi(2)).sqrt();
+            // One pixel of soft edge.
+            let cover = (radius + 0.5 - distance).clamp(0.0, 1.0);
+            let at = (y * SIZE + x) * 4;
+            pixels[at..at + 4].copy_from_slice(&[color.0, color.1, color.2, (cover * 255.0) as u8]);
+        }
+    }
+    let texture = gdk::MemoryTexture::new(SIZE as i32, SIZE as i32, gdk::MemoryFormat::R8g8b8a8, &glib::Bytes::from_owned(pixels), SIZE * 4);
+    gio::BytesIcon::new(&texture.save_to_png_bytes()).upcast()
+}
+
+/// The sidebar of the window `tabs` belongs to.
+pub(crate) fn sidebar_of(tabs: &adw::TabView) -> Option<gtk::Box> {
+    find_named(tabs.root()?.upcast_ref(), "st-sidebar").and_downcast()
+}
+
+thread_local! {
+    /// The tabs in which what is typed in one pane goes to all of them ("broadcast input").
+    static BROADCASTING: RefCell<std::collections::HashSet<u32>> = RefCell::new(std::collections::HashSet::new());
+}
+
+/// Whether what is typed in a pane of this tab goes to all its panes.
+pub(crate) fn is_broadcasting(root: &adw::Bin) -> bool {
+    BROADCASTING.with_borrow(|tabs| tabs.contains(&tab_id(root)))
+}
+
+thread_local! {
+    /// The tabs opened for a task handed to an agent's own program (`?task`).
+    static TASK_TABS: RefCell<std::collections::HashSet<u32>> = RefCell::new(std::collections::HashSet::new());
+}
+
+/// Whether an agent works in a tab: its agent pane has been opened, it was opened for a task
+/// handed to an agent, it runs an agent's profile, or its program reports its state as agents
+/// do (OSC 7501). What the sidebar's "Agents" filter keeps.
+pub(crate) fn tab_has_agent(page: &adw::TabPage) -> bool {
+    let Some(root) = pane_root(page) else { return false };
+    if agent_pane(page).is_some() || TASK_TABS.with_borrow(|tabs| tabs.contains(&tab_id(&root))) {
+        return true;
+    }
+    let settings = current_settings();
+    panes::terminals(&root).iter().any(|pane| {
+        let profile = pane.profile();
+        pane.program_status().is_some()
+            || settings.profiles.iter().chain(&settings.hidden_profiles).any(|p| p.name == profile && p.source.as_deref() == Some("smarterterm.agents"))
+    })
+}
+
+/// Mark the pane the tab's agent looks at: with several panes in a tab and its agent pane
+/// showing, the pane that last had the keyboard gets the word "Agent" in its corner (the
+/// helper reads the tab's active pane). In every other case no pane is marked.
+pub(crate) fn mark_agent_panes(tabs: &adw::TabView) {
+    for index in 0..tabs.n_pages() {
+        let page = tabs.nth_page(index);
+        let Some(root) = pane_root(&page) else { continue };
+        let terminals = panes::terminals(&root);
+        let showing = agent_pane(&page).is_some_and(|pane| pane.is_visible());
+        let looked_at = terminals.iter().find(|pane| pane.has_css_class(ACTIVE)).or(terminals.first()).cloned();
+        // While typing goes to every pane of the tab, each says so instead.
+        let broadcasting = is_broadcasting(&root);
+        for pane in &terminals {
+            let marked = showing && terminals.len() > 1 && Some(pane) == looked_at.as_ref();
+            pane.set_badge(if broadcasting { Some("Broadcast") } else { marked.then_some("Agent") });
+        }
+    }
+}
+
 /// Bring the sidebar's list up to date, if it is showing.
 fn refresh_sidebar(tabs: &adw::TabView) {
+    mark_agent_panes(tabs);
     let Some(root) = tabs.root() else { return };
     let Some(side) = find_named(root.upcast_ref(), "st-sidebar").and_downcast::<gtk::Box>() else { return };
     if !side.is_visible() {
@@ -1018,7 +1260,9 @@ fn refresh_sidebar(tabs: &adw::TabView) {
                 (None, None) if pane.is_some_and(|pane| pane.command_running()) => ("Running".to_string(), Tone::Busy),
                 (None, None) => ("Idle".to_string(), Tone::Quiet),
             };
-            TabSummary { title: page.title().to_string(), status, tone, cwd: pane.and_then(|pane| pane.working_directory()), page }
+            let agent = tab_has_agent(&page);
+            let color = tab_color(&page, &current_settings()).map(color_dot);
+            TabSummary { title: page.title().to_string(), status, tone, cwd: pane.and_then(|pane| pane.working_directory()), agent, color, page }
         })
         .collect();
     sidebar::refresh(&side, tabs, summaries);
@@ -1145,6 +1389,7 @@ pub(crate) fn add_page(tabs: &adw::TabView, content: &gtk::Widget, pane: &Termin
         .build();
     let page = tabs.append(&container);
     page.set_title(&title_for(pane));
+    show_tab_color(&page, &current_settings());
     pane.add_css_class(ACTIVE);
     for terminal in panes::terminals(&root) {
         crate::control::emit("connection_state", pane_event(tabs, &terminal, json!({ "state": "connected" })));
@@ -1157,16 +1402,16 @@ pub(crate) fn add_page(tabs: &adw::TabView, content: &gtk::Widget, pane: &Termin
 }
 
 /// A pane tree as it is on screen, for remembering.
-fn describe(widget: &gtk::Widget) -> Option<Node> {
+fn describe(widget: &gtk::Widget, keep_text: &mut dyn FnMut(&TerminalView) -> Option<String>) -> Option<Node> {
     if let Some(pane) = widget.downcast_ref::<TerminalView>() {
         let session = crate::hosted::is_hosted(pane).then(|| pane.id());
-        return Some(Node::Pane { profile: pane.profile(), cwd: pane.working_directory(), session });
+        return Some(Node::Pane { profile: pane.profile(), cwd: pane.working_directory(), session, text: keep_text(pane) });
     }
     let paned = widget.downcast_ref::<gtk::Paned>()?;
     let down = paned.orientation() == gtk::Orientation::Vertical;
     let whole = if down { paned.height() } else { paned.width() };
-    let first = paned.start_child().and_then(|child| describe(&child));
-    let second = paned.end_child().and_then(|child| describe(&child));
+    let first = paned.start_child().and_then(|child| describe(&child, keep_text));
+    let second = paned.end_child().and_then(|child| describe(&child, keep_text));
     match (first, second) {
         (Some(first), Some(second)) => Some(Node::Split {
             down,
@@ -1181,16 +1426,27 @@ fn describe(widget: &gtk::Widget) -> Option<Node> {
 /// The window as it is now: what [`restore`] rebuilds.
 fn snapshot(window: &adw::ApplicationWindow, tabs: &adw::TabView) -> SavedWindow {
     let pages: Vec<adw::TabPage> = (0..tabs.n_pages()).map(|index| tabs.nth_page(index)).collect();
+    // What each pane shows is kept beside the layout, unless that is turned off. The texts of
+    // the window remembered before go first.
+    layout::clear_texts();
+    let keep = current_settings().restore_scrollback;
+    let mut kept = 0;
+    let mut keep_text = |pane: &TerminalView| {
+        let shown = pane.text_snapshot(usize::MAX).filter(|_| keep)?;
+        kept += 1;
+        layout::save_text(&format!("pane-{kept}"), shown.rows, shown.cols, &shown.bytes)
+    };
     let saved = pages
         .iter()
         .filter_map(|page| {
             let root = pane_root(page)?;
-            // A tab that shows a tmux window is tmux's to remember, not ours.
-            if panes::terminals(&root).iter().any(crate::tmux::owns) {
+            // A tab that shows a tmux window is tmux's to remember, not ours; a session kept
+            // on a host is the host's.
+            if panes::terminals(&root).iter().any(|pane| crate::tmux::owns(pane) || crate::remote::owns(pane)) {
                 return None;
             }
             let name = TAB_NAMES.with_borrow(|names| names.get(&tab_id(&root)).cloned());
-            Some(SavedTab { name, panes: describe(&root.child()?)? })
+            Some(SavedTab { name, panes: describe(&root.child()?, &mut keep_text)? })
         })
         .collect();
     SavedWindow {
@@ -1206,7 +1462,7 @@ fn snapshot(window: &adw::ApplicationWindow, tabs: &adw::TabView) -> SavedWindow
 /// Returns the tree and its first pane; `None` if not even one pane could be started.
 fn rebuild(tabs: &adw::TabView, settings: &Settings, node: &Node) -> Option<(gtk::Widget, TerminalView)> {
     match node {
-        Node::Pane { profile, cwd, session } => {
+        Node::Pane { profile, cwd, session, text } => {
             // A profile that is gone gives way to the default; a directory that is gone to the
             // profile's own.
             let profile = settings.profiles.iter().find(|p| p.name == *profile).unwrap_or(settings.default_profile());
@@ -1218,6 +1474,11 @@ fn rebuild(tabs: &adw::TabView, settings: &Settings, node: &Node) -> Option<(gtk
             }
             let cwd = cwd.clone().filter(|dir| dir.is_dir());
             let pane = new_terminal(tabs, &command_for(profile, cwd), &options_for(settings, profile))?;
+            // What the pane showed when the window was closed, above the new program's prompt.
+            let shown = text.as_deref().filter(|_| settings.restore_scrollback).and_then(layout::load_text);
+            if let Some((rows, cols, bytes)) = shown {
+                pane.show_restored(rows, cols, &bytes, "restored: what this pane showed when its window was closed; its programs are not running");
+            }
             Some((pane.clone().upcast(), pane))
         }
         Node::Split { down, fraction, first, second } => {
@@ -1269,6 +1530,12 @@ fn restore(tabs: &adw::TabView, settings: &Settings, saved: &SavedWindow) -> boo
 /// Open a tab running a profile, in the directory of the pane the user is in.
 fn add_profile_tab(tabs: &adw::TabView, settings: &Settings, profile: &Profile) {
     let cwd = active_pane(tabs).and_then(|pane| pane.working_directory());
+    if crate::tmux::opens_in_session(settings, profile) {
+        return crate::tmux::open_in_session(tabs, settings, profile, cwd);
+    }
+    if crate::remote::opens_in_sessions(profile) {
+        return crate::remote::open_in_sessions(tabs, profile);
+    }
     // A host's tab is named by the host until the shell there sets a title.
     let title = profile.ssh.as_ref().map(|host| host.name.as_str());
     open_tab(tabs, &command_for(profile, cwd), &options_for(settings, profile), title, false);
@@ -1491,6 +1758,7 @@ fn toggle_agent_pane(ctx: &Ctx) {
     if let Some(pane) = agent_pane(&page) {
         let show = !pane.is_visible();
         pane.set_visible(show);
+        mark_agent_panes(&ctx.tabs);
         // The helper keeps track of whether its pane shows: an answer that arrives while it is
         // hidden is announced in the status bar instead.
         let (tab, window) = (tab_id(&root).to_string(), window_id(&ctx.tabs).to_string());
@@ -1597,6 +1865,7 @@ fn start_agent_pane(tabs: &adw::TabView, toasts: &adw::ToastOverlay, page: &adw:
     container.set_resize_end_child(before);
     container.set_shrink_end_child(false);
     panes::focus_later(&pane);
+    mark_agent_panes(tabs);
 }
 
 /// Move the keyboard between the agent pane and the terminal; open the agent pane if it is not showing.
@@ -1682,7 +1951,80 @@ fn carry_out(ctx: &Ctx, action: Action) -> bool {
     let current = current_settings();
     let (tabs, settings) = (&ctx.tabs, &current);
     let pane = active_pane(tabs);
+    // Moving among the panes, or resizing one, is done in the tab's real layout: a zoomed
+    // pane goes back to its place first.
+    if matches!(action, Action::MoveFocus(_) | Action::ResizePane(_) | Action::SwapPane(_))
+        && let Some(root) = pane.as_ref().and_then(panes::root_of)
+    {
+        panes::unzoom(&root);
+    }
     match action {
+        // What is typed in one pane of the tab goes to all of them, until asked for again.
+        Action::ToggleBroadcastInput => {
+            let Some(root) = pane.as_ref().and_then(panes::root_of) else { return false };
+            let tab = tab_id(&root);
+            let on = BROADCASTING.with_borrow_mut(|tabs| if tabs.remove(&tab) { false } else { tabs.insert(tab) });
+            mark_agent_panes(tabs);
+            let panes = panes::terminals(&root).len();
+            let said = match (on, panes) {
+                (true, 1) => "Broadcast input is on for this tab: what you type will go to every pane it gets".to_string(),
+                (true, _) => format!("Broadcast input is on: what you type goes to all {panes} panes of this tab"),
+                (false, _) => "Broadcast input is off".to_string(),
+            };
+            toast(&ctx.toasts, &said, 4);
+        }
+        Action::SendInput(index) => {
+            let (Some(pane), Some(snippet)) = (pane.as_ref(), settings.key_bindings.snippets().get(usize::from(index))) else { return false };
+            // (With broadcast input on it goes where typing goes: the pane reports it as typed.)
+            pane.send_text(&snippet.input);
+        }
+        Action::SwapPane(side) => {
+            let Some(pane) = pane.as_ref().filter(|pane| !crate::tmux::owns(pane)) else { return false };
+            let Some(other) = panes::neighbour(pane, direction(side)) else { return false };
+            panes::swap(pane, &other);
+            panes::focus_later(pane);
+        }
+        // The pane leaves its tab with its program running and becomes a tab.
+        Action::MovePaneToNewTab => {
+            let Some(pane) = pane.as_ref().filter(|pane| !crate::tmux::owns(pane)) else { return false };
+            if panes::root_of(pane).is_none_or(|root| panes::terminals(&root).len() < 2) {
+                return false;
+            }
+            take_out(tabs, pane);
+            add_page(tabs, pane.upcast_ref(), pane, None, false);
+            show_title(tabs, pane);
+        }
+        Action::ToggleSplitOrientation => {
+            let Some(pane) = pane.as_ref().filter(|pane| !crate::tmux::owns(pane)) else { return false };
+            panes::turn_split(pane);
+        }
+        Action::MoveTab(forward) => {
+            let Some(page) = tabs.selected_page() else { return false };
+            let moved = if forward { tabs.reorder_forward(&page) } else { tabs.reorder_backward(&page) };
+            if !moved {
+                return false;
+            }
+        }
+        // Each tab closes as it would by itself: a session's tab only leaves the session, a
+        // tab kept running goes to the background.
+        Action::CloseOtherTabs => {
+            let Some(page) = tabs.selected_page() else { return false };
+            tabs.close_other_pages(&page);
+        }
+        Action::CloseTabsAfter => {
+            let Some(page) = tabs.selected_page() else { return false };
+            tabs.close_pages_after(&page);
+        }
+        Action::TogglePaneZoom => {
+            let Some(pane) = pane.as_ref().filter(|pane| !crate::tmux::owns(pane)) else { return false };
+            let Some(root) = panes::root_of(pane) else { return false };
+            if panes::is_zoomed(&root) {
+                panes::unzoom(&root);
+            } else {
+                panes::zoom(pane);
+            }
+            panes::focus_later(pane);
+        }
         // From a tab that shows a tmux session, the new tab is a new window of that session:
         // a tab opened there is meant to live where its neighbours do. A profile named
         // outright (the new-tab menu, Ctrl+Shift+1…) still opens a tab of the terminal's own.
@@ -1691,6 +2033,14 @@ fn carry_out(ctx: &Ctx, action: Action) -> bool {
         }
         // From a pane on an SSH host, likewise: the new tab is on that host. The new-tab
         // menu and Ctrl+Shift+1… are the way to a tab of another profile.
+        // Beside a shell kept on a host, the new one is kept there too.
+        Action::NewTab(None) | Action::DuplicateTab if pane.as_ref().is_some_and(crate::remote::owns) => {
+            crate::remote::open_another(tabs, settings, pane.as_ref().expect("checked"), None);
+        }
+        Action::SplitPane(side) if pane.as_ref().is_some_and(crate::remote::owns) => {
+            let how = if side == Side::Down { Split::Down } else { Split::Right };
+            crate::remote::open_another(tabs, settings, pane.as_ref().expect("checked"), Some(how));
+        }
         Action::NewTab(None) | Action::DuplicateTab if pane.as_ref().is_some_and(|pane| host_profile_of(settings, pane).is_some()) => {
             let pane = pane.as_ref().expect("checked");
             let profile = host_profile_of(settings, pane).expect("checked");
@@ -1707,6 +2057,11 @@ fn carry_out(ctx: &Ctx, action: Action) -> bool {
         Action::NewWindow => {
             if let Some(app) = ctx.app.upgrade() {
                 open(&app, settings, None);
+            }
+        }
+        Action::QuakeMode => {
+            if let Some(app) = ctx.app.upgrade() {
+                toggle_quake(&app, settings, None);
             }
         }
         Action::NextTab => select_relative(tabs, 1),
@@ -1729,6 +2084,7 @@ fn carry_out(ctx: &Ctx, action: Action) -> bool {
         }
         Action::AttachTmux => crate::tmux::attach(tabs, settings),
         Action::AttachTmuxOnHost => crate::tmux::attach_on_host(tabs, settings, pane.as_ref()),
+        Action::AttachSessionsOnHost => crate::remote::attach_on_host(tabs, settings, pane.as_ref()),
         Action::AttachScreen => crate::screen::attach(tabs, settings),
         Action::ClosePane => match pane {
             Some(pane) => close_pane(tabs, &pane),
@@ -1754,6 +2110,11 @@ fn carry_out(ctx: &Ctx, action: Action) -> bool {
         Action::ToggleFullscreen => {
             if let Some(window) = ctx.window.upgrade() {
                 window.set_fullscreened(!window.is_fullscreen());
+            }
+        }
+        Action::ToggleFocusMode => {
+            if let Some(window) = ctx.window.upgrade() {
+                set_focus_mode(&window, !focus_mode(&window));
             }
         }
         Action::CommandPalette => {
@@ -1802,12 +2163,14 @@ fn carry_out(ctx: &Ctx, action: Action) -> bool {
             refresh_sidebar(tabs);
             if show {
                 sidebar::refresh_background(&ctx.sidebar, background_sessions());
+                refresh_recent_sessions(&ctx.sidebar);
             }
         }
         // The rest act on the active terminal.
         _ => {
             let Some(pane) = pane else { return false };
             match action {
+                Action::ToggleMarkMode => pane.toggle_mark_mode(),
                 Action::Copy => pane.copy_selection(),
                 Action::Paste => pane.paste_clipboard(),
                 Action::ScrollUp => pane.scroll_lines(1),
@@ -1857,12 +2220,17 @@ fn main_menu() -> gio::Menu {
     item(&windows, "Command Palette", Action::CommandPalette);
     item(&windows, "Sidebar", Action::ToggleSidebar);
     item(&windows, "Full Screen", Action::ToggleFullscreen);
+    item(&windows, "Focus Mode", Action::ToggleFocusMode);
+    item(&windows, "Zoom Pane", Action::TogglePaneZoom);
+    item(&windows, "Broadcast Input", Action::ToggleBroadcastInput);
+    item(&windows, "Quake Window", Action::QuakeMode);
     menu.append_section(None, &windows);
     let sessions = gio::Menu::new();
     item(&sessions, "Keep Tab Running in the Background", Action::ToggleKeepRunning);
     item(&sessions, "Close Background Tabs", Action::CloseBackgroundTabs);
     item(&sessions, "Attach to tmux", Action::AttachTmux);
     item(&sessions, "Attach to tmux on This Host", Action::AttachTmuxOnHost);
+    item(&sessions, "Attach to Kept Sessions on This Host", Action::AttachSessionsOnHost);
     item(&sessions, "Attach to screen", Action::AttachScreen);
     menu.append_section(None, &sessions);
     let settings = gio::Menu::new();
@@ -1886,6 +2254,50 @@ fn profile_menu(settings: &Settings) -> gio::Menu {
 /// Open a window. Its first tab runs `command` if given (from the command line), else the
 /// default profile.
 pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Command>) {
+    open_window(app, settings, command, false);
+}
+
+thread_local! {
+    /// The quake window of this process, if it has one.
+    static QUAKE: RefCell<glib::WeakRef<adw::ApplicationWindow>> = RefCell::new(glib::WeakRef::new());
+}
+
+/// How much of the screen's height the quake window takes when it opens.
+const QUAKE_HEIGHT: f64 = 0.5;
+
+/// The quake window, while there is one.
+pub(crate) fn quake_window() -> Option<adw::ApplicationWindow> {
+    QUAKE.with_borrow(|quake| quake.upgrade())
+}
+
+/// Show the quake window, or hide it when it is the window in front: a terminal as wide as
+/// the screen and half as high, without a title bar, that stays open (with what runs in it)
+/// while it is out of view. `token` is the desktop's leave to come to the front, when the
+/// request came from a shortcut of the desktop's. Says what was done.
+///
+/// Where the window appears is the desktop's decision: on Wayland a program cannot place its
+/// own windows.
+pub(crate) fn toggle_quake(app: &adw::Application, settings: &Rc<Settings>, token: Option<&str>) -> &'static str {
+    let Some(window) = quake_window() else {
+        open_window(app, settings, None, true);
+        return "opened";
+    };
+    if window.is_visible() && window.is_active() {
+        window.set_visible(false);
+        return "hidden";
+    }
+    if let Some(token) = token {
+        window.set_startup_id(token);
+    }
+    window.present();
+    let tabs = windows().into_iter().find(|handle| handle.window == window).map(|handle| handle.tabs);
+    if let Some(pane) = tabs.as_ref().and_then(active_pane) {
+        panes::focus_later(&pane);
+    }
+    "shown"
+}
+
+fn open_window(app: &adw::Application, settings: &Rc<Settings>, command: Option<Command>, quake: bool) {
     // The first window brings the settings read at start; later ones use what is in force.
     SETTINGS.with_borrow_mut(|current| {
         if current.is_none() {
@@ -2010,6 +2422,11 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
             tabs,
             move |id| open_background_session(&tabs, &id)
         ),
+        glib::clone!(
+            #[weak]
+            tabs,
+            move |id| open_recent_session(&tabs, &id)
+        ),
     );
     side.set_widget_name("st-sidebar");
     // Background sessions come and go with other windows: looked for every few seconds while
@@ -2024,6 +2441,11 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
             move || {
                 if side.is_visible() {
                     sidebar::refresh_background(&side, background_sessions());
+                    // The agent's sessions cost a run of its helper: asked for less often.
+                    let turn = RECENT_TURN.replace(RECENT_TURN.get().wrapping_add(1));
+                    if turn.is_multiple_of(RECENT_EVERY) {
+                        refresh_recent_sessions(&side);
+                    }
                 }
                 glib::ControlFlow::Continue
             }
@@ -2068,6 +2490,18 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
     // Added to GTK's own classes, not in their place: without `background` the window paints
     // no background of its own, and the desktop shows through wherever nothing else is drawn.
     window.add_css_class("smarterterm");
+    if quake {
+        QUAKE.with_borrow(|slot| slot.set(Some(&window)));
+        window.add_css_class("quake");
+        // Across the screen, and no title bar: the tab strip shows once there are two tabs.
+        let monitor = gdk::Display::default().and_then(|display| display.monitors().item(0)).and_downcast::<gdk::Monitor>();
+        if let Some(area) = monitor.map(|monitor| monitor.geometry()) {
+            window.set_default_size(area.width(), ((area.height() as f64 * QUAKE_HEIGHT) as i32).max(200));
+        }
+        if !settings.tabs_in_titlebar && let Some(header) = top_bars.first() {
+            header.set_visible(false);
+        }
+    }
     if settings.tabs_in_titlebar {
         window.add_css_class("tabs-in-titlebar");
     }
@@ -2128,6 +2562,8 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         crate::kept::unmark(closed);
         crate::control::emit("tab_closed", json!({ "tab_id": closed.to_string(), "window_id": window_id(tabs).to_string() }));
         GIVEN_TITLES.with_borrow_mut(|titles| titles.remove(&closed));
+        BROADCASTING.with_borrow_mut(|tabs| tabs.remove(&closed));
+        TASK_TABS.with_borrow_mut(|tabs| tabs.remove(&closed));
         TAB_NAMES.with_borrow_mut(|names| names.remove(&closed));
         FIX_STATES.with_borrow_mut(|states| states.remove(&closed));
         AGENTS.with_borrow_mut(|agents| agents.remove(&closed));
@@ -2217,8 +2653,10 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
                 }
             }
             // Remember the window before its programs go, if the settings ask for that.
+            // (Not the quake window: it is not what "the last window" means.)
             if current_settings().restore_layout
                 && let Some(window) = window.downcast_ref::<adw::ApplicationWindow>()
+                && quake_window().as_ref() != Some(window)
             {
                 layout::save(&snapshot(window, &tabs));
             }
@@ -2402,7 +2840,7 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
 
     let profile = settings.default_profile();
     // A window asked to run nothing in particular can open as the last one was left.
-    let saved = (command.is_none() && settings.restore_layout).then(layout::load).flatten();
+    let saved = (command.is_none() && settings.restore_layout && !quake).then(layout::load).flatten();
     let restored = saved.as_ref().is_some_and(|saved| {
         window.set_default_size(saved.width.clamp(300, 8000), saved.height.clamp(200, 8000));
         if saved.sidebar {
@@ -2411,9 +2849,17 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         }
         restore(&tabs, settings, saved)
     });
+    // A default profile that opens in its tmux session does so in a new window too, unless
+    // the session is already shown: this window then gets a plain shell on the host.
+    let in_session = command.is_none() && !restored && crate::tmux::opens_in_session(settings, profile) && !crate::tmux::session_known(profile);
     let command = command.map(with_control_socket).unwrap_or_else(|| command_for(profile, None));
+    if in_session {
+        crate::tmux::open_in_session(&tabs, settings, profile, None);
+    }
     if restored {
         refresh_sidebar(&tabs);
+    } else if in_session && tabs.n_pages() > 0 {
+        // The connection's tab is there; the session's tabs follow.
     } else if open_tab(&tabs, &command, &options_for(settings, profile), None, false).is_none() {
         // The profile's program could not be started (the toast says why). A window with no
         // tab would be of no use: open a plain shell instead.
@@ -2421,8 +2867,77 @@ pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Com
         add_tab(&tabs, &with_control_socket(Command::new(shell)), &options_for(settings, profile));
     }
 
+    // How the window opens: the size asked for in cells (`initialCols`, `initialRows`), unless
+    // it is the quake window or one opened as the last was left, and the launch mode.
+    if let (Some((cols, rows)), false, false) = (settings.initial_size, restored, quake)
+        && let Some(pane) = active_pane(&tabs)
+    {
+        // The window's natural size is that of a terminal of the natural grid with everything
+        // round it; the difference in cells is added to that.
+        let (cell_width, cell_height) = pane.cell_size();
+        let (natural_cols, natural_rows) = st_gtk::NATURAL_GRID;
+        let width = window.measure(gtk::Orientation::Horizontal, -1).1 as f32 + (f32::from(cols) - natural_cols as f32) * cell_width;
+        // (In focus mode the title bar and the tabs are not there to make room for.)
+        let hidden_bars: i32 = if settings.launch_mode.focus() {
+            top_bars.iter().filter(|bar| bar.is_visible()).map(|bar| bar.measure(gtk::Orientation::Vertical, -1).1).sum()
+        } else {
+            0
+        };
+        let height = (window.measure(gtk::Orientation::Vertical, -1).1 - hidden_bars) as f32 + (f32::from(rows) - natural_rows as f32) * cell_height;
+        window.set_default_size((width.ceil() as i32).max(200), (height.ceil() as i32).max(120));
+        // That is an estimate made before anything is laid out. Once the pane has its real
+        // size, what is missing or too much is made up for (not in a window that fills the
+        // screen: its size is the screen's).
+        glib::timeout_add_local_once(
+            std::time::Duration::from_millis(250),
+            glib::clone!(
+                #[weak]
+                window,
+                #[weak]
+                pane,
+                move || {
+                    let (has_rows, has_cols) = pane.grid();
+                    let (more_cols, more_rows) = (i32::from(cols) - has_cols as i32, i32::from(rows) - has_rows as i32);
+                    if (more_cols, more_rows) == (0, 0) || window.is_maximized() || window.is_fullscreen() {
+                        return;
+                    }
+                    let (cell_width, cell_height) = pane.cell_size();
+                    // From the size that was asked for, which is not always the size the
+                    // window says it has (its own border may be counted in one and not the other).
+                    let (asked_width, asked_height) = window.default_size();
+                    let width = asked_width + (more_cols as f32 * cell_width).round() as i32;
+                    let height = asked_height + (more_rows as f32 * cell_height).round() as i32;
+                    window.set_default_size(width.max(200), height.max(120));
+                }
+            ),
+        );
+    }
+    if !quake {
+        if settings.launch_mode.maximized() {
+            window.maximize();
+        }
+        if settings.launch_mode == st_settings::LaunchMode::Fullscreen {
+            window.fullscreen();
+        }
+        if settings.launch_mode.focus() {
+            set_focus_mode(&window, true);
+        }
+    }
+
     show_warnings(&toasts, settings);
     window.present();
+}
+
+/// Focus mode: the title bar and the tab strip out of the way, or back.
+fn set_focus_mode(window: &adw::ApplicationWindow, on: bool) {
+    if let Some(layout) = window.content().and_downcast::<adw::ToolbarView>() {
+        layout.set_reveal_top_bars(!on);
+    }
+}
+
+/// Whether the window is in focus mode.
+pub(crate) fn focus_mode(window: &adw::ApplicationWindow) -> bool {
+    window.content().and_downcast::<adw::ToolbarView>().is_some_and(|layout| !layout.reveals_top_bars())
 }
 
 #[cfg(test)]

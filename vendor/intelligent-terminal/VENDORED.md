@@ -73,6 +73,12 @@ Why it is here, and what was measured before deciding: `docs/research/spike-b-wt
    `cfg(not(windows))`) runs `copilot login --device-code`: Copilot CLI 1.0.117 signs in through the
    browser on a Linux desktop and prints no code, and the sign-in screen waits for its
    "enter code" line. A test of the first (`opencode_is_found_by_its_plain_name_outside_windows`).
+11. An image pasted into the chat with Alt+V (2026-11-29): `src/clipboard_image.rs`
+   (`read_clipboard_image_through_host`, `cfg(not(windows))`). Upstream opens the Windows
+   clipboard itself; off Windows the function returned nothing. The helper now asks the terminal
+   through its command-line tool (`"$WT_WTCLI_PATH" --json clipboard-image`, our `stctl`), which
+   answers with a file: an image file that was copied, or a PNG the terminal wrote for a copied
+   picture (removed once read). The rest (`image_from_path`, the attachment) is upstream's.
 
 ## Building and testing
 

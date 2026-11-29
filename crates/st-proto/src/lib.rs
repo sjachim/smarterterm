@@ -95,19 +95,28 @@ pub fn find_socket() -> Result<PathBuf, String> {
     if let Some(path) = std::env::var_os(SOCKET_ENV).filter(|p| !p.is_empty()) {
         return Ok(PathBuf::from(path));
     }
-    let dir = socket_dir().ok_or("XDG_RUNTIME_DIR is not set, so there is nowhere to look for smarterterm")?;
-    let mut sockets: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .map_err(|_| "smarterterm is not running".to_string())?
-        .filter_map(|entry| Some(entry.ok()?.path()))
-        .filter(|path| path.extension().is_some_and(|ext| ext == "sock"))
-        // A socket file can outlive a smarterterm that crashed; only count live ones.
-        .filter(|path| UnixStream::connect(path).is_ok())
-        .collect();
+    socket_dir().ok_or("XDG_RUNTIME_DIR is not set, so there is nowhere to look for smarterterm")?;
+    let mut sockets = live_sockets();
     match sockets.len() {
         0 => Err("smarterterm is not running".into()),
         1 => Ok(sockets.remove(0)),
         n => Err(format!("{n} smarterterms are running; set {SOCKET_ENV} to the socket of the one you mean")),
     }
+}
+
+/// The sockets of the smarterterms that are running, in the order of their names.
+pub fn live_sockets() -> Vec<PathBuf> {
+    let Some(dir) = socket_dir() else { return Vec::new() };
+    let mut sockets: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "sock"))
+        // A socket file can outlive a smarterterm that crashed; only count live ones.
+        .filter(|path| UnixStream::connect(path).is_ok())
+        .collect();
+    sockets.sort();
+    sockets
 }
 
 /// Send one request and wait for its answer.
