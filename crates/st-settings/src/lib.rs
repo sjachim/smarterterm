@@ -445,6 +445,12 @@ pub struct Settings {
     /// `startupActions`: what the first window opens with instead of one tab of the default
     /// profile (see [`startup`]).
     pub startup_actions: Vec<startup::StartupAction>,
+    /// `quakeHeightPercent` (our own setting): how much of the screen's height the quake
+    /// window takes when it opens, from 10 to 100. 50 unless told otherwise.
+    pub quake_height_percent: u8,
+    /// `quakeHideOnFocusLoss` (our own setting): the quake window goes out of view when
+    /// another window gets the keyboard. Off unless turned on.
+    pub quake_hide_on_focus_loss: bool,
     /// `launchMode`: how a window opens, as in Windows Terminal.
     pub launch_mode: LaunchMode,
     /// `initialCols` and `initialRows`: the size of a new window's first pane, in cells.
@@ -486,6 +492,8 @@ struct RawSettings {
     tmux_control_mode: Option<bool>,
     show_tabs_in_titlebar: Option<bool>,
     launch_mode: Option<serde_json::Value>,
+    quake_height_percent: Option<serde_json::Value>,
+    quake_hide_on_focus_loss: Option<bool>,
     startup_actions: Option<String>,
     copy_formatting: Option<serde_json::Value>,
     initial_cols: Option<serde_json::Value>,
@@ -1197,11 +1205,22 @@ impl Settings {
             },
         };
         let (cols, rows) = (cells("initialCols", &raw.initial_cols, 1000), cells("initialRows", &raw.initial_rows, 500));
+        let quake_height_percent = match &raw.quake_height_percent {
+            None => 50,
+            Some(value) => match value.as_u64().filter(|percent| (10..=100).contains(percent)) {
+                Some(percent) => percent as u8,
+                None => {
+                    warnings.push(format!("\"quakeHeightPercent\": {value} is not a number from 10 to 100"));
+                    50
+                }
+            },
+        };
+        let quake_hide_on_focus_loss = raw.quake_hide_on_focus_loss.unwrap_or(false);
         let initial_size = (cols.is_some() || rows.is_some()).then(|| (cols.unwrap_or(DEFAULT_INITIAL_SIZE.0), rows.unwrap_or(DEFAULT_INITIAL_SIZE.1)));
         let restore_layout = restore_layout || keep_running;
 
         let restore_scrollback = raw.restore_scrollback.unwrap_or(true);
-        Settings { profiles, hidden_profiles, default_profile, schemes, key_bindings, agent, restore_layout, restore_scrollback, keep_running, tmux_control_mode, tabs_in_titlebar, launch_mode, initial_size, copy_formatting, startup_actions, warnings, unparsed, file: None }
+        Settings { profiles, hidden_profiles, default_profile, schemes, key_bindings, agent, restore_layout, restore_scrollback, keep_running, tmux_control_mode, tabs_in_titlebar, launch_mode, initial_size, copy_formatting, startup_actions, quake_height_percent, quake_hide_on_focus_loss, warnings, unparsed, file: None }
     }
 
     pub fn default_profile(&self) -> &Profile {
@@ -1608,6 +1627,11 @@ mod tests {
         assert!(!parse("").tabs_in_titlebar && parse(r#"{ "showTabsInTitlebar": true }"#).tabs_in_titlebar);
         assert!(!parse("").copy_formatting && parse(r#"{ "copyFormatting": true }"#).copy_formatting && parse(r#"{ "copyFormatting": "html" }"#).copy_formatting);
         assert!(!parse(r#"{ "copyFormatting": "none" }"#).copy_formatting && parse(r#"{ "copyFormatting": "rtf" }"#).warnings.len() == 1);
+        // The quake window's height and manners.
+        assert_eq!((parse("").quake_height_percent, parse("").quake_hide_on_focus_loss), (50, false));
+        let quake = parse(r#"{ "quakeHeightPercent": 35, "quakeHideOnFocusLoss": true }"#);
+        assert_eq!((quake.quake_height_percent, quake.quake_hide_on_focus_loss), (35, true));
+        assert_eq!((parse(r#"{ "quakeHeightPercent": 5 }"#).quake_height_percent, parse(r#"{ "quakeHeightPercent": 5 }"#).warnings.len()), (50, 1));
         // What the first window opens with.
         assert!(parse("").startup_actions.is_empty());
         assert_eq!(parse(r#"{ "startupActions": "new-tab ; split-pane -H" }"#).startup_actions.len(), 2);

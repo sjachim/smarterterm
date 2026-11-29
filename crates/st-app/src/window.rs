@@ -1184,6 +1184,18 @@ pub(crate) fn sidebar_of(tabs: &adw::TabView) -> Option<gtk::Box> {
 }
 
 thread_local! {
+    /// The commands last offered as suggestions: [`Action::SendInput`] from [`SUGGESTED_FROM`]
+    /// up names one by its place here.
+    static SUGGESTED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Where the places of suggested commands start among the texts `Action::SendInput` can
+/// name; below it are the places of the settings' own texts.
+const SUGGESTED_FROM: u16 = 0x8000;
+/// How many commands the suggestions go back.
+const MOST_SUGGESTIONS: usize = 50;
+
+thread_local! {
     /// The tabs in which what is typed in one pane goes to all of them ("broadcast input").
     static BROADCASTING: RefCell<std::collections::HashSet<u32>> = RefCell::new(std::collections::HashSet::new());
 }
@@ -1974,10 +1986,38 @@ fn carry_out(ctx: &Ctx, action: Action) -> bool {
             };
             toast(&ctx.toasts, &said, 4);
         }
+        // One of the suggestions: a command run before, typed again for the user to send or change.
+        Action::SendInput(index) if index >= SUGGESTED_FROM => {
+            let text = SUGGESTED.with_borrow(|suggested| suggested.get(usize::from(index - SUGGESTED_FROM)).cloned());
+            let (Some(pane), Some(text)) = (pane.as_ref(), text) else { return false };
+            pane.send_text(&text);
+        }
         Action::SendInput(index) => {
             let (Some(pane), Some(snippet)) = (pane.as_ref(), settings.key_bindings.snippets().get(usize::from(index))) else { return false };
             // (With broadcast input on it goes where typing goes: the pane reports it as typed.)
             pane.send_text(&snippet.input);
+        }
+        // What could be typed next: the pane's own commands, the latest first, then the texts
+        // written down in the settings. One chosen is typed, not sent.
+        Action::ShowSuggestions => {
+            let Some(pane) = pane.as_ref() else { return false };
+            let commands = pane.recent_commands(MOST_SUGGESTIONS);
+            let mut rows: Vec<(Action, String, String)> = commands
+                .iter()
+                .enumerate()
+                .map(|(at, command)| (Action::SendInput(SUGGESTED_FROM + at as u16), command.lines().next().unwrap_or_default().to_string(), "ran here".to_string()))
+                .collect();
+            rows.extend(settings.key_bindings.snippets().iter().enumerate().filter_map(|(at, snippet)| {
+                let action = Action::SendInput(u16::try_from(at).ok()?);
+                let key = settings.key_bindings.chord_for(&action).map(KeyChord::label).unwrap_or_else(|| "text".into());
+                Some((action, snippet.name.clone(), key))
+            }));
+            if rows.is_empty() {
+                toast(&ctx.toasts, "Nothing to suggest yet: no command has been run in this pane that its shell told the terminal of", 6);
+                return true;
+            }
+            SUGGESTED.replace(commands);
+            ctx.palette.open_with(rows, "Type to narrow down what to type");
         }
         Action::SwapPane(side) => {
             let Some(pane) = pane.as_ref().filter(|pane| !crate::tmux::owns(pane)) else { return false };
@@ -2343,9 +2383,6 @@ thread_local! {
     static QUAKE: RefCell<glib::WeakRef<adw::ApplicationWindow>> = RefCell::new(glib::WeakRef::new());
 }
 
-/// How much of the screen's height the quake window takes when it opens.
-const QUAKE_HEIGHT: f64 = 0.5;
-
 /// The quake window, while there is one.
 pub(crate) fn quake_window() -> Option<adw::ApplicationWindow> {
     QUAKE.with_borrow(|quake| quake.upgrade())
@@ -2501,6 +2538,15 @@ fn open_window(
     // At the right: which agent this tab talks to.
     status.append(&gtk::Box::builder().hexpand(true).build());
     status.append(&gtk::Label::builder().name("st-agent-label").css_classes(["dim-label"]).build());
+    // And, as in upstream's status bar, a way to the agent's sessions.
+    let sessions_button = gtk::Button::builder()
+        .icon_name("view-list-symbolic")
+        .tooltip_text("The agent's sessions (Ctrl+Shift+/)")
+        .name("st-sessions-button")
+        .css_classes(["flat"])
+        .focus_on_click(false)
+        .build();
+    status.append(&sessions_button);
 
     // The sidebar, when shown, lists the tabs at the left and the tab strip goes away.
     let side = sidebar::build(
@@ -2584,11 +2630,19 @@ fn open_window(
         // Across the screen, and no title bar: the tab strip shows once there are two tabs.
         let monitor = gdk::Display::default().and_then(|display| display.monitors().item(0)).and_downcast::<gdk::Monitor>();
         if let Some(area) = monitor.map(|monitor| monitor.geometry()) {
-            window.set_default_size(area.width(), ((area.height() as f64 * QUAKE_HEIGHT) as i32).max(200));
+            let share = f64::from(settings.quake_height_percent) / 100.0;
+            window.set_default_size(area.width(), ((area.height() as f64 * share) as i32).max(200));
         }
         if !settings.tabs_in_titlebar && let Some(header) = top_bars.first() {
             header.set_visible(false);
         }
+        // With `quakeHideOnFocusLoss`, it goes out of view when another window gets the
+        // keyboard (the setting is looked at each time: it can change while the window lives).
+        window.connect_is_active_notify(|window| {
+            if !window.is_active() && window.is_visible() && current_settings().quake_hide_on_focus_loss {
+                window.set_visible(false);
+            }
+        });
     }
     if settings.tabs_in_titlebar {
         window.add_css_class("tabs-in-titlebar");
@@ -2867,6 +2921,13 @@ fn open_window(
         #[weak]
         ctx,
         move |_| toggle_agent_pane(&ctx)
+    ));
+    sessions_button.connect_clicked(glib::clone!(
+        #[weak]
+        ctx,
+        move |_| {
+            run(&ctx, Action::ToggleAgentSessions);
+        }
     ));
     pill.connect_clicked(glib::clone!(
         #[weak]

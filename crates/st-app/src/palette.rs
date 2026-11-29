@@ -8,6 +8,9 @@ use gtk::{gdk, glib};
 
 use st_settings::{Action, Settings};
 
+/// What the empty text field says while the commands are listed.
+const COMMANDS_HINT: &str = "Type a command, or ? and a task for the agent";
+
 /// Rows shown at once before the list scrolls.
 const VISIBLE_ROWS: i32 = 10;
 
@@ -21,6 +24,9 @@ pub struct CommandPalette {
     list: gtk::ListBox,
     /// Every action on offer, with its title and the label of its key.
     entries: RefCell<Vec<(Action, String, String)>>,
+    /// What is on offer instead while the box is open as a list of something else (the
+    /// suggestions): the same three things for each row. `None` for the commands.
+    other: RefCell<Option<Vec<(Action, String, String)>>>,
     /// The actions behind the rows currently listed, in row order.
     listed: RefCell<Vec<Action>>,
     on_run: RefCell<Option<RunCallback>>,
@@ -65,7 +71,7 @@ impl CommandPalette {
     pub fn new(settings: &Settings) -> Rc<Self> {
         let entries = RefCell::new(Self::entries_for(settings));
 
-        let entry = gtk::Entry::builder().placeholder_text("Type a command, or ? and a task for the agent").build();
+        let entry = gtk::Entry::builder().placeholder_text(COMMANDS_HINT).build();
         let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Browse).build();
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -91,6 +97,7 @@ impl CommandPalette {
             entry,
             list,
             entries,
+            other: RefCell::new(None),
             listed: RefCell::new(Vec::new()),
             on_run: RefCell::new(None),
             on_ask: RefCell::new(None),
@@ -186,10 +193,35 @@ impl CommandPalette {
     }
 
     pub fn open(&self) {
+        self.other.replace(None);
+        self.entry.set_placeholder_text(Some(COMMANDS_HINT));
         self.entry.set_text("");
         self.refill();
         self.root.set_visible(true);
         self.entry.grab_focus();
+    }
+
+    /// Open the box on a list of its own instead of the commands: rows of an action, a title
+    /// and a note at the right, in the order given, narrowed by what is typed as the commands
+    /// are. `hint` stands in the empty text field.
+    pub fn open_with(&self, rows: Vec<(Action, String, String)>, hint: &str) {
+        self.other.replace(Some(rows));
+        self.entry.set_placeholder_text(Some(hint));
+        self.entry.set_text("");
+        self.refill();
+        self.root.set_visible(true);
+        self.entry.grab_focus();
+        // Asked for from the commands, this opens as that list closes, and the keyboard is
+        // on its way back to the terminal: it is taken here again once it has got there.
+        let entry = self.entry.downgrade();
+        let root = self.root.downgrade();
+        glib::idle_add_local_once(move || {
+            if let (Some(entry), Some(root)) = (entry.upgrade(), root.upgrade())
+                && root.is_visible()
+            {
+                entry.grab_focus();
+            }
+        });
     }
 
     pub fn close(&self) {
@@ -207,8 +239,9 @@ impl CommandPalette {
         let query = self.entry.text();
         self.list.remove_all();
         let mut listed = Vec::new();
+        let other = self.other.borrow();
         // A task for the agent is not looked up among the commands: one row says what Enter does.
-        if task_of(&query).is_some() {
+        if other.is_none() && task_of(&query).is_some() {
             let row = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(12).build();
             row.append(&gtk::Label::builder().label("Hand this task to the agent, in a new tab").xalign(0.0).hexpand(true).build());
             row.append(&gtk::Label::builder().label("Enter").css_classes(["dim-label"]).build());
@@ -219,7 +252,8 @@ impl CommandPalette {
         }
         // The best answers first; among equals, the order the actions are listed in.
         let entries = self.entries.borrow();
-        let mut found: Vec<(u8, &(Action, String, String))> = entries.iter().filter_map(|entry| Some((rank(&entry.1, &query)?, entry))).collect();
+        let on_offer = other.as_ref().unwrap_or(&entries);
+        let mut found: Vec<(u8, &(Action, String, String))> = on_offer.iter().filter_map(|entry| Some((rank(&entry.1, &query)?, entry))).collect();
         found.sort_by_key(|(rank, _)| *rank);
         for (_, (action, title, key)) in found {
             let row = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).spacing(12).build();
@@ -249,7 +283,7 @@ impl CommandPalette {
 
     fn run_selected(&self) {
         let query = self.entry.text();
-        if let Some(task) = task_of(&query) {
+        if let Some(task) = task_of(&query).filter(|_| self.other.borrow().is_none()) {
             self.close();
             if let Some(f) = self.on_ask.borrow().as_ref() {
                 f(task);

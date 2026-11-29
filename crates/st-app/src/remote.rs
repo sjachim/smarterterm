@@ -131,6 +131,9 @@ fn connection_trouble(host: &str, complaint: &str) -> String {
     let last = complaint.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("the connection failed").trim();
     if last.contains("Permission denied") {
         format!("{host} wants a password or a key that was not offered. Open a pane on {host} first (its login is then shared), and try again.")
+    } else if last.contains("Host key verification failed") {
+        // Asked without a terminal, ssh cannot put its question about a host it has not met.
+        format!("{host} is new to ssh, or its key has changed: nothing was sent. Open a pane on {host} first and answer ssh there, then try again.")
     } else {
         format!("{host}: {last}")
     }
@@ -576,6 +579,7 @@ mod tests {
     #[test]
     fn a_login_that_was_refused_is_explained() {
         assert!(connection_trouble("box", "me@box: Permission denied (publickey,password).").contains("Open a pane on box first"));
+        assert!(connection_trouble("box", "No ED25519 host key is known for box and you have requested strict checking.\nHost key verification failed.\n").contains("answer ssh there"));
         assert_eq!(connection_trouble("box", "ssh: connect to host box port 22: No route to host\n"), "box: ssh: connect to host box port 22: No route to host");
     }
 }

@@ -66,6 +66,9 @@ pub enum Action {
     /// Select text with the keyboard: arrows move a mark from the cursor, Shift extends the
     /// selection, Enter copies it; or leave that mode.
     ToggleMarkMode,
+    /// List what could be typed next (the commands run in the pane before, the user's own
+    /// texts) for one to be chosen and typed (Windows Terminal's `showSuggestions`).
+    ShowSuggestions,
     /// Take the pane out of its tab and give it a tab of its own, with its program running.
     MovePaneToNewTab,
     /// Turn the split the pane is part of: side by side becomes one above the other, and back.
@@ -178,6 +181,7 @@ impl Action {
             Action::SwapPane(side) => format!("Terminal.SwapPane{}", side.capitalised()),
             Action::ToggleSplitOrientation => "Terminal.ToggleSplitOrientation".into(),
             Action::MovePaneToNewTab => "Terminal.MovePaneToNewTab".into(),
+            Action::ShowSuggestions => "Terminal.Suggestions".into(),
             Action::ToggleMarkMode => "Terminal.ToggleMarkMode".into(),
             Action::MoveTab(true) => "Terminal.MoveTabForward".into(),
             Action::MoveTab(false) => "Terminal.MoveTabBackward".into(),
@@ -276,6 +280,7 @@ impl Action {
             "ToggleFocusMode" => Action::ToggleFocusMode,
             "ToggleSplitOrientation" => Action::ToggleSplitOrientation,
             "MovePaneToNewTab" => Action::MovePaneToNewTab,
+            "Suggestions" => Action::ShowSuggestions,
             "ToggleMarkMode" => Action::ToggleMarkMode,
             "MoveTabForward" => Action::MoveTab(true),
             "MoveTabBackward" => Action::MoveTab(false),
@@ -352,6 +357,7 @@ impl Action {
             // which is the only place smarterterm moves one to.
             "movePane" | "movePaneToNewTab" => Action::MovePaneToNewTab,
             "markMode" => Action::ToggleMarkMode,
+            "showSuggestions" => Action::ShowSuggestions,
             "moveTab" => Action::MoveTab(text("direction") != Some("backward")),
             "closeOtherTabs" => Action::CloseOtherTabs,
             "closeTabsAfter" => Action::CloseTabsAfter,
@@ -438,6 +444,7 @@ impl Action {
             }),
             Action::ToggleSplitOrientation => "Turn the split: side by side or one above the other".into(),
             Action::MovePaneToNewTab => "Move the pane to a tab of its own".into(),
+            Action::ShowSuggestions => "Suggestions: commands run here before, and texts to type".into(),
             Action::ToggleMarkMode => "Mark mode: select text with the keyboard".into(),
             Action::MoveTab(true) => "Move the tab to the right".into(),
             Action::MoveTab(false) => "Move the tab to the left".into(),
@@ -557,6 +564,7 @@ impl Action {
         // palette offers the earlier one first, and "close" should not start with the action
         // that closes the most.
         actions.push(Action::ToggleMarkMode);
+        actions.push(Action::ShowSuggestions);
         for side in [Side::Left, Side::Right, Side::Up, Side::Down] {
             actions.push(Action::SwapPane(side));
         }
@@ -1114,6 +1122,7 @@ mod tests {
             Action::ToggleSplitOrientation,
             Action::MovePaneToNewTab,
             Action::ToggleMarkMode,
+            Action::ShowSuggestions,
             Action::MoveTab(true),
             Action::MoveTab(false),
             Action::CloseOtherTabs,

@@ -1466,6 +1466,25 @@ impl TerminalView {
         self.show_gone(&format!("process exited with code {code}"));
     }
 
+    /// The commands run in this pane that the terminal still knows of (the shell reports them:
+    /// shell integration), the latest first, each once, at most `most` of them.
+    pub fn recent_commands(&self, most: usize) -> Vec<String> {
+        self.with_emulator(|emulator| {
+            let mut commands: Vec<String> = Vec::new();
+            for row in emulator.prompts().into_iter().rev() {
+                let Some(command) = emulator.command_at(row).map(|block| block.command.trim().to_string()) else { continue };
+                if !command.is_empty() && !commands.contains(&command) {
+                    commands.push(command);
+                    if commands.len() >= most {
+                        break;
+                    }
+                }
+            }
+            commands
+        })
+        .unwrap_or_default()
+    }
+
     /// Whether the keyboard is selecting text ([`toggle_mark_mode`](Self::toggle_mark_mode)).
     pub fn mark_mode(&self) -> bool {
         self.imp().mark.get().is_some()

@@ -30,7 +30,7 @@ itself, hosts without tmux can keep shells through our own helper, `?task` takes
 there is a quake window, and a round of parity features went in (image paste, the sidebar's agent
 filter and recent sessions, scrollback restore, focus mode, pane zoom, broadcast input, snippets,
 mark mode, pane and tab moves, launch size, HTML copy, background images, tab colours).
-492 tests, the 228 checks of `tools/gui-smoke.sh`, the 23 of `tools/ssh-trial.sh` and the 18 of `tools/a11y-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
+492 tests, the 235 checks of `tools/gui-smoke.sh`, the 23 of `tools/ssh-trial.sh` and the 18 of `tools/a11y-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -158,7 +158,10 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
 - A Rust raw string `r#"..."#` ends at the first `"#`, which a JSON colour (`"#ff8800"`) contains:
   use `r##"..."##` in tests with colours.
 - Without a window manager (Xvfb) GTK takes a few pixels of a window's default size for its own
-  border, and `maximize()` does nothing; `is_active()` follows the pointer.
+  border, and `maximize()` does nothing. The keyboard follows the pointer only until a window is
+  presented: GTK then sets the X focus on it, and it stays there wherever the pointer goes
+  (`stctl focus-pane` does not move it either). `tools/xtest.py focus X Y` gives the keyboard to
+  the window at a place, as a window manager would on a click.
 - A row added to a settings page moves the rows above it when the page is scrolled to its end: the
   smoke test clicks the Model row by position (`x click 640 141`).
 - Tests with private directories deep under a scratch folder hit socket-path limits (about 107
@@ -386,6 +389,10 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
     focus-tab` (`st_settings::startup`, `window::run_startup`), block selection with Alt+drag
     (`imp.block`, `block_of`), `font.weight`/`axes`/`features` (`Font::description`,
     `feature_settings`; features go into every layout as a Pango attribute).
+  - Quake settings: `quakeHeightPercent`, `quakeHideOnFocusLoss` (`is-active` of the window).
+  - Third batch: "Suggestions" (`Terminal.Suggestions`: `TerminalView::recent_commands`, shown in
+    the palette's box through `CommandPalette::open_with`; a suggested command is
+    `Action::SendInput` from `SUGGESTED_FROM` up), a sessions button in the status bar.
   - The command palette ranks what was typed (exact, leading, in one piece, then words): with
     "Close the other tabs" in the list, "close tab" had started to mean it.
   - `stctl`: `quake`, `press-button`, `sidebar`, `clipboard-image`; more fields in `list-windows`,

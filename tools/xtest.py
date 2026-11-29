@@ -16,6 +16,9 @@ usage: xtest.py COMMAND [ARGS] [COMMAND [ARGS]] ...
   drag X1 Y1 X2 Y2    press button 1, move in steps, release
   hold KEY / release KEY   press a key down, or let it go: a modifier held over other commands
                       (hold Alt_L drag 10 10 90 60 release Alt_L)
+  focus X Y           give the keyboard to the window at that place, as a window manager would on
+                      a click there (a private display has none, and a window that asked for the
+                      keyboard keeps it wherever the pointer goes)
   sleep SECONDS
 """
 import ctypes
@@ -28,6 +31,10 @@ xtst = ctypes.CDLL(ctypes.util.find_library("Xtst") or "libXtst.so.6")
 x11.XOpenDisplay.restype = ctypes.c_void_p
 x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
 x11.XFlush.argtypes = [ctypes.c_void_p]
+x11.XDefaultRootWindow.restype = ctypes.c_ulong
+x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+x11.XQueryPointer.argtypes = [ctypes.c_void_p, ctypes.c_ulong] + [ctypes.c_void_p] * 7
+x11.XSetInputFocus.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
 x11.XStringToKeysym.restype = ctypes.c_ulong
 x11.XStringToKeysym.argtypes = [ctypes.c_char_p]
 x11.XKeysymToKeycode.restype = ctypes.c_ubyte
@@ -113,6 +120,20 @@ def move(x, y):
     flush()
 
 
+def focus(x, y):
+    """Give the keyboard to the top-level window under a point."""
+    move(x, y)
+    root = x11.XDefaultRootWindow(display)
+    root_ret, child = ctypes.c_ulong(), ctypes.c_ulong()
+    ints = [ctypes.c_int() for _ in range(4)]
+    mask = ctypes.c_uint()
+    x11.XQueryPointer(display, root, ctypes.byref(root_ret), ctypes.byref(child), *[ctypes.byref(i) for i in ints], ctypes.byref(mask))
+    if not child.value:
+        sys.exit(f"xtest.py: no window at {x},{y}")
+    x11.XSetInputFocus(display, child, 2, 0)  # RevertToParent, CurrentTime
+    flush()
+
+
 def button(number, down):
     xtst.XTestFakeButtonEvent(display, int(number), 1 if down else 0, 0)
     flush(0.03)
@@ -151,6 +172,8 @@ def main(args):
             for step in range(1, 11):
                 move(x1 + (x2 - x1) * step / 10, y1 + (y2 - y1) * step / 10)
             button(1, False)
+        elif command == "focus":
+            focus(take(), take())
         elif command in ("hold", "release"):
             keycode, _ = keycode_of(keysym_of(take()))
             press(keycode, command == "hold")

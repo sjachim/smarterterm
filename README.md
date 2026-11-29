@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session -p stlocal && tools/build-wta.sh --
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 228 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 235 checks
 tools/ssh-trial.sh                       # sessions on a host over real OpenSSH, against a private sshd on this machine
 tools/a11y-check.sh                      # what a screen reader reads, on a private display and bus
 ```
@@ -72,7 +72,7 @@ Keys are Windows Terminal's defaults, and can be changed in the settings file:
 | Ctrl+Shift+. | Show or hide the agent pane (also the button at the left of the status bar) |
 | Ctrl+Shift+I | Move the keyboard between the agent pane and the terminal |
 | Ctrl+Alt+. | Ask the agent about the failed command, or show its answer (also a click on the warning) |
-| Ctrl+Shift+/ | Switch the agent pane between the chat and its list of the agent's sessions |
+| Ctrl+Shift+/ | Switch the agent pane between the chat and its list of the agent's sessions (also the list button at the right end of the status bar) |
 
 The window looks like Ubuntu's own Terminal: a header bar with the new-tab button and the profile
 menu at the left, the tab's title in the middle, search and a main menu at the right, and under it
@@ -251,6 +251,10 @@ program cannot claim a key for itself on Wayland: in GNOME, Settings → Keyboar
 Customise Shortcuts → Custom Shortcuts, with `stctl quake` as the command (use the full path
 if `stctl` is not in `/usr/bin`). A shortcut started that way hands the window the right to come
 to the front.
+
+`"quakeHeightPercent"` (10 to 100, 50 by default) is how much of the screen's height it takes
+when it opens, and with `"quakeHideOnFocusLoss": true` it goes out of view by itself when
+another window gets the keyboard.
 
 Where the window appears is the desktop's decision: on Wayland a program cannot place its own
 windows, so GNOME may centre it rather than put it at the top edge. Closing its last pane
@@ -641,7 +645,7 @@ features on or off, `{ "liga": 0, "ss01": 1 }`), `cursorShape`, `historySize`, `
 `backgroundImage` (a picture behind the text: a path, `~` allowed) with `backgroundImageOpacity` (0 to 1)
 and `backgroundImageStretchMode` (`"uniformToFill"`, the default, `"uniform"`, `"fill"`, `"none"`),
 and for a profile that is an SSH host `tmuxSession` and `hostSessions`; `taskContextEnabled`, `copyFormatting`,
-`launchMode`, `initialCols`, `initialRows`, `startupActions`;
+`launchMode`, `initialCols`, `initialRows`, `startupActions`, `quakeHeightPercent`, `quakeHideOnFocusLoss`;
 `schemes`; and
 `keybindings` / `actions`, for example `{ "keys": "ctrl+t", "id": "Terminal.OpenNewTab" }`
 (`"id": null` frees a key).
@@ -690,6 +694,12 @@ A text you want typed for you is an action of your own, Windows Terminal's `send
 `input` is typed into the active pane as it is, so end a command that should run with `\r`
 (Enter); `\u001b` is Escape. Each such text is in the command palette under its `name` (without
 one, under the text itself), with or without a key.
+
+"Suggestions" (command palette, `Terminal.Suggestions`, Windows Terminal's `showSuggestions`) lists
+what could be typed next: the commands run in the pane before, the latest first (as far back as
+the terminal's history goes; the shell reports them, so this needs shell integration), and then
+these texts of yours. Type to narrow the list down; the one you choose is typed at the prompt,
+and a command from the pane's past is left for you to change or send.
 Windows Terminal's 16 colour schemes are built in, and Monokai, which is the default. The file is read at
 start and again whenever it is saved: open terminals take the new colours, fonts and cursors, and
 the keys, profile menu and palette follow. A mistake in it is reported in the window; a file that
@@ -724,7 +734,6 @@ Still missing, compared with Intelligent Terminal and the Windows Terminal it is
 - Windows: always on top, a quake window pinned to the top edge (a compositor's doing on Wayland).
 - Panes and tabs: moving a pane into another existing tab or window, a tab's colour chosen from its menu (a profile's `tabColor` works), the most-recently-used tab switcher, a
   customised new-tab menu.
-- Input: the suggestions list.
 - Appearance: translucency (`opacity`, `useAcrylic`), a look of their own for unfocused panes, shaders.
 - Fragment extensions (profiles added by other programs), copying as RTF.
 - For hosts of another kind of machine than this one, a session helper built for them.

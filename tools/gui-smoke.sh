@@ -340,6 +340,17 @@ x key ctrl+alt+g sleep 0.6
 check "a text written down in the settings is typed by its key (sendInput)" is "$(lines_of "$(focused_pane)" typed-for-me)" 1
 x key ctrl+shift+p sleep 0.5 type "say typed" sleep 0.4 key Return sleep 0.6
 check "and from the command palette, under its name" is "$(lines_of "$(focused_pane)" typed-for-me)" 2
+# Suggestions: the commands run here before and the texts of the settings; one chosen is typed,
+# and a command from the pane's past is left at the prompt for the user to send.
+x key ctrl+shift+p sleep 0.5 type "suggestions" sleep 0.4 key Return sleep 1
+x type "echo typed" sleep 0.5 key Return sleep 0.8
+check "a command chosen from the suggestions is typed at the prompt, not sent" \
+    sh -c "'$bin/stctl' capture-pane -l 60 | grep -v '^\s*\$' | tail -1 | grep -q 'smoke\\$ echo typed-for-me' && [ \$('$bin/stctl' capture-pane -l 60 | grep -c '^typed-for-me') = 2 ]"
+x key Return sleep 0.6
+check "and Enter sends it" is "$(lines_of "$(focused_pane)" typed-for-me)" 3
+x key ctrl+shift+p sleep 0.5 type "suggestions" sleep 0.4 key Return sleep 1
+x type "say typed" sleep 0.5 key Return sleep 0.8
+check "a text of the settings chosen there is typed as it is" is "$(lines_of "$(focused_pane)" typed-for-me)" 4
 x key ctrl+shift+p sleep 0.5 type "focus mode" sleep 0.4 key Return sleep 0.8
 check "focus mode takes the title bar and the tabs out of the way" is "$(winfo focus_mode)" True
 x type "echo still-typing" key Return sleep 0.4
@@ -1002,6 +1013,22 @@ sleep 1.5
 check "with what it showed" sh -c "'$bin/stctl' capture-pane -l 50 | grep -q '^in-the-quake-window'"
 x key ctrl+shift+w sleep 1.2
 check "closing its last pane closes it" is "$(windows)" "1"
+# Its height is a setting, and so is going out of view when another window gets the keyboard
+# (which `x focus` gives it, as a window manager would on a click: this display has none).
+settings '"quakeHeightPercent": 25, "quakeHideOnFocusLoss": true,'
+sleep 1.5
+quake_is() { st --json list-windows | python3 -I -c "import sys,json; d=json.load(sys.stdin); d=d['windows'] if isinstance(d,dict) else d; q=[w for w in d if w.get('is_quake')][0]; print(q['is_visible'], 185 <= q['height'] <= 200)"; }
+st quake >/dev/null; sleep 2.5
+x move 300 100 sleep 0.8
+check "quakeHeightPercent sets how much of the screen the quake window takes" is "$(quake_is)" "True True"
+x focus 300 450 sleep 1
+check "with quakeHideOnFocusLoss it goes out of view when another window gets the keyboard" is "$(quake_is | cut -d' ' -f1)" False
+check "and comes back when asked for" is "$(st quake)" shown
+sleep 1
+x move 300 100 sleep 0.8 key ctrl+shift+w sleep 1.2 move 300 300 sleep 0.3
+check "closed, it is gone" is "$(windows)" "1"
+settings
+sleep 1.5
 
 # ---- a colour of a scheme chosen in the settings window (last: GTK's own chooser, there being no
 # portal here, leaves the display's keyboard focus on a stray window when it closes) ----

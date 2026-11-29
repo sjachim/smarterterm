@@ -6,7 +6,9 @@ verified, what failed or is unverified, and what needs him.
 ## 2026-11-29 (night): hosts in tmux every time, our own helper on a host, task context, quake mode, agent gaps
 
 You said: work on options 1, 2 and 3, quake mode, then the next items, until about 9:00.
-(This entry is written as the night goes; the last lines say where it stopped.)
+I stopped adding things at about 4:30 and spent the rest on checking: the list was done as far
+as it could be without you, and each further feature is another thing that can break your
+terminal before you have tried the ones here.
 
 **What needs you:**
 - Nothing was installed on your real hosts and no desktop setting was changed. To use quake mode
@@ -23,6 +25,11 @@ You said: work on options 1, 2 and 3, quake mode, then the next items, until abo
 - Six new rows in `docs/OPEN-QUESTIONS.md` (keep-alive for tmux hosts, what the helper copies,
   what closing a kept shell does, what `?task` sends, quake's key and place, scrollback on disk).
 - The README's "Still missing" list at its end is what is left of the comparison I gave you.
+- What changes for you after installing, without your doing anything: Ctrl+Shift+M starts mark
+  mode; the command palette orders its answers differently (what you typed first); a `?task`
+  now sends the pane's last lines to the agent (`"taskContextEnabled": false` stops that); the
+  status bar has a sessions button at its right end. Scrollback is written to disk only with
+  `"firstWindowPreference": "persistedWindowLayout"`, which your settings do not have.
 
 **What was done** (all on `m5-wta-vendor`, nothing pushed):
 
@@ -40,7 +47,8 @@ You said: work on options 1, 2 and 3, quake mode, then the next items, until abo
 - **`?task` takes the pane along** (option 3): folder, last exit code and the last 30 lines, with
   obvious secrets replaced by `[hidden]`; `"taskContextEnabled": false` turns it off.
 - **Quake mode**: `stctl quake` (and `smarterterm --quake`, "Quake Window" in the menu) shows or
-  hides a terminal across the top of the screen, without a title bar.
+  hides a terminal across the top of the screen, without a title bar. `"quakeHeightPercent"`
+  sets its height; `"quakeHideOnFocusLoss": true` hides it when another window gets the keyboard.
 - **Agent gaps**: Alt+V pastes a clipboard image into the chat (the helper asks the terminal for
   it); the sidebar has an "Agents" filter and a "Recent agent sessions" section (the helper's own
   list; choosing a session goes to its tab or opens it again); with several panes in a tab, the
@@ -53,21 +61,38 @@ You said: work on options 1, 2 and 3, quake mode, then the next items, until abo
   `initialCols`, `initialRows`; `copyFormatting` (a copy also offered as HTML with its colours);
   a profile's `backgroundImage` (with opacity and stretch mode) and `tabColor` (a dot on the tab);
   `startupActions` and the same commands on the command line (`smarterterm new-tab -p Zsh ';'
-  split-pane -H htop`); block selection with Alt+drag; `font.weight`, `font.axes`, `font.features`.
+  split-pane -H htop`); block selection with Alt+drag; `font.weight`, `font.axes`, `font.features`;
+  "Suggestions" (the pane's earlier commands and your typed texts in a list; one chosen is typed);
+  a button for the agent's sessions at the right end of the status bar.
 - For scripts and tests: `stctl press-button`, `stctl sidebar`, `stctl clipboard-image`;
   `list-windows` says which window is the quake one and its size, `list-tabs` which tabs have an
   agent, `list-panes` which pane carries the mark.
 
 **How it was checked:**
-- Unit tests, clippy and `cargo deny`: see the last lines of this entry.
-- `tools/gui-smoke.sh` on a private display, with stand-ins for `ssh` and the agent.
+- 492 unit tests; clippy and `cargo deny` clean. The vendored helper's own suite gives what it
+  gave before (3,027 pass, the same 90 Windows-only tests fail).
+- `tools/gui-smoke.sh` on a private display, with stand-ins for `ssh` and the agent: 156 checks
+  before the night, 235 now, on the debug build and on the release build that is in the `.deb`.
+- `tools/a11y-check.sh`: 18 of 18.
 - Over real OpenSSH, against a private `sshd` on 127.0.0.1 started for the trial (not root, its
   own keys, a scratch home; nothing of yours used): the helper installed by the button, kept
   shells with a split, the connection's master killed while the host answers (back by itself in
   seconds) and while it is silent (back within half a minute of `sshd` listening again), and
   the same for a `tmuxSession` profile. 23 of 23 checks pass (the first run had 22: one check
-  looked after the session was already back). The trial's script is not in the repository; it
-  needs a free port and writes keys to a scratch folder, which it removes.
+  looked after the session was already back). It is now `tools/ssh-trial.sh`, and passes on the
+  release build too.
+
+**What went wrong on the way, and was fixed before the commits:**
+- Adding "Close the other tabs" made "close tab", typed in the command palette, pick it: the
+  palette took the first action containing the typed words. A smoke check that closes a tab that
+  way lost every tab. The palette now ranks what was typed (exact, leading, in one piece, by
+  words), and the rarer actions are listed last. This one would have bitten you.
+- The sidebar's new "Recent agent sessions" section pushed "In the background" up; it now sits
+  above it, so that list is where it was.
+- A window opened in focus mode with a size in cells came out two rows too tall; the size is now
+  corrected once the window is laid out.
+- One smoke check failed once on the release build and not again (choosing a colour in GTK's
+  colour dialog, which the test does by click positions): a flaky check, not looked into further.
 
 **Not verified:** any of it on your desktop or your hosts; quake's position under GNOME on
 Wayland (the compositor places the window; Ubuntu centres new windows); image paste with a real
