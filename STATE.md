@@ -1,5 +1,5 @@
 # STATE — smarterterm (Intelligent Terminal for Ubuntu, GTK4 + Rust)
-Updated: 2026-11-28 (late evening) · by Claude Code (Fable 5.2)
+Updated: 2026-11-29 · by Claude Code (Fable 5.2)
 
 ## Goal
 A Linux (Ubuntu first) terminal emulator in Rust + GTK4 that matches Microsoft's Intelligent Terminal
@@ -45,10 +45,11 @@ What is left after 2026-11-28 (done items are under "Done (recent)"):
    Orca on the terminal (reading, selection, bold and colours); answer the OPEN-QUESTIONS rows.
 2. `?task` in the palette: the pane's contents as context (Szymon's call, OPEN-QUESTIONS). Copilot
    signed in (no Copilot account here; the sign-in screen and its device code work).
-3. M8, what is left: Szymon trying the hidden-connection build of "Attach to tmux on this host"
-   on `pidp11` (tmux is there now; a lost connection, "Attach Again", leaving by closing the tab). Ideas
-   not started: a profile setting that opens a host's profile in its tmux session every time;
-   our own remote helper (`sthost` on the host) for hosts without tmux.
+3. M8, what is left: ideas not started. A profile setting that opens a host's profile in its tmux
+   session every time; our own remote helper (`sthost` on the host) for hosts without tmux (`pve` and
+   `fidopi` have none). The hidden-connection build of "Attach to tmux on this host" is installed and
+   Szymon tried it on `pidp11` on 2026-11-29: "works really nice" (which of the paths he tried, a lost
+   connection or "Attach Again", he did not say).
 4. M10: text extents for screen readers once the baseline is GTK 4.16; a maintainer for the package.
 5. M7: a built-in agent's cloud back ends (needs API keys: not for an unattended run).
 6. Agent pane: `stctl agent-hook` (only for `agentSessionManagement`, off by default; waits for the
@@ -339,7 +340,7 @@ What is left after 2026-11-28 (done items are under "Done (recent)"):
   `ssh` is ended after 3 s if it hangs). 9 smoke checks for tmux on a host in all (156); run again
   over real OpenSSH against the private sshd: attach, break, notice, attach again, leave by
   "Close tab", no `ssh` left behind. Szymon's own first try on `pidp11` (tmux installed there by
-  him) showed the session; the hidden-tab build is not installed yet.
+  him) showed the session; the hidden-tab build was installed on 2026-11-29 and he found it working there.
 - 2026-11-28 (late evening) "Attach to tmux on this host" (`Terminal.AttachTmuxOnHost`; palette and
   main menu): Szymon chose tmux on the host over a remote helper of ours for sessions that outlive
   the connection. From a pane on an SSH host a new tab runs `ssh -t HOST tmux -CC new-session -A -s
