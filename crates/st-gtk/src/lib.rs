@@ -134,6 +134,9 @@ pub struct TerminalOptions {
     pub copy_rtf: bool,
     /// A picture behind the text.
     pub background: Option<Background>,
+    /// How much of the background colour is drawn, from 0 to 1: under 1, what is behind the
+    /// widget shows through it. Text and coloured cells stay as they are.
+    pub opacity: f32,
     /// Another look for while the terminal does not have the keyboard, if it is to have one.
     pub unfocused: Option<Unfocused>,
     /// OpenType features for all text, as Pango writes them (`"liga" 0, "ss01" 1`); empty for
@@ -147,10 +150,11 @@ pub struct Unfocused {
     /// Colours and cursor (the history size is the terminal's own either way).
     pub emulator: EmulatorOptions,
     pub background: Option<Background>,
+    pub opacity: f32,
 }
 
-/// A terminal's colours, cursor and picture with the keyboard, and what it has without.
-type Looks = (EmulatorOptions, Option<Background>, Option<Unfocused>);
+/// A terminal's colours, cursor, picture and opacity with the keyboard, and what it has without.
+type Looks = (EmulatorOptions, Option<Background>, f32, Option<Unfocused>);
 
 /// A picture behind a terminal's text.
 #[derive(Debug, Clone, PartialEq)]
@@ -225,6 +229,7 @@ impl Default for TerminalOptions {
             copy_html: false,
             copy_rtf: false,
             background: None,
+            opacity: 1.0,
             unfocused: None,
             font_features: String::new(),
         }
@@ -340,6 +345,8 @@ mod imp {
         /// The colours, cursor and picture the options give, and those for while the terminal
         /// does not have the keyboard, if they differ.
         pub(super) looks: RefCell<Option<Looks>>,
+        /// How much of the background colour is drawn now, from 0 to 1.
+        pub(super) opacity: Cell<f32>,
         /// Selected text as (anchor, head): where the drag started and where it is now.
         pub(super) selection: Cell<Option<(Point, Point)>>,
         /// The text that was selected, to notice when the program overwrites it.
@@ -431,6 +438,7 @@ mod imp {
                 wheel: Cell::new(0.0),
                 focused: Cell::new(false),
                 looks: RefCell::new(None),
+                opacity: Cell::new(1.0),
                 selection: Cell::new(None),
                 selected: RefCell::new(String::new()),
                 press: Cell::new(None),
@@ -1064,7 +1072,7 @@ impl TerminalView {
         let scrollbar_changed = imp.show_scrollbar.get() != options.scrollbar;
         self.set_scrollbar(options.scrollbar, options.scrollbar_marks);
         let padding_changed = imp.padding.replace(options.padding) != options.padding || scrollbar_changed;
-        imp.looks.replace(Some((options.emulator.clone(), options.background.clone(), options.unfocused.clone())));
+        imp.looks.replace(Some((options.emulator.clone(), options.background.clone(), options.opacity, options.unfocused.clone())));
         self.show_look();
         self.refresh_failed();
 
@@ -1092,7 +1100,8 @@ impl TerminalView {
     /// Remember the looks the options give a new terminal. It starts without the keyboard: if
     /// it is to look different then, it does from the start.
     fn take_looks(&self, options: &TerminalOptions) {
-        self.imp().looks.replace(Some((options.emulator.clone(), options.background.clone(), options.unfocused.clone())));
+        self.imp().looks.replace(Some((options.emulator.clone(), options.background.clone(), options.opacity, options.unfocused.clone())));
+        self.imp().opacity.set(options.opacity.clamp(0.0, 1.0));
         if options.unfocused.is_some() {
             self.show_look();
         }
@@ -1101,11 +1110,12 @@ impl TerminalView {
     /// Show the colours, cursor and picture that go with having the keyboard or not.
     fn show_look(&self) {
         let imp = self.imp();
-        let Some((emulator, background, unfocused)) = imp.looks.borrow().clone() else { return };
-        let (emulator, background) = match unfocused {
-            Some(unfocused) if !imp.focused.get() => (unfocused.emulator, unfocused.background),
-            _ => (emulator, background),
+        let Some((emulator, background, opacity, unfocused)) = imp.looks.borrow().clone() else { return };
+        let (emulator, background, opacity) = match unfocused {
+            Some(unfocused) if !imp.focused.get() => (unfocused.emulator, unfocused.background, unfocused.opacity),
+            _ => (emulator, background, opacity),
         };
+        imp.opacity.set(opacity.clamp(0.0, 1.0));
         self.set_background(background.as_ref());
         self.with_emulator(|e| e.set_options(emulator));
         imp.rows.borrow_mut().clear();
@@ -2253,7 +2263,7 @@ impl TerminalView {
             imp.im.focus_out();
         }
         self.with_emulator(|e| e.set_focused(focused));
-        if imp.looks.borrow().as_ref().is_some_and(|(_, _, unfocused)| unfocused.is_some()) {
+        if imp.looks.borrow().as_ref().is_some_and(|(_, _, _, unfocused)| unfocused.is_some()) {
             self.show_look();
         }
         self.queue_draw();

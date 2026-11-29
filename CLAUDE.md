@@ -64,7 +64,7 @@ Rust comes from rustup (`~/.cargo/bin`; run `. ~/.cargo/env` in a shell that pre
   The app runs the release build of the helper when there is one, so after changing the helper
   rebuild with `--release` before testing through the app.
 - `tools/gui-smoke.sh [display]` — the whole app on a private Xvfb display, driven with synthetic
-  keys and mouse (`tools/xtest.py`) and checked through `stctl`: 254 checks from typing to the agent
+  keys and mouse (`tools/xtest.py`) and checked through `stctl`: 256 checks from typing to the agent
   pane (a mock agent, and `stlocal` with a stand-in for Ollama), tmux tabs, SSH host profiles, tmux and our own helper on a host (a stand-in `ssh`), the quake window, layout and scrollback restore and hosted sessions. Run it after any change to `st-gtk` or `st-app`
   (`cargo build --workspace` first, and `cargo build -p st-session --example take` for its takeover
   check: `cargo test` does not rebuild the binaries).
@@ -76,10 +76,10 @@ Rust comes from rustup (`~/.cargo/bin`; run `. ~/.cargo/env` in a shell that pre
   machine, static, for every musl Linux target rustup has (`aarch64-unknown-linux-musl` is installed
   here); into `target/host-helpers`, which the app in a checkout and `tools/build-deb.sh` both use.
   Run it before building a package, after a change to `st-session`, `st-core` or `st-pty`.
-- `tools/wayland-check.sh` — what only a Wayland compositor shows (12 checks): the quake window asked
-  for from another program, and shown and hidden many times in a row, under a private headless GNOME
+- `tools/wayland-check.sh` — what only a Wayland compositor shows (15 checks): the quake window asked
+  for from another program, and shown and hidden many times in a row, and a window behind seen through a pane with an `opacity`, under a private headless GNOME
   Shell with its own D-Bus session, runtime directory and virtual keyboard. Xvfb cannot stand in for
-  this. Run it after a change to how windows are shown, hidden or brought forward.
+  this. Run it after a change to how windows are shown, hidden or brought forward, or to how a window's or a pane's background is drawn.
 - `tools/a11y-check.sh [display]` — what a screen reader reads, sees selected and is told of the text's look (AT-SPI, 18 checks), on a private Xvfb display inside a private
   D-Bus session whose only service is the accessibility bus. Never use a plain `dbus-run-session` for
   such tests: its standard service directories start portals, gvfs and the keyring with the real

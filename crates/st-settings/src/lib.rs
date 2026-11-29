@@ -269,6 +269,9 @@ pub struct Profile {
     pub foreground: Option<Color>,
     pub background: Option<Color>,
     pub cursor_color: Option<Color>,
+    /// `opacity`: how much of the pane's background colour hides what is behind the window,
+    /// from 0 (nothing) to 100 (all of it, the default). Text stays as it is.
+    pub opacity: u8,
     /// `unfocusedAppearance`: how the profile's panes look while they do not have the keyboard.
     /// `None` for the same look throughout.
     pub unfocused: Option<UnfocusedAppearance>,
@@ -288,6 +291,7 @@ pub struct UnfocusedAppearance {
     pub cursor_color: Option<Color>,
     pub cursor_shape: Option<CursorShape>,
     pub background_image: Option<BackgroundImage>,
+    pub opacity: Option<u8>,
 }
 
 /// A picture behind a profile's text.
@@ -728,6 +732,7 @@ struct RawProfile {
     foreground: Option<String>,
     background: Option<String>,
     cursor_color: Option<String>,
+    opacity: Option<serde_json::Value>,
     unfocused_appearance: Option<RawUnfocused>,
     hidden: Option<bool>,
     source: Option<String>,
@@ -748,6 +753,12 @@ struct RawUnfocused {
     background_image: Option<String>,
     background_image_opacity: Option<f64>,
     background_image_stretch_mode: Option<StretchMode>,
+    opacity: Option<serde_json::Value>,
+}
+
+/// `opacity` as written: a number from 0 to 100; anything else is as if it were not there.
+fn read_opacity(value: &Option<serde_json::Value>) -> Option<u8> {
+    value.as_ref()?.as_f64().filter(|percent| (0.0..=100.0).contains(percent)).map(|percent| percent.round() as u8)
 }
 
 /// Room round the text, in pixels, on each side of the pane.
@@ -1005,6 +1016,7 @@ impl RawProfile {
             foreground: self.foreground.or_else(|| base.foreground.clone()),
             background: self.background.or_else(|| base.background.clone()),
             cursor_color: self.cursor_color.or_else(|| base.cursor_color.clone()),
+            opacity: self.opacity.or_else(|| base.opacity.clone()),
             unfocused_appearance: self.unfocused_appearance.or_else(|| base.unfocused_appearance.clone()),
             hidden: self.hidden.or(base.hidden),
             source: self.source.or_else(|| base.source.clone()),
@@ -1062,7 +1074,9 @@ impl RawProfile {
             foreground: color(&self.foreground),
             background: color(&self.background),
             cursor_color: color(&self.cursor_color),
+            opacity: read_opacity(&self.opacity).unwrap_or(100),
             unfocused: self.unfocused_appearance.map(|unfocused| UnfocusedAppearance {
+                opacity: read_opacity(&unfocused.opacity),
                 color_scheme: unfocused.color_scheme.map(|scheme| match scheme {
                     RawSchemeRef::Name(name) | RawSchemeRef::Pair { dark: name } => name,
                 }),
@@ -1501,6 +1515,12 @@ impl Settings {
         Settings { profiles, hidden_profiles, default_profile, schemes, key_bindings, agent, restore_layout, restore_scrollback, keep_running, tmux_control_mode, tabs_in_titlebar, launch_mode, tab_switcher_mode, new_tab_menu, initial_size, copy_formatting, startup_actions, quake_height_percent, quake_hide_on_focus_loss, warnings, unparsed, file: None }
     }
 
+    /// Whether any profile lets what is behind the window show through its panes (`opacity`
+    /// under 100): the window then has to leave its own background out.
+    pub fn sees_through(&self) -> bool {
+        self.profiles.iter().chain(&self.hidden_profiles).any(|profile| profile.opacity < 100 || profile.unfocused.as_ref().is_some_and(|unfocused| unfocused.opacity.is_some_and(|opacity| opacity < 100)))
+    }
+
     pub fn default_profile(&self) -> &Profile {
         &self.profiles[self.default_profile]
     }
@@ -1772,6 +1792,17 @@ mod tests {
         assert_eq!((unfocused.color_scheme, unfocused.foreground, unfocused.background, unfocused.cursor_shape), (None, None, Some(Color(0, 0, 0)), Some(CursorShape::EmptyBox)));
         assert_eq!(unfocused.background_image, Some(BackgroundImage { path: "/b.png".into(), opacity: 0.4, stretch: StretchMode::default() }));
         assert_eq!(named("Just dimmer").unfocused, Some(UnfocusedAppearance { foreground: Some(Color(0x77, 0x77, 0x77)), ..Default::default() }));
+        // How much of the background hides what is behind the window.
+        let see_through = Settings::parse(
+            r#"{ "profiles": { "defaults": { "opacity": 80 }, "list": [
+                { "name": "As the rest" }, { "name": "Glass", "opacity": 35.4, "useAcrylic": true, "unfocusedAppearance": { "opacity": 60 } },
+                { "name": "Solid", "opacity": 100 }, { "name": "Wrong", "opacity": 140 }, { "name": "Words", "opacity": "half" } ] } }"#,
+            &machine(),
+        );
+        let opacity = |name: &str| see_through.profiles.iter().find(|p| p.name == name).map(|p| (p.opacity, p.unfocused.as_ref().and_then(|u| u.opacity))).unwrap();
+        assert_eq!((opacity("As the rest"), opacity("Glass"), opacity("Solid")), ((80, None), (35, Some(60)), (100, None)));
+        assert_eq!((opacity("Wrong"), opacity("Words"), named("Plain").opacity), ((100, None), (100, None), 100));
+        assert!(see_through.sees_through() && !settings.sees_through());
         assert_eq!(settings.warnings, ["profile \"Own colours\": unfocusedAppearance names the colour scheme \"No Such\", which does not exist; the profile's own is used"]);
     }
 

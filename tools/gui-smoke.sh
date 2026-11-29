@@ -445,7 +445,7 @@ x key ctrl+shift+s sleep 0.4
 
 # ---- a tab's own colour, the new-tab menu, the look without the keyboard, the list of tabs, a pane to another tab ----
 settings '"tabSwitcherMode": "mru", "actions": [ { "command": { "action": "movePane", "index": 0 }, "keys": "ctrl+alt+m" } ], "newTabMenu": [ { "type": "profile", "profile": "Dim" }, { "type": "separator" }, { "type": "folder", "name": "The rest", "entries": [ { "type": "remainingProfiles" } ] } ],' \
-    ', { "name": "Dim", "commandline": "bash --norc", "background": "#102030", "unfocusedAppearance": { "background": "#302010" } }'
+    ', { "name": "Dim", "commandline": "bash --norc", "background": "#102030", "unfocusedAppearance": { "background": "#302010" } }, { "name": "Glass", "commandline": "bash --norc", "background": "#000000", "opacity": 50 }'
 sleep 1.5
 palette "tab colour" 1
 x type "#12ab34" sleep 0.3 key Return sleep 0.8
@@ -498,6 +498,17 @@ check "Windows Terminal's movePane with an index moves it to the tab at that pla
 st kill-pane -t "$third" >/dev/null; sleep 0.6
 st kill-pane -t "$moved" >/dev/null; sleep 0.6
 st focus-pane -t "$first" >/dev/null; sleep 0.4
+# A profile's opacity: its background lets what is behind the window through (the compositor's
+# part is in tools/wayland-check.sh; here, that the window's own picture is see-through there
+# and nowhere else).
+palette "new tab: glass" 1.5
+st screenshot -o "$work/glass.png" >/dev/null
+convert "$work/glass.png" -depth 8 txt:- > "$work/glass.txt"
+check "a profile's opacity leaves its panes' background see-through, and the bars as solid as they were" \
+    sh -c "[ $(grep -c '(0,0,0,12[78])' "$work/glass.txt") -gt 50000 ] && [ $(grep -c '(36,36,36,255)' "$work/glass.txt") -gt 20000 ] && [ $(grep -c ',0)' "$work/glass.txt") = 0 ]"
+x key ctrl+shift+w sleep 0.8
+st screenshot -o "$work/glass.png" >/dev/null
+check "and the other profiles' panes are not" is "$(convert "$work/glass.png" -depth 8 txt:- | grep -c ',12[78])')" 0
 check "back to one tab" is "$(count tabs)/$(count panes)" "1/1"
 
 # ---- settings reload ----

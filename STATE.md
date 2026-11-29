@@ -1,5 +1,5 @@
 # STATE — smarterterm (Intelligent Terminal for Ubuntu, GTK4 + Rust)
-Updated: 2026-11-29 (evening) · by Claude Code (Fable 5.2)
+Updated: 2026-11-30 (night) · by Claude Code (Fable 5.2)
 
 ## Goal
 A Linux (Ubuntu first) terminal emulator in Rust + GTK4 that matches Microsoft's Intelligent Terminal
@@ -30,7 +30,7 @@ itself, hosts without tmux can keep shells through our own helper, `?task` takes
 there is a quake window, and a round of parity features went in (image paste, the sidebar's agent
 filter and recent sessions, scrollback restore, focus mode, pane zoom, broadcast input, snippets,
 mark mode, pane and tab moves, launch size, HTML copy, background images, tab colours).
-501 tests, the 254 checks of `tools/gui-smoke.sh`, the 23 of `tools/ssh-trial.sh`, the 18 of `tools/a11y-check.sh` and the 12 of `tools/wayland-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
+501 tests, the 256 checks of `tools/gui-smoke.sh`, the 23 of `tools/ssh-trial.sh`, the 18 of `tools/a11y-check.sh` and the 15 of `tools/wayland-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -55,10 +55,9 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
    stand-in, but the ARM program itself has not run anywhere yet (no ARM machine or emulator was
    used from here).
 3. The README's "Still missing" list, shorter since the evening of 2026-11-29: an agent's own
-   endpoint and key (the helper's credential store, `oo7`/Secret Service), always on top,
-   translucency (`opacity`: a private Xvfb display has no compositor to show it, so it wants a
-   check under the headless GNOME Shell of `tools/wayland-check.sh` or Szymon's eyes), moving a
-   pane into another window, shaders.
+   endpoint and key (the helper's credential store, `oo7`/Secret Service), always on top, the
+   blur of `useAcrylic` and a key that changes the opacity, moving a pane into another window,
+   shaders.
 4. Copilot signed in (no Copilot account here; the sign-in screen and its device code work).
 5. M10: text extents for screen readers once the baseline is GTK 4.16; a maintainer for the package.
 6. M7: a built-in agent's cloud back ends (needs API keys: not for an unattended run).
@@ -148,6 +147,14 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
 - 2026-11-23 Rust installed with rustup (stable 1.100) at Szymon's approval; apt's newest is 1.89.
 
 ## Gotchas
+- A window that leaves its own background out (`window.smarterterm.translucent`, for a profile
+  with `opacity` under 100) takes the header bar's and the tab row's background with it: they
+  have none of their own and show the window's. They get `@window_bg_color` back in the style.
+  A picture of the whole screen did not show this (another window's bar was behind); the
+  window's own picture laid over magenta did.
+- GNOME Shell 46 takes screenshots over D-Bus only for callers that own one of a few names
+  (`org.gnome.Screenshot` among them) and has no `--unsafe-mode` switch. On a private session bus
+  a test can take that name itself and then call `org.gnome.Shell.Screenshot.Screenshot`.
 - Run `tools/gui-smoke.sh` with nothing else heavy going: a run on the release build that shared
   the machine with `cargo test` and `cargo clippy` failed one check ("a failed command gets a red
   mark beside it") that passed six times out of six alone and in the next whole run.
@@ -386,6 +393,19 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-30 (night) Translucency. A profile's `"opacity"` (0 to 100, also in
+  `unfocusedAppearance`) draws the pane's background colour that much; text, coloured cells and
+  the bars stay solid. The terminal widget fills its background with that alpha, and a window
+  gets the style class `translucent` (its own background left out) only while some profile has
+  an opacity under 100, so every other window is as before. `useAcrylic` is read and ignored.
+  Checked under the private headless GNOME Shell: a red window seen half as bright through a
+  black pane of opacity 50, and hidden again when the setting goes back to 100 without a restart
+  (`tools/wayland-check.sh`, now 15 checks). Version 0.1.4 and its package
+  (`target/deb/smarterterm_0.1.4_amd64.deb`, built, not installed; 0.1.2 and 0.1.3 were never
+  installed). Checked: 501 unit tests, lints, `cargo deny`; the smoke test 256 of 256 on the
+  release build (the debug build ran only the new part of it); the Wayland check 15 of 15 on
+  both builds; the screen-reader check 18 of 18. Not seen on the real desktop, and not tried on
+  X11 with a compositor.
 - 2026-11-29 (late evening) A pane moves into another existing tab. "Move the pane to another tab"
   in the palette (`Terminal.MovePaneToAnotherTab`) lists the other tabs (the palette as a list
   again, like the suggestions and the tab list), and Windows Terminal's

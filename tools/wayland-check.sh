@@ -3,11 +3,12 @@
 # own D-Bus session with no services, its own runtime directory, home and settings, a virtual
 # monitor and a virtual keyboard), so nothing appears on your desktop. Xvfb cannot stand in for
 # this: on Wayland a program may not bring its own window to the front, and the quake window has to
-# come forward all the same when it is asked for from another program.
+# come forward all the same when it is asked for from another program; and only a compositor
+# shows what is behind a window through a pane whose profile has an opacity under 100.
 # (The one thing not private is the system bus, which the shell reads as any program may.)
 #
 # usage: tools/wayland-check.sh
-# needs: gnome-shell (46 or later), dbus-run-session, gdbus, /usr/bin/python3 with gi;
+# needs: gnome-shell (46 or later), dbus-run-session, gdbus, /usr/bin/python3 with gi (and GdkPixbuf);
 #        cargo build -p st-app -p stctl first (PROFILE=release for the release build).
 set -u
 repo="$(cd "$(dirname "$0")/.." && pwd)"
@@ -34,6 +35,42 @@ for down in (True, False):  # left shift, pressed and let go
     bus.call_sync(name, session, name + ".Session", "NotifyKeyboardKeycode", GLib.Variant("(ub)", (42, down)), None, 0, -1, None)
 print("ready", flush=True)
 GLib.MainLoop().run()
+PY
+
+# A picture of the whole screen, taken by the shell, and how much of it is red, half red (red
+# seen through a black pane of opacity 50) and black, each in tenths of the screen.
+cat > "$work/shot.py" <<'PY'
+import sys
+import gi
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gio, GLib, GdkPixbuf
+# The shell takes pictures only for a few programs it knows by name; on this private bus the
+# name of its own screenshot tool is free to take.
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+loop = GLib.MainLoop()
+Gio.bus_own_name_on_connection(bus, "org.gnome.Screenshot", Gio.BusNameOwnerFlags.NONE, lambda *a: loop.quit(), None)
+GLib.timeout_add_seconds(5, loop.quit)
+loop.run()
+done = bus.call_sync("org.gnome.Shell.Screenshot", "/org/gnome/Shell/Screenshot", "org.gnome.Shell.Screenshot", "Screenshot",
+                     GLib.Variant("(bbs)", (False, False, sys.argv[1])), None, 0, -1, None).unpack()
+if not done[0]:
+    sys.exit("the shell took no picture")
+picture = GdkPixbuf.Pixbuf.new_from_file(sys.argv[1])
+data, step, row = picture.get_pixels(), picture.get_n_channels(), picture.get_rowstride()
+red = half = black = 0
+for y in range(picture.get_height()):
+    line = data[y * row:y * row + picture.get_width() * step]
+    for x in range(0, len(line), step):
+        r, g, b = line[x], line[x + 1], line[x + 2]
+        if g < 12 and b < 12:
+            if r > 243:
+                red += 1
+            elif 100 <= r <= 155:
+                half += 1
+            elif r < 12:
+                black += 1
+total = picture.get_width() * picture.get_height()
+print(*(round(10 * n / total) for n in (red, half, black)))
 PY
 
 cat > "$work/inner.sh" <<'INNER'
@@ -99,8 +136,34 @@ sleep 1.5
 check "asked for twice at once from behind, the program lives" "$(quake | grep -c 'front\|hidden')" 1
 check "the shell had nothing to say against any of it" "$(grep -c 'Clutter-CRITICAL\|mutter-CRITICAL' "$work/shell.log")" 0
 
+
+# What is behind a window shows through a pane whose profile has an opacity under 100: a red
+# window, and in front of it a black one, both filling the screen, text and cursor in the
+# background's colour.
+kill $first $second 2>/dev/null; sleep 1
+filling() { # filling DIR COLOUR OPACITY: settings for a maximised window of one colour
+    mkdir -p "$work/$1/smarterterm"
+    echo "{ \"launchMode\": \"maximized\", \"profiles\": { \"list\": [ { \"name\": \"Bash\", \"commandline\": \"/bin/bash --norc\", \"background\": \"$2\", \"foreground\": \"$2\", \"cursorColor\": \"$2\", \"scrollbarState\": \"hidden\", \"opacity\": $3 } ] } }" \
+        > "$work/$1/smarterterm/settings.json"
+}
+colours() { /usr/bin/python3 -I "$work/shot.py" "$work/$1.png" 2>> "$work/shot.log"; }
+filling behind '#ff0000' 100
+XDG_CONFIG_HOME="$work/behind" "$bin/smarterterm" > "$work/quake.log" 2>&1 &
+first=$!
+sleep 4
+check "a red window fills the screen (tenths of it red, half red, black)" "$(colours red)" "9 0 0"
+filling front '#000000' 50
+XDG_CONFIG_HOME="$work/front" "$bin/smarterterm" > "$work/other.log" 2>&1 &
+second=$!
+sleep 4
+check "through a black pane of opacity 50 in front of it, it shows half as bright" "$(colours half)" "0 9 0"
+filling front '#000000' 100
+sleep 2.5
+check "and with the opacity set back to 100 it is hidden, without a restart" "$(colours solid)" "0 0 9"
+
 kill $first $second $keyboard 2>/dev/null; sleep 1; kill $shell 2>/dev/null; wait 2>/dev/null
 if [ "$failed" != 0 ]; then
+    grep -v '^$' "$work/shot.log" 2>/dev/null | tail -5
     for log in quake other shell; do echo "--- $log.log"; grep -v '^$' "$work/$log.log" | tail -15 | cut -c1-240; done
 fi
 echo

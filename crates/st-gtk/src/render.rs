@@ -294,7 +294,8 @@ impl TerminalView {
         let mut next_frame: Option<std::time::Duration> = None;
 
         let whole = graphene::Rect::new(0.0, 0.0, self.width() as f32, self.height() as f32);
-        snapshot.append_color(&rgba(frame.default_bg, 1.0), &whole);
+        // With an opacity under 1, what is behind the window shows through the background.
+        snapshot.append_color(&rgba(frame.default_bg, imp.opacity.get()), &whole);
         // The picture behind the text, if the profile has one: over the background colour,
         // under everything a program draws.
         if let Some((background, Some(texture))) = imp.background.borrow().as_ref() {

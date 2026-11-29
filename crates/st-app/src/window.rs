@@ -263,6 +263,9 @@ pub fn reload_settings() {
     }
     SETTINGS.set(Some(settings.clone()));
     for ctx in contexts {
+        if let Some(window) = ctx.window.upgrade() {
+            see_through(&window, &settings);
+        }
         ctx.profiles_button.set_menu_model(Some(&profile_menu(&settings)));
         ctx.palette.reload(&settings);
         for pane in panes::terminals(&ctx.tabs) {
@@ -352,6 +355,16 @@ pub(crate) fn press_notice_button(text: &str) -> Option<String> {
     Some(said)
 }
 
+/// A window whose panes may let what is behind it show through (a profile with `opacity`
+/// under 100) leaves its own background out; every other window keeps it, as it was.
+fn see_through(window: &adw::ApplicationWindow, settings: &Settings) {
+    if settings.sees_through() {
+        window.add_css_class("translucent");
+    } else {
+        window.remove_css_class("translucent");
+    }
+}
+
 /// Problems in the settings file are shown, not just logged: the user may never see stderr.
 fn show_warnings(toasts: &adw::ToastOverlay, settings: &Settings) {
     let file = settings.file.as_deref().map(|path| path.display().to_string()).unwrap_or_default();
@@ -402,6 +415,8 @@ window.smarterterm.tabs-in-titlebar tabbar .box { background: transparent; box-s
 window.smarterterm.tabs-in-titlebar tabbar tab { min-height: 32px; margin: 6px 0 0 0; border-radius: 6px 6px 0 0; }
 window.smarterterm.tabs-in-titlebar tabbar tab:selected { background: #0c0c0c; }
 window.smarterterm.tabs-in-titlebar windowcontrols { margin: 0 6px; }
+window.smarterterm.translucent { background: transparent; }
+window.smarterterm.translucent toolbarview > .top-bar, window.smarterterm.translucent toolbarview > .bottom-bar { background: @window_bg_color; }
 window.smarterterm paned > separator { background: #2b2b2b; min-width: 1px; min-height: 1px; }
 window.smarterterm .agent-pane.dock-bottom { border-top: 2px solid #0078d4; }
 window.smarterterm .agent-pane.dock-top { border-bottom: 2px solid #0078d4; }
@@ -550,7 +565,9 @@ pub(crate) fn options_for(settings: &Settings, profile: &Profile) -> TerminalOpt
                 cursor: cursor_of(unfocused.cursor_shape.unwrap_or(profile.cursor_shape)),
             },
             background: unfocused.background_image.as_ref().or(profile.background_image.as_ref()).map(picture),
+            opacity: f32::from(unfocused.opacity.unwrap_or(profile.opacity)) / 100.0,
         }),
+        opacity: f32::from(profile.opacity) / 100.0,
         keep_open: match profile.close_on_exit {
             st_settings::CloseOnExit::Automatic => KeepOpen::OnFailure,
             st_settings::CloseOnExit::Always => KeepOpen::Never,
@@ -2892,6 +2909,7 @@ fn open_window(
     // Added to GTK's own classes, not in their place: without `background` the window paints
     // no background of its own, and the desktop shows through wherever nothing else is drawn.
     window.add_css_class("smarterterm");
+    see_through(&window, settings);
     if quake {
         QUAKE.with_borrow(|slot| slot.set(Some(&window)));
         window.add_css_class("quake");

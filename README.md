@@ -25,10 +25,10 @@ cargo build --release -p stctl -p st-session -p stlocal && tools/build-wta.sh --
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 254 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 256 checks
 tools/ssh-trial.sh                       # sessions on a host over real OpenSSH, against a private sshd on this machine
 tools/a11y-check.sh                      # what a screen reader reads, on a private display and bus
-tools/wayland-check.sh                   # what only Wayland shows (the quake window coming forward), under a private headless GNOME Shell
+tools/wayland-check.sh                   # what only Wayland shows (the quake window coming forward, a see-through pane), under a private headless GNOME Shell
 ```
 
 To have it in the applications menu, `tools/install-local.sh` copies the release programs into
@@ -654,6 +654,7 @@ features on or off, `{ "liga": 0, "ss01": 1 }`), `cursorShape`, `historySize`, `
 `backgroundImage` (a picture behind the text: a path, `~` allowed) with `backgroundImageOpacity` (0 to 1)
 and `backgroundImageStretchMode` (`"uniformToFill"`, the default, `"uniform"`, `"fill"`, `"none"`),
 `foreground`, `background` and `cursorColor` (colours of the profile's own, before its scheme's),
+`opacity` (see below),
 `unfocusedAppearance` (see below),
 and for a profile that is an SSH host `tmuxSession` and `hostSessions`; `taskContextEnabled`, `copyFormatting`,
 `launchMode`, `initialCols`, `initialRows`, `startupActions`, `tabSwitcherMode`, `newTabMenu`, `quakeHeightPercent`,
@@ -675,10 +676,17 @@ type into stands out, with Windows Terminal's `unfocusedAppearance`:
 { "name": "Bash", "unfocusedAppearance": { "colorScheme": "Campbell", "foreground": "#888888", "cursorShape": "emptyBox" } }
 ```
 
-It takes `colorScheme`, `foreground`, `background`, `cursorColor`, `cursorShape` and
+It takes `colorScheme`, `foreground`, `background`, `cursorColor`, `cursorShape`, `opacity` and
 `backgroundImage` (with its opacity and stretch mode); what it leaves out stays as the profile
 has it. In `profiles.defaults` it holds for every profile. A pane is without the keyboard
 while another pane, the agent pane or another window has it.
+
+A profile's `"opacity"`, from 0 to 100 as in Windows Terminal, lets what is behind the window
+show through its panes: `"opacity": 85` draws the background colour at 85 percent. Text, the
+cells a program colours itself, the title bar, the tabs and the status bar stay solid, and a
+window with no such profile is as opaque as ever. The desktop does the blending, so it needs a
+compositor (GNOME on Wayland or X11 has one). There is no blur: `useAcrylic` is read and
+changes nothing.
 
 One tab can be given a colour of its own, whatever its profile says: "Tab colour" in the command
 palette (`Terminal.OpenTabColorPicker`) or "Colour…" in a tab's right-click menu offers a dozen
@@ -817,7 +825,7 @@ Still missing, compared with Intelligent Terminal and the Windows Terminal it is
   ported; a model on this machine works without one), and Copilot itself untried.
 - Windows: always on top, a quake window pinned to the top edge (a compositor's doing on Wayland).
 - Panes and tabs: moving a pane into another window.
-- Appearance: translucency (`opacity`, `useAcrylic`), shaders.
+- Appearance: the blur of `useAcrylic` (the opacity works), changing the opacity with a key, shaders.
 
 Not affiliated with or endorsed by Microsoft.
 
