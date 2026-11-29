@@ -64,7 +64,7 @@ Rust comes from rustup (`~/.cargo/bin`; run `. ~/.cargo/env` in a shell that pre
   The app runs the release build of the helper when there is one, so after changing the helper
   rebuild with `--release` before testing through the app.
 - `tools/gui-smoke.sh [display]` — the whole app on a private Xvfb display, driven with synthetic
-  keys and mouse (`tools/xtest.py`) and checked through `stctl`: 235 checks from typing to the agent
+  keys and mouse (`tools/xtest.py`) and checked through `stctl`: 237 checks from typing to the agent
   pane (a mock agent, and `stlocal` with a stand-in for Ollama), tmux tabs, SSH host profiles, tmux and our own helper on a host (a stand-in `ssh`), the quake window, layout and scrollback restore and hosted sessions. Run it after any change to `st-gtk` or `st-app`
   (`cargo build --workspace` first, and `cargo build -p st-session --example take` for its takeover
   check: `cargo test` does not rebuild the binaries).
@@ -72,6 +72,10 @@ Rust comes from rustup (`~/.cargo/bin`; run `. ~/.cargo/env` in a shell that pre
   OpenSSH: a private sshd on 127.0.0.1 run as the user with keys and a home of its own, the
   connection killed and found again (23 checks, about four minutes). Run it after a change to
   `st-app/src/tmux.rs`, `remote.rs`, `ssh.rs` or `st-session`.
+- `tools/build-host-helpers.sh` — the session helper (`sthost`) for hosts of other kinds than this
+  machine, static, for every musl Linux target rustup has (`aarch64-unknown-linux-musl` is installed
+  here); into `target/host-helpers`, which the app in a checkout and `tools/build-deb.sh` both use.
+  Run it before building a package, after a change to `st-session`, `st-core` or `st-pty`.
 - `tools/a11y-check.sh [display]` — what a screen reader reads, sees selected and is told of the text's look (AT-SPI, 18 checks), on a private Xvfb display inside a private
   D-Bus session whose only service is the accessibility bus. Never use a plain `dbus-run-session` for
   such tests: its standard service directories start portals, gvfs and the keyring with the real
@@ -88,6 +92,9 @@ re-synced; never reformat or reorganise upstream files.
 - Only `st-gtk` and `st-app` may depend on GTK; `st-core` and `st-pty` stay headless and testable without a display.
 
 - Target baseline: Ubuntu 24.04 LTS (GTK 4.14, libadwaita 1.5, GNOME 46, Wayland first, X11 working).
+- Nothing specific to Szymon's own setup in tracked files or commit messages: no names or addresses
+  of his machines, key files, home paths or his own settings. Write "a host", "a Raspberry Pi";
+  tests use made-up names. Facts about his machines belong in his knowledge base (`DECISIONS.md`, 2026-11-29).
 - GUI tests and screenshots run on a private Xvfb/headless display, never on the real desktop (`DISPLAY=:0`).
 - Anything that starts smarterterm for a test must set `SMARTERTERM_TMUX_SOCKET` and `SCREENDIR` to private
   paths (and `DBUS_SESSION_BUS_ADDRESS` to a path that does not exist): otherwise "Attach to tmux" and

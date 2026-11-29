@@ -55,17 +55,28 @@ if [ "\$1" = -G ]; then printf 'hostname 127.0.0.1\nport %s\n' "\$(cat "$work/ss
 for a in "\$@"; do printf "<%s>" "\$a"; done >> "$work/ssh.log"
 echo >> "$work/ssh.log"
 for last in "\$@"; do :; done
+# Two "hosts" that are other kinds of machine, each with a home of its own.
+rh="$work/rh"; rs="$work/rs"
+case " \$* " in
+    *" me@armbox "*) rh="$work/rh-arm"; rs="$work/rs-arm"; [ "\$last" = "uname -sm" ] && { echo "Linux smokearch"; exit 0; } ;;
+    *" me@oddbox "*) rh="$work/rh-odd"; rs="$work/rs-odd"; [ "\$last" = "uname -sm" ] && { echo "Plan9 mips"; exit 0; } ;;
+esac
 case "\$last" in
     "tmux -CC "*) tmux -S "$work/remote.sock" \${last#tmux }; status=\$?
                   [ \$status -gt 128 ] && exit 255; exit \$status ;;
     # What smarterterm runs on a host for the shells its own helper keeps there: run here,
     # with a home and a place for the sessions that are this run's own.
     *" on-host "*|"uname -sm"|"mkdir -p "*|"rm -f "*)
-                  HOME="$work/rh" SMARTERTERM_SESSIONS_DIR="$work/rs" exec sh -c "\$last" ;;
+                  HOME="\$rh" SMARTERTERM_SESSIONS_DIR="\$rs" exec sh -c "\$last" ;;
 esac
 exec /bin/bash --noprofile
 SSH
 chmod +x "$work/bin/ssh"
+# A session helper "built for another kind of host" (in truth this machine's, told apart by
+# its last bytes), where the app is told to look for such helpers.
+mkdir -p "$work/hosts"
+cp "$bin/sthost" "$work/hosts/sthost-linux-smokearch"
+printf 'smokearch' >> "$work/hosts/sthost-linux-smokearch"
 
 failed=0; passed=0
 check() { # check NAME COMMAND...: passes if the command succeeds
@@ -148,6 +159,7 @@ launch() {
       exec 9<"$work/leak-marker"   # a file the app holds open; see holds_marker
       DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus HOME="$home" SHELL=/bin/bash DISPLAY=":$n" PATH="$work/bin:$PATH" \
       SMARTERTERM_TMUX_SOCKET="$work/tmux.sock" SCREENDIR="$work/screens" OLLAMA_HOST="127.0.0.1:$ollama_port" \
+      SMARTERTERM_HOST_HELPERS="$work/hosts" \
       GDK_BACKEND=x11 GSK_RENDERER=cairo XDG_RUNTIME_DIR="$runtime" XDG_CONFIG_HOME="$home/.config" \
       XDG_STATE_HOME="$home/.local/state" exec "$bin/smarterterm" > "$work/app.log" 2>&1 ) &
     app=$!
@@ -724,7 +736,7 @@ Host ownbox
     ControlPath ~/.ssh/cm-%C
 CONF
 printf 'Host included\n' > "$home/.ssh/conf.d/10-more.conf"
-settings '' ', { "name": "Hand box", "commandline": "ssh -p 2222 me@handbox" }, { "name": "Mux box", "commandline": "ssh me@muxbox", "tmuxSession": "work" }, { "name": "Kept box", "commandline": "ssh me@keptbox", "hostSessions": true }'
+settings '' ', { "name": "Hand box", "commandline": "ssh -p 2222 me@handbox" }, { "name": "Mux box", "commandline": "ssh me@muxbox", "tmuxSession": "work" }, { "name": "Kept box", "commandline": "ssh me@keptbox", "hostSessions": true }, { "name": "Arm box", "commandline": "ssh me@armbox", "hostSessions": true }, { "name": "Odd box", "commandline": "ssh me@oddbox", "hostSessions": true }'
 sleep 1.5
 tabs_before=$(count tabs)
 st list-profiles > "$work/profiles"
@@ -864,6 +876,16 @@ x key ctrl+shift+w sleep 1.5
 check "closing a kept shell's pane ends it on the host" is "$(count tabs)/$(kept list | wc -l)" "$((tabs_now + 2))/2"
 x key ctrl+shift+w sleep 1.2 key ctrl+shift+w sleep 1.5
 check "and so the others" is "$(count tabs)/$(kept list | wc -l)" "$tabs_now/0"
+# Hosts that are another kind of machine: the helper built for the kind is the one copied.
+x key ctrl+shift+p sleep 0.5 type "arm box" sleep 0.4 key Return sleep 3
+st press-button "me@armbox has no session helper" >/dev/null; sleep 5
+check "a host of another kind gets the helper built for its kind, and a shell it keeps there opens in a tab" \
+    sh -c "[ $(count tabs) = $((tabs_now + 1)) ] && cmp -s '$work/hosts/sthost-linux-smokearch' '$work/rh-arm/.local/share/smarterterm/'sthost-*"
+x key ctrl+shift+w sleep 1.5
+x key ctrl+shift+p sleep 0.5 type "odd box" sleep 0.4 key Return sleep 3
+st press-button "me@oddbox has no session helper" >/dev/null; sleep 3
+check "a host of a kind there is no helper for is told so, and nothing is copied there" \
+    sh -c "grep -qF 'me@oddbox is a kind of machine (Plan9 mips) this smarterterm has no session helper for' '$work/events.jsonl' && [ ! -e '$work/rh-odd/.local/share/smarterterm' ] && [ $(count tabs) = $tabs_now ]"
 settings '"disabledProfileSources": ["Windows.Terminal.SSH"],'
 sleep 1.5
 check "disabledProfileSources turns the SSH profiles off" sh -c "'$bin/stctl' list-profiles > '$work/profiles' && grep -q Bash '$work/profiles' && ! grep -q 'SSH - ' '$work/profiles'"

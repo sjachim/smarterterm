@@ -78,9 +78,56 @@ fn shown_on(host: &str) -> Vec<(String, TerminalView)> {
 /// The helper as it is here and as it is called on a host.
 #[derive(Clone)]
 struct Helper {
+    /// The one built for this machine.
     local: PathBuf,
+    /// Those built for hosts of other kinds (`tools/build-host-helpers.sh`), each with what
+    /// `uname -sm` says on a host it runs on.
+    others: Vec<(String, PathBuf)>,
     /// Its place on a host, from the home directory there.
     remote: String,
+}
+
+impl Helper {
+    /// The file to copy to a host where `uname -sm` says `kind`. One built for hosts is taken
+    /// before this machine's own: it is static, so the host's C library does not matter to it.
+    fn for_kind(&self, kind: &str) -> Option<&std::path::Path> {
+        let built = self.others.iter().find(|(its, _)| its == kind).map(|(_, path)| path.as_path());
+        built.or_else(|| (kind == this_kind()).then_some(self.local.as_path()))
+    }
+
+    /// The kinds of host there is a helper for, for a message.
+    fn kinds(&self) -> String {
+        let mut kinds = vec![this_kind()];
+        kinds.extend(self.others.iter().map(|(kind, _)| kind.clone()).filter(|kind| *kind != this_kind()));
+        kinds.join(", ")
+    }
+}
+
+/// Where the helpers for hosts of other kinds are: named by `SMARTERTERM_HOST_HELPERS`, in
+/// the package (`/usr/libexec/smarterterm/hosts`), or in a checkout's `target/host-helpers`.
+fn host_helpers() -> Vec<(String, PathBuf)> {
+    let exe = std::env::current_exe().ok();
+    let prefix = exe.as_deref().and_then(|exe| exe.parent()).and_then(|dir| dir.parent());
+    let places = [
+        std::env::var_os("SMARTERTERM_HOST_HELPERS").map(PathBuf::from),
+        prefix.map(|prefix| prefix.join("libexec/smarterterm/hosts")),
+        prefix.map(|target| target.join("host-helpers")),
+    ];
+    let Some(entries) = places.into_iter().flatten().find_map(|place| std::fs::read_dir(place).ok()) else { return Vec::new() };
+    let mut found: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| Some((kind_of_helper(entry.file_name().to_str()?)?, entry.path())))
+        .filter(|(_, path)| path.is_file())
+        .collect();
+    found.sort();
+    found
+}
+
+/// What `uname -sm` says where the helper in a file of this name runs: `sthost-linux-aarch64`
+/// is for `Linux aarch64`.
+fn kind_of_helper(file_name: &str) -> Option<String> {
+    let machine = file_name.strip_prefix("sthost-linux-")?;
+    (!machine.is_empty() && machine.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')).then(|| format!("Linux {machine}"))
 }
 
 /// The helper of this build: `sthost`, named on the host after its contents, so that a host
@@ -93,10 +140,15 @@ fn helper() -> Result<Helper, String> {
         return Ok(helper);
     }
     let local = crate::agent::locate_tool("sthost", "SMARTERTERM_STHOST").ok_or("`sthost` was not found next to smarterterm or on PATH")?;
-    let bytes = std::fs::read(&local).map_err(|err| format!("{}: {err}", local.display()))?;
-    // FNV-1a: only to tell builds apart, nothing is trusted because of it.
-    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3));
-    let helper = Helper { local, remote: format!(".local/share/smarterterm/sthost-{hash:016x}") };
+    let others = host_helpers();
+    // FNV-1a over all of them, so that the name is one build's whatever the kind of host:
+    // only to tell builds apart, nothing is trusted because of it.
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for path in std::iter::once(&local).chain(others.iter().map(|(_, path)| path)) {
+        let bytes = std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?;
+        hash = bytes.iter().fold(hash, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3));
+    }
+    let helper = Helper { local, others, remote: format!(".local/share/smarterterm/sthost-{hash:016x}") };
     HELPER.with_borrow_mut(|slot| *slot = Some(helper.clone()));
     Ok(helper)
 }
@@ -169,20 +221,20 @@ fn install(program: &str, host: &SshHost, helper: &Helper) -> Result<(), String>
         return Err(connection_trouble(&host.name, &complaint));
     }
     let kind = kind.trim();
-    if kind != this_kind() {
+    let Some(local) = helper.for_kind(kind) else {
         return Err(format!(
-            "{} is another kind of machine ({kind}; the session helper here is built for {}). A helper for it has to be built first.",
+            "{} is a kind of machine ({kind}) this smarterterm has no session helper for: it has them for {}.",
             host.name,
-            this_kind()
+            helper.kinds()
         ));
-    }
+    };
     let place = format!("\"$HOME/{}\"", helper.remote);
     let part = format!("\"$HOME/{}.part\"", helper.remote);
     // Older builds of the helper go; sessions they still run are not disturbed by that. On
     // its own, since a shell may count a pattern that matches nothing as a failure.
     run_on(program, host, "rm -f \"$HOME\"/.local/share/smarterterm/sthost-*", None).ok();
     let copy = format!("mkdir -p \"$HOME/.local/share/smarterterm\" && cat > {part} && chmod 700 {part} && mv {part} {place}");
-    let (code, _, complaint) = run_on(program, host, &copy, Some(&helper.local))?;
+    let (code, _, complaint) = run_on(program, host, &copy, Some(local))?;
     if code != 0 {
         return Err(format!("{}: the helper could not be copied: {}", host.name, if complaint.is_empty() { format!("code {code}") } else { complaint }));
     }
@@ -557,8 +609,34 @@ mod tests {
 
     #[test]
     fn the_helper_is_called_from_the_home_directory_of_the_host() {
-        let helper = Helper { local: "/usr/bin/sthost".into(), remote: ".local/share/smarterterm/sthost-00ff".into() };
+        let helper = Helper { local: "/usr/bin/sthost".into(), others: Vec::new(), remote: ".local/share/smarterterm/sthost-00ff".into() };
         assert_eq!(on_host(&helper, "attach s1"), "\"$HOME/.local/share/smarterterm/sthost-00ff\" on-host attach s1");
+    }
+
+    #[test]
+    fn a_host_gets_the_helper_built_for_its_kind() {
+        let other = if this_kind() == "Linux aarch64" { "Linux riscv64" } else { "Linux aarch64" };
+        let mut helper = Helper {
+            local: "/usr/bin/sthost".into(),
+            others: vec![(other.to_string(), "/hosts/sthost-linux-other".into())],
+            remote: String::new(),
+        };
+        assert_eq!(helper.for_kind(other), Some(std::path::Path::new("/hosts/sthost-linux-other")));
+        assert_eq!(helper.for_kind(&this_kind()), Some(std::path::Path::new("/usr/bin/sthost")));
+        assert_eq!(helper.for_kind("Darwin arm64"), None);
+        assert_eq!(helper.kinds(), format!("{}, {other}", this_kind()));
+        // A static helper for this kind of machine is taken before the one that needs its C library.
+        helper.others.push((this_kind(), "/hosts/sthost-linux-same".into()));
+        assert_eq!(helper.for_kind(&this_kind()), Some(std::path::Path::new("/hosts/sthost-linux-same")));
+    }
+
+    #[test]
+    fn a_helper_file_says_in_its_name_where_it_runs() {
+        assert_eq!(kind_of_helper("sthost-linux-aarch64").as_deref(), Some("Linux aarch64"));
+        assert_eq!(kind_of_helper("sthost-linux-x86_64").as_deref(), Some("Linux x86_64"));
+        for odd in ["sthost", "sthost-linux-", "sthost-linux-a b", "sthost-linux-aarch64.part", "wta"] {
+            assert_eq!(kind_of_helper(odd), None, "{odd}");
+        }
     }
 
     #[test]

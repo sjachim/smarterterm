@@ -3,9 +3,12 @@
 # Only builds the file; installing it (`sudo apt install ./target/deb/smarterterm_*.deb`) is up to you.
 #
 # Build first:  cargo build --release -p st-app -p stctl -p stex -p stmd -p st-session -p stlocal && tools/build-wta.sh --release
+# and, for the session helper to fit hosts of other kinds as well, tools/build-host-helpers.sh
+# (what it has left in target/host-helpers is packed; without it the package is built all the same).
 #
 # Layout: the commands in /usr/bin (smarterterm, stctl, stex, stmd, sthost, stlocal); the agent helper,
 # not a command of its own, in /usr/libexec/smarterterm/wta, where smarterterm looks for it; the
+# session helpers for hosts of other kinds in /usr/libexec/smarterterm/hosts; the
 # launcher entry and icon under /usr/share; the licence and notices in /usr/share/doc/smarterterm,
 # with every Rust crate built into the programs and its licence text (tools/crate-licences.py).
 set -eu
@@ -35,6 +38,14 @@ for program in $programs; do
     install -m 755 -s "$repo/target/release/$program" "$stage/usr/bin/$program"
 done
 install -m 755 -s "$wta" "$stage/usr/libexec/smarterterm/wta"
+# Built stripped, and not for this machine: its `strip` may not know them.
+hosts=""
+for helper in "$repo"/target/host-helpers/sthost-linux-*; do
+    [ -f "$helper" ] || continue
+    mkdir -p "$stage/usr/libexec/smarterterm/hosts"
+    install -m 755 "$helper" "$stage/usr/libexec/smarterterm/hosts/"
+    hosts="$hosts ${helper##*/sthost-linux-}"
+done
 install -m 644 "$repo/data/$id.desktop" "$stage/usr/share/applications/$id.desktop"
 install -m 644 "$repo/data/$id.svg" "$stage/usr/share/icons/hicolor/scalable/apps/$id.svg"
 
@@ -97,4 +108,4 @@ Description: terminal emulator with an AI agent pane
 EOF
 
 dpkg-deb --root-owner-group --build "$stage" "$repo/target/deb/$name.deb" >/dev/null
-echo "built target/deb/$name.deb"
+echo "built target/deb/$name.deb (session helpers for hosts:${hosts:- none but this machine's kind})"

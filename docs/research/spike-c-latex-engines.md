@@ -62,7 +62,7 @@ Commands used for the measurements:
 time cargo build --release                       # clean build, default release profile
 cargo tree --prefix none | sed 's/ (\*)//' | sort -u | wc -l
 strip <copy of the binary>; ls -l
-cp /home/szymon/src/smarterterm/deny.toml . && cargo deny check licenses
+cp ~/src/smarterterm/deny.toml . && cargo deny check licenses
 /usr/bin/time -f '%e s, %M KB' <bin> --em 18 --display --out x.png 'TEX'
 ```
 

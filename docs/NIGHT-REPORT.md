@@ -14,14 +14,15 @@ terminal before you have tried the ones here.
 - Nothing was installed on your real hosts and no desktop setting was changed. To use quake mode
   from anywhere, bind `stctl quake` to a key yourself (README, "The quake window").
 - The new `.deb` is built but not installed: `sudo apt install --reinstall ./target/deb/smarterterm_0.0.1_amd64.deb`.
-- To try on `pidp11`: add `{ "name": "SSH - pidp11", "tmuxSession": true }` to `profiles.list` (or
+- To try on a host of yours: add `{ "name": "SSH - HOST", "tmuxSession": true }` to `profiles.list` (or
   the switch on the profile's page in the settings window), open the profile, then unplug or
   suspend and see it come back by itself.
 - The helper for hosts without tmux only fits hosts of this machine's kind (x86-64 Linux, glibc
-  2.34 or newer, which Proxmox VE 8 has): it should work on `pve`, not on the Raspberry Pis (`fidopi`, `pidp11`), which need a cross-built
+  2.34 or newer): it should work on your x86-64 host, not on the Raspberry Pis, which need a cross-built
   helper. That needs a toolchain installed outside the repository, so I left it
-  (`docs/OPEN-QUESTIONS.md`). I did not try it on `pve`: it is your hypervisor, and installing a
-  program there is yours to start ("Install It" in the window does it when you ask).
+  (`docs/OPEN-QUESTIONS.md`; built later that day at your word, see `STATE.md`). I did not try it
+  on a real host: installing a program there is yours to start ("Install It" in the window does it
+  when you ask).
 - Six new rows in `docs/OPEN-QUESTIONS.md` (keep-alive for tmux hosts, what the helper copies,
   what closing a kept shell does, what `?task` sends, quake's key and place, scrollback on disk).
 - The README's "Still missing" list at its end is what is left of the comparison I gave you.
@@ -122,7 +123,7 @@ You said "work on next things", then to use subagents for several things at once
   isolating variables on lines of their own.
 - `~/.ssh/known_hosts` was rewritten at 17:46 and 18:00 while the SSH work ran. It does not look
   like us: every real `ssh` used a scratch `known_hosts`, the two test hosts (`[127.0.0.1]:42295`
-  and `:42296`) are not in the file, and a key `id_fidopi_setup` of yours appeared at 17:33. If you
+  and `:42296`) are not in the file, and a new key of yours appeared in `~/.ssh` at 17:33. If you
   were not using ssh then, look at the file.
 - Your call on the new rows in `docs/OPEN-QUESTIONS.md` (SSH hosts; screen-reader text).
 - To try: an "SSH - host" profile with a split and a new tab (one login); Orca reading a selection
@@ -684,7 +685,7 @@ not in the product.
   home directory was a scratch one, which Gemini does not trust, so the tools were never there. My
   night note "from a trusted folder it still said unavailable" was wrong: I had started the app in
   a trusted folder, but the session still started in the scratch home. On your machine the home
-  directory is trusted (`~/.gemini/trustedFolders.json` trusts `/home/szymon`), so on your
+  directory is trusted (in `~/.gemini/trustedFolders.json`), so on your
   desktop Gemini probably had the tools all along, and you would have met only cause 2.
   - Fixed anyway, because it was a real gap: the agent's session now starts in the folder the tab's
     pane is in when the agent pane is first opened (`--agent-source-cwd`, which is what upstream's
@@ -894,7 +895,7 @@ in `CLAUDE.md`, and each later run was followed by a check that the default serv
   - The helper offers the tool through a small MCP server on 127.0.0.1 named in the session. I
     probed that server by hand: it answers and lists the tool.
   - Gemini CLI 0.68 connects to such a server only when the session's folder is one it trusts
-    (`~/.gemini/trustedFolders.json`; yours trusts `/home/szymon`). A probe with a throwaway server
+    (`~/.gemini/trustedFolders.json`; yours trusts your home directory). A probe with a throwaway server
     and no prompt showed `initialize` and `tools/list` from a trusted folder and nothing at all from
     `/tmp`. So an agent pane opened in an untrusted folder never has the tools.
   - From a trusted folder it still said "unavailable", in two runs: once as a custom agent and once

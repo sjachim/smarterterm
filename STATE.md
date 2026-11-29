@@ -1,5 +1,5 @@
 # STATE — smarterterm (Intelligent Terminal for Ubuntu, GTK4 + Rust)
-Updated: 2026-11-29 (night) · by Claude Code (Fable 5.2)
+Updated: 2026-11-29 (midday) · by Claude Code (Fable 5.2)
 
 ## Goal
 A Linux (Ubuntu first) terminal emulator in Rust + GTK4 that matches Microsoft's Intelligent Terminal
@@ -30,7 +30,7 @@ itself, hosts without tmux can keep shells through our own helper, `?task` takes
 there is a quake window, and a round of parity features went in (image paste, the sidebar's agent
 filter and recent sessions, scrollback restore, focus mode, pane zoom, broadcast input, snippets,
 mark mode, pane and tab moves, launch size, HTML copy, background images, tab colours).
-492 tests, the 235 checks of `tools/gui-smoke.sh`, the 23 of `tools/ssh-trial.sh` and the 18 of `tools/a11y-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
+494 tests, the 237 checks of `tools/gui-smoke.sh`, the 23 of `tools/ssh-trial.sh` and the 18 of `tools/a11y-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -45,15 +45,15 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 ## Next
 What is left after the night of 2026-11-29 (done items are under "Done (recent)"):
 1. Szymon: try on the real desktop what the night added (list in `docs/NIGHT-REPORT.md`, newest
-   entry): a `tmuxSession` profile for `pidp11` coming back by itself, quake mode with a key bound
+   entry): a `tmuxSession` profile for a real host coming back by itself, quake mode with a key bound
    to `stctl quake`, Alt+V in the agent pane with a real agent, the sidebar's agent sessions,
    mark mode, a restored window's scrollback. Still open from before: the scrollbar and its ticks,
    box drawing, two `tmux -CC` sessions, "Attach to screen", the local model's Model row, Orca.
    Answer the OPEN-QUESTIONS rows (six new ones on 2026-11-29).
-2. The session helper for hosts of another kind (`fidopi`, `pidp11` are ARM): a cross-built
-   `sthost` (aarch64, and musl for older C libraries). Needs a toolchain outside the repository
-   (`rustup target add`, a linker or `cross`): Szymon's go-ahead. Then `remote::install` picks the
-   build that matches `uname -sm`.
+2. Szymon: press "Install It" for a 64-bit ARM host (a Raspberry Pi) with the package that
+   carries the helper for it. The helper was built and the choice by `uname -sm` is tested with a
+   stand-in, but the ARM program itself has not run anywhere yet (no ARM machine or emulator was
+   used from here).
 3. The README's "Still missing" list: an agent's own endpoint and key (the helper's credential
    store, `oo7`/Secret Service), always on top, the MRU tab switcher, a customised new-tab menu,
    the suggestions list, translucency, unfocused panes' own look, fragments, RTF copy.
@@ -250,7 +250,7 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
   one process per event; its log (`~/.local/state/smarterterm/IntelligentTerminal/logs/`, `WTA_LOG=debug`)
   says so when that fails.
 - Testing a real agent with a scratch `HOME`: make it a custom agent whose command restores the real one,
-  `"acpCustomCommand": "env HOME=/home/szymon gemini --acp"`, so only the agent sees the real credentials.
+  `"acpCustomCommand": "env HOME=<the real home> gemini --acp"`, so only the agent sees the real credentials.
 - The helper is the authority on a tab's fix state (`autofix_state` events, by tab id); the status bar only
   falls back to the pane's own last exit code when the helper has said nothing.
 - `wezterm-term` delivers replies (to DA1 etc.) and encoded keys on its own writer thread, after the call
@@ -357,6 +357,19 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-29 (midday) The session helper for hosts of other kinds (Szymon: "Yes, build it").
+  `tools/build-host-helpers.sh` builds `sthost` static (musl) for every such target rustup has,
+  linked by Rust's own `rust-lld` (no cross compiler, no system package), into
+  `target/host-helpers/sthost-linux-MACHINE`; `rustup target add aarch64-unknown-linux-musl` was
+  run here at his word. `remote.rs`: `Helper.others`, `for_kind` (the host's `uname -sm` chooses;
+  a static helper goes before this machine's own), `host_helpers()` (`SMARTERTERM_HOST_HELPERS`,
+  `/usr/libexec/smarterterm/hosts`, `target/host-helpers`); the name on the host is a mark of
+  all the helpers of the build. `tools/build-deb.sh` packs them. Two smoke checks with stand-in
+  hosts (another kind gets its helper; an unknown kind is told so and gets nothing). Not run: the
+  ARM program itself (no ARM machine or emulator here). Also his rule of the day: nothing of his
+  own setup in what may be shared (`DECISIONS.md`); host names and paths were taken out of the
+  notes. Commits before this one still have them, and one commit message names a host: to be
+  cleaned (history rewritten) before the repository is first shared, if he wants.
 - 2026-11-29 (night, unattended) Hosts, quake mode and a round of parity features. Details and how
   each was checked: `docs/NIGHT-REPORT.md`; defaults taken: six rows in `docs/OPEN-QUESTIONS.md`.
   - `tmuxSession` (profile; `true` or a session name): a host's profile opens in its tmux session,
@@ -399,14 +412,14 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
     `list-tabs`, `list-panes`. `tools/ssh-trial.sh`: both kinds of host sessions over real OpenSSH
     against a private sshd.
 - 2026-11-28 (night) The connection's tab of a tmux session on a host is hidden (Szymon, on seeing
-  it on `pidp11`: yes to hiding it). It is a tab while `ssh` logs in; when the session's tabs show
+  it on a host of his: yes to hiding it). It is a tab while `ssh` logs in; when the session's tabs show
   it is taken out of its tab with its program running (`window::take_out`, `HostGateway` in
   `tmux.rs`, which holds the pane then). How it ends is said once both tmux's side and `ssh`'s exit
   code are known: 255 is a lost connection (a notice that stays, with "Attach Again"), anything
   else is tmux's own reason, and a session the user left by closing its tabs says nothing (its
   `ssh` is ended after 3 s if it hangs). 9 smoke checks for tmux on a host in all (156); run again
   over real OpenSSH against the private sshd: attach, break, notice, attach again, leave by
-  "Close tab", no `ssh` left behind. Szymon's own first try on `pidp11` (tmux installed there by
+  "Close tab", no `ssh` left behind. Szymon's own first try on a Raspberry Pi of his (tmux installed there by
   him) showed the session; the hidden-tab build was installed on 2026-11-29 and he found it working there.
 - 2026-11-28 (late evening) "Attach to tmux on this host" (`Terminal.AttachTmuxOnHost`; palette and
   main menu): Szymon chose tmux on the host over a remote helper of ours for sessions that outlive

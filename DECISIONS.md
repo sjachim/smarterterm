@@ -2,6 +2,12 @@
 
 Decisions Szymon made or accepted that outlive the current work. Newest first.
 
+- 2026-11-29 — **Nothing specific to Szymon's own setup goes into what may be shared**: no names
+  or addresses of his machines, key files, home paths or his own settings in code, tests,
+  scripts, the README or commit messages; the notes (`STATE.md`, `docs/`) speak of "a host", "a
+  Raspberry Pi". Such facts live in his knowledge base, outside this repository.
+  Why: he may share smarterterm with others.
+
 - 2026-11-27 — **The window looks like Ubuntu's own Terminal by default**, not Windows Terminal: a
   header bar (new tab and profiles at the left, the tab's title, search and a main menu at the
   right), tabs in a row under it that share its width and hide with one tab, rounded corners, an

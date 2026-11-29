@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session -p stlocal && tools/build-wta.sh --
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 235 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 237 checks
 tools/ssh-trial.sh                       # sessions on a host over real OpenSSH, against a private sshd on this machine
 tools/a11y-check.sh                      # what a screen reader reads, on a private display and bus
 ```
@@ -509,12 +509,17 @@ first new tab of the profile.
 The helper is not on the host to begin with, and nothing is copied there unasked: the first
 time, the window says the host lacks it, with an "Install It" button. That copies one file, the
 `sthost` of this smarterterm, to `~/.local/share/smarterterm/sthost-<mark of its build>` on the
-host (an older build's file there is removed; shells it still runs carry on), after checking
-with `uname -sm` that the host is the same kind of machine: the helper is the program built for
-this one, so a host with another processor (a Raspberry Pi from a PC) cannot take it yet. As
-built on Ubuntu 24.04 it needs the host's C library to be glibc 2.34 or newer (Debian 12, Ubuntu
-22.04, Proxmox VE 8, or later); on an older one the copied helper does not start, the window
-says what the host said, and the file is removed again. The
+host (an older build's file there is removed; shells it still runs carry on). Which file is
+asked of the host first, with `uname -sm`: a host that is the same kind of machine as this one
+gets this machine's own `sthost`, and a host of another kind (a Raspberry Pi from a PC) gets
+the one built for its kind, if this smarterterm has it; if not, the window says so and copies
+nothing. `tools/build-host-helpers.sh` builds those for every static (musl) Linux target that
+rustup has (`rustup target add aarch64-unknown-linux-musl` for 64-bit ARM; the script names
+the others), and `tools/build-deb.sh` packs what it built. They are static, so the host's C
+library does not matter to them. This machine's own helper, as built on Ubuntu 24.04, needs
+glibc 2.34 or newer on the host (Debian 12, Ubuntu 22.04, or later); on an older one it does
+not start, the window says what the host said, and the file is removed again (a static helper
+for x86-64, `rustup target add x86_64-unknown-linux-musl`, is then taken instead). The
 sockets of the kept shells are in `~/.local/state/smarterterm/sessions` there. To remove it all,
 delete those two folders on the host.
 
