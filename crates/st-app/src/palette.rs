@@ -224,6 +224,25 @@ impl CommandPalette {
         });
     }
 
+    /// Move the selection by `step` rows, round the ends of the list.
+    pub fn step(&self, step: i32) {
+        self.move_selection(step);
+    }
+
+    /// Select the row at `index` of what is listed, if there is one.
+    pub fn select(&self, index: i32) {
+        if let Some(row) = self.list.row_at_index(index) {
+            self.list.select_row(Some(&row));
+            row.grab_focus();
+            self.entry.grab_focus_without_selecting();
+        }
+    }
+
+    /// Run the selected row, as Enter does.
+    pub fn commit(&self) {
+        self.run_selected();
+    }
+
     pub fn close(&self) {
         if !self.is_open() {
             return;

@@ -48,6 +48,8 @@ thread_local! {
     static GIVEN_TITLES: RefCell<std::collections::HashMap<u32, String>> = RefCell::new(std::collections::HashMap::new());
     /// Names the user gave tabs, by tab id. Such a name stays whatever the programs do.
     static TAB_NAMES: RefCell<std::collections::HashMap<u32, String>> = RefCell::new(std::collections::HashMap::new());
+    /// Colours the user chose for tabs, by tab id. Such a colour goes before the profile's.
+    static TAB_COLORS: RefCell<std::collections::HashMap<u32, st_settings::Color>> = RefCell::new(std::collections::HashMap::new());
     /// What the agent helper last reported about a failed command, by tab id.
     static FIX_STATES: RefCell<std::collections::HashMap<u32, FixState>> = RefCell::new(std::collections::HashMap::new());
     /// Which agent each tab's helper is talking to, as it last reported, by tab id.
@@ -496,10 +498,9 @@ pub(crate) fn with_control_socket(mut command: Command) -> Command {
 
 /// How a profile's terminals look: its font, colour scheme, history size and cursor.
 pub(crate) fn options_for(settings: &Settings, profile: &Profile) -> TerminalOptions {
-    let scheme = settings.scheme(&profile.color_scheme);
     let rgb = |c: st_settings::Color| Rgb(c.0, c.1, c.2);
     // Windows Terminal's cursor names, mapped to the three shapes terminals have in common.
-    let cursor = match profile.cursor_shape {
+    let cursor_of = |shape: st_settings::CursorShape| match shape {
         st_settings::CursorShape::Bar => (CursorShape::Bar, true),
         st_settings::CursorShape::Underscore
         | st_settings::CursorShape::DoubleUnderscore
@@ -508,19 +509,48 @@ pub(crate) fn options_for(settings: &Settings, profile: &Profile) -> TerminalOpt
             (CursorShape::Block, true)
         }
     };
+    // A scheme's colours, with those a profile gives of its own before them.
+    let colours = |scheme: &str, foreground: Option<st_settings::Color>, background: Option<st_settings::Color>, cursor: Option<st_settings::Color>| {
+        let scheme = settings.scheme(scheme);
+        Some(Palette {
+            foreground: rgb(foreground.unwrap_or(scheme.foreground)),
+            background: rgb(background.unwrap_or(scheme.background)),
+            cursor: rgb(cursor.unwrap_or(scheme.cursor)),
+            ansi: scheme.ansi.map(rgb),
+        })
+    };
+    let picture = |picture: &st_settings::BackgroundImage| st_gtk::Background {
+        path: picture.path.clone(),
+        opacity: picture.opacity as f32,
+        fit: match picture.stretch {
+            st_settings::StretchMode::None => st_gtk::Fit::Centre,
+            st_settings::StretchMode::Fill => st_gtk::Fit::Stretch,
+            st_settings::StretchMode::Uniform => st_gtk::Fit::Contain,
+            st_settings::StretchMode::UniformToFill => st_gtk::Fit::Cover,
+        },
+    };
     TerminalOptions {
         profile: profile.name.clone(),
         font: profile.font.description(),
         emulator: EmulatorOptions {
-            palette: Some(Palette {
-                foreground: rgb(scheme.foreground),
-                background: rgb(scheme.background),
-                cursor: rgb(scheme.cursor),
-                ansi: scheme.ansi.map(rgb),
-            }),
+            palette: colours(&profile.color_scheme, profile.foreground, profile.background, profile.cursor_color),
             scrollback: profile.history_size,
-            cursor,
+            cursor: cursor_of(profile.cursor_shape),
         },
+        // What is not said for a pane without the keyboard is as it is with it.
+        unfocused: profile.unfocused.as_ref().map(|unfocused| st_gtk::Unfocused {
+            emulator: EmulatorOptions {
+                palette: colours(
+                    unfocused.color_scheme.as_deref().unwrap_or(&profile.color_scheme),
+                    unfocused.foreground.or(profile.foreground),
+                    unfocused.background.or(profile.background),
+                    unfocused.cursor_color.or(profile.cursor_color),
+                ),
+                scrollback: profile.history_size,
+                cursor: cursor_of(unfocused.cursor_shape.unwrap_or(profile.cursor_shape)),
+            },
+            background: unfocused.background_image.as_ref().or(profile.background_image.as_ref()).map(picture),
+        }),
         keep_open: match profile.close_on_exit {
             st_settings::CloseOnExit::Automatic => KeepOpen::OnFailure,
             st_settings::CloseOnExit::Always => KeepOpen::Never,
@@ -529,18 +559,10 @@ pub(crate) fn options_for(settings: &Settings, profile: &Profile) -> TerminalOpt
         mark_failed_commands: profile.mark_failed_commands,
         scrollbar: profile.scrollbar,
         scrollbar_marks: profile.marks_on_scrollbar,
-        copy_html: settings.copy_formatting,
+        copy_html: settings.copy_formatting.html,
+        copy_rtf: settings.copy_formatting.rtf,
         font_features: profile.font.feature_settings(),
-        background: profile.background_image.as_ref().map(|picture| st_gtk::Background {
-            path: picture.path.clone(),
-            opacity: picture.opacity as f32,
-            fit: match picture.stretch {
-                st_settings::StretchMode::None => st_gtk::Fit::Centre,
-                st_settings::StretchMode::Fill => st_gtk::Fit::Stretch,
-                st_settings::StretchMode::Uniform => st_gtk::Fit::Contain,
-                st_settings::StretchMode::UniformToFill => st_gtk::Fit::Cover,
-            },
-        }),
+        background: profile.background_image.as_ref().map(picture),
         padding: st_gtk::Padding {
             left: profile.padding.left as f32,
             top: profile.padding.top as f32,
@@ -1148,9 +1170,14 @@ pub(crate) fn open_recent_session(tabs: &adw::TabView, id: &str) {
     ));
 }
 
-/// The colour that marks a tab: its profile's `tabColor` (the profile of its first pane).
+/// The colour that marks a tab: the one chosen for it, else its profile's `tabColor` (the
+/// profile of its first pane).
 pub(crate) fn tab_color(page: &adw::TabPage, settings: &Settings) -> Option<st_settings::Color> {
-    let pane = pane_root(page).and_then(|root| panes::terminals(&root).into_iter().next())?;
+    let root = pane_root(page)?;
+    if let Some(chosen) = TAB_COLORS.with_borrow(|colors| colors.get(&tab_id(&root)).copied()) {
+        return Some(chosen);
+    }
+    let pane = panes::terminals(&root).into_iter().next()?;
     let profile = pane.profile();
     settings.profiles.iter().chain(&settings.hidden_profiles).find(|candidate| candidate.name == profile)?.tab_color
 }
@@ -1158,6 +1185,108 @@ pub(crate) fn tab_color(page: &adw::TabPage, settings: &Settings) -> Option<st_s
 /// Show a tab's colour as a dot beside its title, or no dot for a tab without one.
 fn show_tab_color(page: &adw::TabPage, settings: &Settings) {
     page.set_icon(tab_color(page, settings).map(color_dot).as_ref());
+}
+
+/// Give a tab a colour of its own, or with `None` return it to its profile's.
+pub(crate) fn set_tab_color(tabs: &adw::TabView, page: &adw::TabPage, color: Option<st_settings::Color>) {
+    let Some(root) = pane_root(page) else { return };
+    let tab = tab_id(&root);
+    TAB_COLORS.with_borrow_mut(|colors| match color {
+        Some(color) => colors.insert(tab, color),
+        None => colors.remove(&tab),
+    });
+    let settings = current_settings();
+    show_tab_color(page, &settings);
+    refresh_sidebar(tabs);
+    let shown = tab_color(page, &settings).map(|color| color.hex()).unwrap_or_default();
+    crate::control::emit("tab_color_changed", json!({ "tab_id": tab.to_string(), "window_id": window_id(tabs).to_string(), "color": shown }));
+}
+
+/// The colours offered for a tab, with what each is called.
+const TAB_SWATCHES: [(&str, &str); 12] = [
+    ("Red", "#e5484d"),
+    ("Orange", "#f76b15"),
+    ("Amber", "#ffc53d"),
+    ("Green", "#46a758"),
+    ("Teal", "#12a594"),
+    ("Cyan", "#00a2c7"),
+    ("Blue", "#3e63dd"),
+    ("Violet", "#6e56cf"),
+    ("Purple", "#8e4ec6"),
+    ("Pink", "#d6409f"),
+    ("Brown", "#ad7f58"),
+    ("Grey", "#8b8d98"),
+];
+
+/// Ask for a colour for a tab (the selected one unless another is given): one of a few on
+/// offer, or any, written as `#RRGGBB`.
+fn choose_tab_color(ctx: &Ctx, page: Option<adw::TabPage>) {
+    let Some(page) = page.or_else(|| ctx.tabs.selected_page()) else { return };
+    let Some(root) = pane_root(&page) else { return };
+    let current = TAB_COLORS.with_borrow(|colors| colors.get(&tab_id(&root)).map(st_settings::Color::hex)).unwrap_or_default();
+    let entry = gtk::Entry::builder().text(current.as_str()).placeholder_text("#RRGGBB").activates_default(true).build();
+    let swatches = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .min_children_per_line(6)
+        .max_children_per_line(6)
+        .homogeneous(true)
+        .build();
+    let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
+    content.append(&swatches);
+    content.append(&entry);
+    let dialog = adw::AlertDialog::builder()
+        .heading("Tab colour")
+        .body("A dot of this colour marks the tab, in the tab row and the sidebar.")
+        .extra_child(&content)
+        .default_response("set")
+        .close_response("cancel")
+        .build();
+    dialog.add_responses(&[("cancel", "Cancel"), ("none", "The Profile\u{2019}s Own"), ("set", "Set")]);
+    dialog.set_response_appearance("set", adw::ResponseAppearance::Suggested);
+    for (name, hex) in TAB_SWATCHES {
+        let Some(color) = st_settings::Color::parse(hex) else { continue };
+        let button = gtk::Button::builder().child(&gtk::Image::builder().gicon(&color_dot(color)).pixel_size(24).build()).tooltip_text(name).css_classes(["flat"]).build();
+        button.update_property(&[gtk::accessible::Property::Label(name)]);
+        button.connect_clicked(glib::clone!(
+            #[weak(rename_to = tabs)]
+            ctx.tabs,
+            #[weak]
+            page,
+            #[weak]
+            dialog,
+            move |_| {
+                set_tab_color(&tabs, &page, Some(color));
+                dialog.close();
+            }
+        ));
+        swatches.insert(&button, -1);
+    }
+    dialog.connect_response(None, glib::clone!(
+        #[weak(rename_to = tabs)]
+        ctx.tabs,
+        #[weak(rename_to = toasts)]
+        ctx.toasts,
+        #[weak]
+        page,
+        #[weak]
+        entry,
+        move |_, response| {
+            let text = entry.text().trim().to_string();
+            match (response, st_settings::Color::parse(&text)) {
+                ("set", Some(color)) => set_tab_color(&tabs, &page, Some(color)),
+                ("set", None) if !text.is_empty() => {
+                    toast(&toasts, &format!("\u{201c}{text}\u{201d} is not a colour like #RRGGBB"), 6);
+                }
+                ("set" | "none", _) => set_tab_color(&tabs, &page, None),
+                _ => {}
+            }
+            if let Some(pane) = active_pane(&tabs) {
+                panes::focus_later(&pane);
+            }
+        }
+    ));
+    dialog.present(ctx.window.upgrade().as_ref());
+    entry.grab_focus();
 }
 
 /// A filled circle of a colour, as an icon.
@@ -1459,7 +1588,8 @@ fn snapshot(window: &adw::ApplicationWindow, tabs: &adw::TabView) -> SavedWindow
                 return None;
             }
             let name = TAB_NAMES.with_borrow(|names| names.get(&tab_id(&root)).cloned());
-            Some(SavedTab { name, panes: describe(&root.child()?, &mut keep_text)? })
+            let color = TAB_COLORS.with_borrow(|colors| colors.get(&tab_id(&root)).map(st_settings::Color::hex));
+            Some(SavedTab { name, color, panes: describe(&root.child()?, &mut keep_text)? })
         })
         .collect();
     SavedWindow {
@@ -1529,6 +1659,12 @@ fn restore(tabs: &adw::TabView, settings: &Settings, saved: &SavedWindow) -> boo
         if let Some(name) = &tab.name {
             TAB_NAMES.with_borrow_mut(|names| names.insert(id, name.clone()));
             show_title(tabs, &pane);
+        }
+        if let Some(color) = tab.color.as_deref().and_then(st_settings::Color::parse) {
+            TAB_COLORS.with_borrow_mut(|colors| colors.insert(id, color));
+            if let Some(page) = panes::root_of(&pane).and_then(|root| page_of(tabs, &root)) {
+                show_tab_color(&page, settings);
+            }
         }
         pages.push(pane);
     }
@@ -1649,6 +1785,39 @@ fn select_relative(tabs: &adw::TabView, step: i32) {
     }
 }
 
+/// What the keys for the next and the previous tab do (`tabSwitcherMode`). Pressed with Ctrl or
+/// Alt, they open a list of the tabs, in the order of the tab row or the one used last first,
+/// with the tab `step` away selected; pressed again they move on through it, and letting go
+/// of Ctrl or Alt goes to the selected tab. With the list turned off, or asked for without
+/// such a key (from the command palette, a menu), it is the next tab of the row at once.
+fn switch_tabs(ctx: &Ctx, settings: &Settings, step: i32) {
+    let tabs = &ctx.tabs;
+    let count = tabs.n_pages();
+    if count < 2 {
+        return;
+    }
+    if settings.tab_switcher_mode == st_settings::TabSwitcherMode::Disabled || !ctx.chord_held.get() {
+        return select_relative(tabs, step);
+    }
+    let mut order: Vec<(i32, u32, String)> = (0..count)
+        .map(|position| {
+            let page = tabs.nth_page(position);
+            (position, pane_root(&page).map_or(0, |root| tab_id(&root)), page.title().to_string())
+        })
+        .collect();
+    if settings.tab_switcher_mode == st_settings::TabSwitcherMode::Mru {
+        // Tabs that were never looked at keep their order, after the others.
+        let recent = ctx.recent.borrow();
+        order.sort_by_key(|(_, id, _)| recent.iter().position(|had| had == id).unwrap_or(usize::MAX));
+    }
+    let current = tabs.selected_page().map_or(0, |page| tabs.page_position(&page));
+    let at = order.iter().position(|(position, _, _)| *position == current).unwrap_or(0) as i32;
+    let rows = order.into_iter().map(|(position, _, title)| (Action::SwitchToTab(position as usize), title, (position + 1).to_string())).collect();
+    ctx.palette.open_with(rows, "Switch to a tab");
+    ctx.palette.select((at + step).rem_euclid(count));
+    ctx.switching.set(true);
+}
+
 /// Everything an action may need: the window's parts and the settings.
 struct Ctx {
     app: glib::WeakRef<adw::Application>,
@@ -1660,6 +1829,13 @@ struct Ctx {
     sidebar: gtk::Box,
     palette: Rc<CommandPalette>,
     search: Rc<SearchBar>,
+    /// The palette is open as the list of tabs that the keys for the next and the previous tab
+    /// walk through: letting go of their Ctrl or Alt chooses.
+    switching: Cell<bool>,
+    /// The action being run came from a key pressed with Ctrl or Alt, which may still be held.
+    chord_held: Cell<bool>,
+    /// The tabs by their ids, the one used last first.
+    recent: RefCell<Vec<u32>>,
 }
 
 /// The key that was pressed, named independently of Shift and of the keyboard layout's symbols:
@@ -2105,8 +2281,8 @@ fn carry_out(ctx: &Ctx, action: Action) -> bool {
                 toggle_quake(&app, settings, None);
             }
         }
-        Action::NextTab => select_relative(tabs, 1),
-        Action::PrevTab => select_relative(tabs, -1),
+        Action::NextTab => switch_tabs(ctx, settings, 1),
+        Action::PrevTab => switch_tabs(ctx, settings, -1),
         Action::SwitchToTab(index) => {
             let last = tabs.n_pages() - 1;
             let index = if index == usize::MAX { last } else { index as i32 };
@@ -2183,6 +2359,7 @@ fn carry_out(ctx: &Ctx, action: Action) -> bool {
             }
         }
         Action::RenameTab => rename_tab(ctx),
+        Action::TabColor => choose_tab_color(ctx, None),
         Action::CloseTab => {
             let Some(page) = tabs.selected_page() else { return false };
             tabs.close_page(&page);
@@ -2281,13 +2458,43 @@ fn main_menu() -> gio::Menu {
     menu
 }
 
-/// The dropdown next to "+": one entry per profile.
+/// The dropdown next to "+": what `newTabMenu` lays out, which is one entry per profile unless
+/// the settings say otherwise.
 fn profile_menu(settings: &Settings) -> gio::Menu {
+    let names: Vec<&str> = settings.profiles.iter().map(|profile| profile.name.as_str()).collect();
+    menu_of(&settings.new_tab_menu, &names)
+}
+
+/// A menu of new-tab entries as the settings lay them out: profiles, folders as menus of
+/// their own, actions, and a line wherever the layout has a separator.
+fn menu_of(entries: &[st_settings::NewTabEntry], names: &[&str]) -> gio::Menu {
+    use st_settings::NewTabEntry;
     let menu = gio::Menu::new();
-    for (index, profile) in settings.profiles.iter().enumerate() {
-        let item = gio::MenuItem::new(Some(&profile.name), None);
-        item.set_action_and_target_value(Some("win.new-tab"), Some(&(index as i32).to_variant()));
-        menu.append_item(&item);
+    // A line is drawn between the sections of a menu: a separator starts a new one.
+    let parts: Vec<&[NewTabEntry]> = entries.split(|entry| *entry == NewTabEntry::Separator).collect();
+    let sectioned = parts.len() > 1;
+    for part in parts {
+        let into = if sectioned { gio::Menu::new() } else { menu.clone() };
+        for entry in part {
+            match entry {
+                NewTabEntry::Profile(index) => {
+                    let item = gio::MenuItem::new(Some(names.get(*index).copied().unwrap_or("Profile")), None);
+                    item.set_action_and_target_value(Some("win.new-tab"), Some(&(*index as i32).to_variant()));
+                    into.append_item(&item);
+                }
+                NewTabEntry::Folder { name, entries } => into.append_submenu(Some(name), &menu_of(entries, names)),
+                NewTabEntry::Action { action, name } => {
+                    let title = name.clone().unwrap_or_else(|| action.title(names));
+                    let item = gio::MenuItem::new(Some(&title), None);
+                    item.set_action_and_target_value(Some("win.run"), Some(&action.id().to_variant()));
+                    into.append_item(&item);
+                }
+                NewTabEntry::Separator => {}
+            }
+        }
+        if sectioned && into.n_items() > 0 {
+            menu.append_section(None, &into);
+        }
     }
     menu
 }
@@ -2723,6 +2930,7 @@ fn open_window(
         BROADCASTING.with_borrow_mut(|tabs| tabs.remove(&closed));
         TASK_TABS.with_borrow_mut(|tabs| tabs.remove(&closed));
         TAB_NAMES.with_borrow_mut(|names| names.remove(&closed));
+        TAB_COLORS.with_borrow_mut(|colors| colors.remove(&closed));
         FIX_STATES.with_borrow_mut(|states| states.remove(&closed));
         AGENTS.with_borrow_mut(|agents| agents.remove(&closed));
         USAGE.with_borrow_mut(|all| all.remove(&closed));
@@ -2836,7 +3044,21 @@ fn open_window(
         sidebar: side.clone(),
         palette: palette.clone(),
         search: search.clone(),
+        switching: Cell::new(false),
+        chord_held: Cell::new(false),
+        recent: RefCell::new(Vec::new()),
     });
+    tabs.connect_selected_page_notify(glib::clone!(
+        #[weak]
+        ctx,
+        move |tabs| {
+            if let Some(id) = tabs.selected_page().and_then(|page| pane_root(&page)).map(|root| tab_id(&root)) {
+                let mut recent = ctx.recent.borrow_mut();
+                recent.retain(|had| *had != id);
+                recent.insert(0, id);
+            }
+        }
+    ));
     CONTEXTS.with_borrow_mut(|contexts| contexts.push(Rc::downgrade(&ctx)));
     // The header bar's buttons and main menu run actions by their ids (`Terminal.Find`).
     let run_action = gio::SimpleAction::new("run", Some(glib::VariantTy::STRING));
@@ -2851,7 +3073,7 @@ fn open_window(
     ));
     window.add_action(&run_action);
 
-    // The tab's own right-click menu: keeping it running, and closing it.
+    // The tab's own right-click menu: keeping it running, its colour, and closing it.
     let tab_menu = gio::Menu::new();
     tabs.set_menu_model(Some(&tab_menu));
     let menu_page: Rc<RefCell<Option<adw::TabPage>>> = Rc::default();
@@ -2866,9 +3088,19 @@ fn open_window(
             tab_menu.remove_all();
             let kept = pane_root(page).is_some_and(|root| crate::kept::is_marked(tab_id(&root)));
             tab_menu.append(Some(if kept { "Stop Keeping It Running" } else { "Keep Running in the Background" }), Some("win.keep-menu-tab"));
+            tab_menu.append(Some("Colour\u{2026}"), Some("win.color-menu-tab"));
             tab_menu.append(Some("Close Tab"), Some("win.close-menu-tab"));
         }
     ));
+    let color_menu_tab = gio::SimpleAction::new("color-menu-tab", None);
+    color_menu_tab.connect_activate(glib::clone!(
+        #[weak]
+        ctx,
+        #[strong]
+        menu_page,
+        move |_, _| choose_tab_color(&ctx, menu_page.borrow().clone())
+    ));
+    window.add_action(&color_menu_tab);
     let keep_menu_tab = gio::SimpleAction::new("keep-menu-tab", None);
     keep_menu_tab.connect_activate(glib::clone!(
         #[weak]
@@ -2927,6 +3159,7 @@ fn open_window(
         #[weak]
         ctx,
         move || {
+            ctx.switching.set(false);
             if let Some(pane) = active_pane(&ctx.tabs) {
                 panes::focus_later(&pane);
             }
@@ -2981,6 +3214,17 @@ fn open_window(
     // Bound keys are looked at before the terminal sees them.
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    // Letting go of the key that holds the list of tabs open goes to the tab selected in it.
+    keys.connect_key_released(glib::clone!(
+        #[weak]
+        ctx,
+        move |_, key, _, _| {
+            let holds = matches!(key, gdk::Key::Control_L | gdk::Key::Control_R | gdk::Key::Alt_L | gdk::Key::Alt_R | gdk::Key::Meta_L | gdk::Key::Meta_R);
+            if holds && ctx.switching.get() && ctx.palette.is_open() {
+                ctx.palette.commit();
+            }
+        }
+    ));
     keys.connect_key_pressed(move |controller, key, keycode, state| {
         // A dialog open in the window (the settings, a key being chosen) has the keyboard.
         if ctx.window.upgrade().is_some_and(|window| window.visible_dialog().is_some()) {
@@ -2992,9 +3236,17 @@ fn open_window(
         };
         // While the palette is open the keyboard belongs to it, except the key that closes it.
         if ctx.palette.is_open() && action != Action::CommandPalette {
+            // The list of tabs is walked through with the keys that opened it.
+            if ctx.switching.get() && matches!(action, Action::NextTab | Action::PrevTab) {
+                ctx.palette.step(if action == Action::NextTab { 1 } else { -1 });
+                return glib::Propagation::Stop;
+            }
             return glib::Propagation::Proceed;
         }
-        if run(&ctx, action) { glib::Propagation::Stop } else { glib::Propagation::Proceed }
+        ctx.chord_held.set(chord.ctrl || chord.alt);
+        let ran = run(&ctx, action);
+        ctx.chord_held.set(false);
+        if ran { glib::Propagation::Stop } else { glib::Propagation::Proceed }
     });
     window.add_controller(keys);
 

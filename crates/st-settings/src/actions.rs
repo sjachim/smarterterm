@@ -111,6 +111,8 @@ pub enum Action {
     ClearBuffer,
     /// Give the tab a name that stays, or with an empty name go back to automatic titles.
     RenameTab,
+    /// Choose a colour that marks the tab, or go back to the one its profile gives it.
+    TabColor,
     /// Close the tab and everything in it (a tab kept running goes to the background instead).
     CloseTab,
     /// Keep the tab's programs running in the background when the tab or window is closed, or stop
@@ -205,6 +207,7 @@ impl Action {
             Action::SelectAll => "Terminal.SelectAll".into(),
             Action::ClearBuffer => "Terminal.ClearBuffer".into(),
             Action::RenameTab => "Terminal.OpenTabRenamer".into(),
+            Action::TabColor => "Terminal.OpenTabColorPicker".into(),
             Action::CloseTab => "Terminal.CloseTab".into(),
             Action::ToggleKeepRunning => "Terminal.ToggleKeepRunning".into(),
             Action::QuakeMode => "Terminal.QuakeMode".into(),
@@ -274,6 +277,7 @@ impl Action {
             "SelectAll" => Action::SelectAll,
             "ClearBuffer" => Action::ClearBuffer,
             "OpenTabRenamer" => Action::RenameTab,
+            "OpenTabColorPicker" => Action::TabColor,
             "CloseTab" => Action::CloseTab,
             "ToggleKeepRunning" => Action::ToggleKeepRunning,
             "QuakeMode" => Action::QuakeMode,
@@ -379,6 +383,7 @@ impl Action {
             "selectAll" => Action::SelectAll,
             "clearBuffer" => Action::ClearBuffer,
             "openTabRenamer" | "renameTab" => Action::RenameTab,
+            "openTabColorPicker" => Action::TabColor,
             "closeTab" => Action::CloseTab,
             "toggleKeepRunning" => Action::ToggleKeepRunning,
             "quakeMode" => Action::QuakeMode,
@@ -468,6 +473,7 @@ impl Action {
             Action::SelectAll => "Select all".into(),
             Action::ClearBuffer => "Clear the screen and the history".into(),
             Action::RenameTab => "Rename tab".into(),
+            Action::TabColor => "Tab colour: choose one for this tab, or go back to its profile's".into(),
             Action::CloseTab => "Close tab".into(),
             Action::ToggleKeepRunning => "Keep this tab running in the background (or stop keeping it)".into(),
             Action::QuakeMode => "Quake window: show the drop-down terminal, or hide it".into(),
@@ -534,6 +540,7 @@ impl Action {
             Action::SelectAll,
             Action::ClearBuffer,
             Action::RenameTab,
+            Action::TabColor,
             Action::CloseTab,
             Action::ToggleKeepRunning,
             Action::QuakeMode,

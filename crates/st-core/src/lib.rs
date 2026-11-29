@@ -303,6 +303,36 @@ fn chars_before(line: &Line, col: usize) -> usize {
 }
 
 /// The colours a cell is drawn in: resolved against the palette, swapped for reverse video.
+/// A font's name with nothing in it that could end the place it is written into (a style
+/// attribute, a font table).
+fn plain_font_name(font: &str) -> String {
+    font.chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.')).collect()
+}
+
+/// Text as RTF writes it: its own three signs escaped, and everything outside ASCII as the
+/// numbers of its UTF-16 units (signed, RTF's way), each followed by the `?` a reader that
+/// knows no Unicode shows instead.
+fn rtf_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\\' | '{' | '}' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '\t' => out.push_str("\\tab "),
+            c if c.is_ascii() && !c.is_ascii_control() => out.push(c),
+            c if c.is_ascii() => {}
+            c => {
+                for unit in c.encode_utf16(&mut [0; 2]) {
+                    out.push_str(&format!("\\u{}?", *unit as i16));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// No background means the default one.
 /// How a cell looks, for whoever describes text rather than draws it (a screen reader, a copy
 /// that keeps the look): its colours as drawn, a hyperlink counted as underlined.
@@ -1233,22 +1263,14 @@ impl Emulator {
         out
     }
 
-    /// The text between two cells as [`text_between`](Self::text_between) gives it, as HTML
-    /// that keeps its look: colours, bold, italic, underline and strike-through, in a block
-    /// set in `font` with the terminal's own foreground and background. For a copy that is
-    /// pasted into a document or a message. Blanks at the end of a line are dropped unless
-    /// they are drawn (a coloured bar).
-    pub fn html_between(&self, a: Point, b: Point, font: &str) -> String {
+    /// The text between two cells as [`text_between`](Self::text_between) gives it, row by row
+    /// and cut where its look changes; with each row, whether a line break follows it. Blanks at
+    /// the end of a line are dropped unless they are drawn (a coloured bar).
+    fn styled_between(&self, a: Point, b: Point) -> Vec<(Vec<(TextAttributes, String)>, bool)> {
         let (start, end) = if a <= b { (a, b) } else { (b, a) };
         let palette = self.term.palette();
         let plain = self.default_text_attributes();
-        let css = |color: Rgb| format!("#{:02x}{:02x}{:02x}", color.0, color.1, color.2);
-        let font: String = font.chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.')).collect();
-        let mut out = format!(
-            "<div style=\"font-family:'{font}',monospace;white-space:pre;color:{};background-color:{}\">",
-            css(plain.fg),
-            css(plain.bg)
-        );
+        let mut rows = Vec::new();
         for row in start.row..=end.row {
             let Some(line) = self.line_at(row) else { continue };
             let first = if row == start.row { start.col } else { 0 };
@@ -1275,6 +1297,26 @@ impl Emulator {
                     runs.pop();
                 }
             }
+            rows.push((runs, row != end.row && !wrapped));
+        }
+        rows
+    }
+
+    /// The text between two cells as [`text_between`](Self::text_between) gives it, as HTML
+    /// that keeps its look: colours, bold, italic, underline and strike-through, in a block
+    /// set in `font` with the terminal's own foreground and background. For a copy that is
+    /// pasted into a document or a message. Blanks at the end of a line are dropped unless
+    /// they are drawn (a coloured bar).
+    pub fn html_between(&self, a: Point, b: Point, font: &str) -> String {
+        let plain = self.default_text_attributes();
+        let css = |color: Rgb| format!("#{:02x}{:02x}{:02x}", color.0, color.1, color.2);
+        let font = plain_font_name(font);
+        let mut out = format!(
+            "<div style=\"font-family:'{font}',monospace;white-space:pre;color:{};background-color:{}\">",
+            css(plain.fg),
+            css(plain.bg)
+        );
+        for (runs, line_break) in self.styled_between(a, b) {
             for (look, text) in runs {
                 let escaped = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
                 let mut style = String::new();
@@ -1301,11 +1343,60 @@ impl Emulator {
                     out.push_str(&format!("<span style=\"{style}\">{escaped}</span>"));
                 }
             }
-            if row != end.row && !wrapped {
+            if line_break {
                 out.push_str("<br>");
             }
         }
         out.push_str("</div>");
+        out
+    }
+
+    /// The same text as a Rich Text Format document, for the programs that take that and not
+    /// HTML (word processors mostly): the same looks, in `font` at `half_points` (RTF counts a
+    /// font's size in halves of a point), every character on the terminal's own background.
+    pub fn rtf_between(&self, a: Point, b: Point, font: &str, half_points: u32) -> String {
+        let plain = self.default_text_attributes();
+        let rows = self.styled_between(a, b);
+        // RTF names colours by their place in a table at the top; place 0 is "automatic".
+        let mut colors: Vec<Rgb> = vec![plain.fg, plain.bg];
+        for (look, _) in rows.iter().flat_map(|(runs, _)| runs) {
+            for color in [look.fg, look.bg] {
+                if !colors.contains(&color) {
+                    colors.push(color);
+                }
+            }
+        }
+        let place = |color: Rgb| colors.iter().position(|c| *c == color).map_or(0, |at| at + 1);
+        let table: String = colors.iter().map(|c| format!("\\red{}\\green{}\\blue{};", c.0, c.1, c.2)).collect();
+        let mut out = format!(
+            "{{\\rtf1\\ansi\\ansicpg1252\\deff0{{\\fonttbl{{\\f0\\fmodern\\fcharset0 {};}}}}{{\\colortbl ;{table}}}\\pard\\f0\\fs{}",
+            rtf_text(&plain_font_name(font)),
+            half_points.max(2)
+        );
+        for (runs, line_break) in rows {
+            for (look, text) in runs {
+                out.push_str(&format!("{{\\cf{}\\chshdng0\\chcbpat{}", place(look.fg), place(look.bg)));
+                if look.bold {
+                    out.push_str("\\b");
+                }
+                if look.italic {
+                    out.push_str("\\i");
+                }
+                if look.underline != UnderlineKind::None {
+                    out.push_str("\\ul");
+                }
+                if look.strikethrough {
+                    out.push_str("\\strike");
+                }
+                out.push(' ');
+                out.push_str(&rtf_text(&text));
+                out.push('}');
+            }
+            if line_break {
+                out.push_str("\\line ");
+            }
+        }
+        out.push('}');
         out
     }
 
@@ -1906,6 +1997,31 @@ mod tests {
         assert_eq!(html, expected);
         // Part of one row, as a selection inside a line is.
         assert!(e.html_between(Point { row: 0, col: 6 }, Point { row: 0, col: 9 }, "Mono").contains(">bold</span></div>"));
+    }
+
+    #[test]
+    fn a_copy_can_be_rich_text() {
+        let mut e = Emulator::new(GridSize::new(4, 30), Box::new(std::io::sink()));
+        e.feed("plain \x1b[1;31mbold {red}\x1b[0m a\\b\r\n\x1b[3;4;9mz\u{142}\u{1f600}\x1b[0m   \x1b[42m  \x1b[0m  \r\nlast".as_bytes());
+        let plain = e.default_text_attributes();
+        let rgb = |c: Rgb| format!("\\red{}\\green{}\\blue{};", c.0, c.1, c.2);
+        let red = e.text_run_at(0, 7, 30).unwrap().attributes.fg;
+        let green = e.text_run_at(1, 7, 30).unwrap().attributes.bg;
+        let rtf = e.rtf_between(Point { row: 0, col: 0 }, Point { row: 2, col: 29 }, "JetBrains Mono;}{", 22);
+        let expected = format!(
+            concat!(
+                "{{\\rtf1\\ansi\\ansicpg1252\\deff0{{\\fonttbl{{\\f0\\fmodern\\fcharset0 JetBrains Mono;}}}}",
+                "{{\\colortbl ;{fg}{bg}{red}{green}}}\\pard\\f0\\fs22",
+                "{{\\cf1\\chshdng0\\chcbpat2 plain }}{{\\cf3\\chshdng0\\chcbpat2\\b bold \\{{red\\}}}}{{\\cf1\\chshdng0\\chcbpat2  a\\\\b}}\\line ",
+                "{{\\cf1\\chshdng0\\chcbpat2\\i\\ul\\strike z\\u322?\\u-10179?\\u-8704?}}{{\\cf1\\chshdng0\\chcbpat2    }}{{\\cf1\\chshdng0\\chcbpat4   }}\\line ",
+                "{{\\cf1\\chshdng0\\chcbpat2 last}}}}"
+            ),
+            fg = rgb(plain.fg),
+            bg = rgb(plain.bg),
+            red = rgb(red),
+            green = rgb(green),
+        );
+        assert_eq!(rtf, expected);
     }
 
     #[test]

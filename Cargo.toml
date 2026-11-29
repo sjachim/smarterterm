@@ -6,7 +6,7 @@ members = ["crates/st-core", "crates/st-pty", "crates/st-settings", "crates/st-p
 exclude = ["vendor"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 license = "MIT"
 authors = ["Szymon Jachim"]

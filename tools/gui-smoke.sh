@@ -150,7 +150,7 @@ JSON
 }
 
 launch() {
-    ( unset WAYLAND_DISPLAY ZDOTDIR PYTHONSTARTUP; cd "$work"
+    ( unset WAYLAND_DISPLAY ZDOTDIR PYTHONSTARTUP XDG_DATA_HOME; cd "$work"
       # What keeps the app off the real desktop is exported on lines of its own, so that a
       # mistake in the long command below cannot drop it.
       export DISPLAY=":$n" HOME="$home" XDG_RUNTIME_DIR="$runtime" XDG_CONFIG_HOME="$home/.config"
@@ -412,6 +412,8 @@ check "arrows move the mark, Shift stretches the selection, Enter copies it and 
     is "$(DISPLAY=:$n xclip -o -selection clipboard)/$(pinfo "$right" mark_mode)" "mark-me-please/False"
 check "with copyFormatting the copy is offered as HTML too, in the terminal's look" \
     sh -c "DISPLAY=:$n xclip -o -selection clipboard -t text/html | grep -q 'white-space:pre.*mark-me-please</div>'"
+check "and as Rich Text Format, for the programs that take that" \
+    sh -c "DISPLAY=:$n xclip -o -selection clipboard -t text/rtf | grep -q '^{.rtf1.*fcharset0 .*chcbpat2 .*mark-me-please}}\$'"
 x type "echo typing-again" key Return sleep 0.4
 check "and the keys go to the program again" is "$(lines_of "$right" typing-again)" 1
 # A profile's picture behind the text, and its colour on the tab.
@@ -440,6 +442,46 @@ check "which the list of tabs says too" is "$(st --json list-tabs | python3 -I -
 check "and off again, all of them" is "$(tabs_listed --agents-only off)" "$all_tabs False"
 x key ctrl+shift+w sleep 0.8
 x key ctrl+shift+s sleep 0.4
+
+# ---- a tab's own colour, the list of tabs, the new-tab menu, the look without the keyboard ----
+settings '"tabSwitcherMode": "mru", "newTabMenu": [ { "type": "profile", "profile": "Dim" }, { "type": "separator" }, { "type": "folder", "name": "The rest", "entries": [ { "type": "remainingProfiles" } ] } ],' \
+    ', { "name": "Dim", "commandline": "bash --norc", "background": "#102030", "unfocusedAppearance": { "background": "#302010" } }'
+sleep 1.5
+palette "tab colour" 1
+x type "#12ab34" sleep 0.3 key Return sleep 0.8
+check "a tab is given a colour of its own (tab colour)" is "$(tinfo color)" "#12ab34"
+palette "tab colour" 1
+x key ctrl+a key BackSpace key Return sleep 0.8
+check "and goes back to its profile's" is "$(tinfo color)" ""
+# The menu beside "+", laid out by the settings: the profile named first, the rest in a folder.
+x key ctrl+shift+space sleep 1
+shot newtab-menu
+x key Return sleep 1.5
+check "the new-tab menu is laid out by newTabMenu: its first entry opens that profile" is "$(count tabs)/$(pinfo "$(focused_pane)" profile)" "2/Dim"
+# A profile's look for panes without the keyboard.
+of_colour() { st screenshot -o "$work/look.png" >/dev/null && convert "$work/look.png" -depth 8 txt:- | grep -c "($1,$2,$3[,)]"; } # pixels of the window of exactly that colour
+check "a pane with the keyboard has the profile's own colours" sh -c "[ $(of_colour 16 32 48) -gt 50000 ] && [ $(of_colour 48 32 16) = 0 ]"
+x key alt+shift+plus sleep 1.5
+check "and without it the look of unfocusedAppearance" sh -c "[ $(of_colour 48 32 16) -gt 50000 ] && [ $(of_colour 16 32 48) = 0 ]"
+x key alt+Left sleep 0.8
+check "which it leaves when the keyboard comes back" sh -c "[ $(of_colour 16 32 48) -gt 50000 ] && [ $(of_colour 48 32 16) = 0 ]"
+x key alt+Right sleep 0.6
+x key ctrl+shift+w sleep 0.8
+# The list of tabs: three tabs, the first looked at last but one.
+x key ctrl+shift+t sleep 1.2 key ctrl+alt+1 sleep 0.6
+check "three tabs, the first in view" is "$(count tabs)/$(position)" "3/0"
+x key ctrl+Tab sleep 0.8
+check "with tabSwitcherMode mru, Ctrl+Tab goes to the tab used before this one" is "$(position)" 2
+x hold Control_L key Tab sleep 0.4
+shot tab-switcher
+x key Tab sleep 0.4 release Control_L sleep 0.8
+check "held, it walks on through the list; letting go of Ctrl chooses" is "$(position)" 1
+x hold Control_L key Tab sleep 0.4 key Escape sleep 0.4 release Control_L sleep 0.6
+check "Escape leaves the tab as it was" is "$(position)" 1
+palette "next tab" 1
+check "asked for without a key held, the next tab is the next of the row" is "$(position)" 2
+x key ctrl+shift+w sleep 0.8 key ctrl+shift+w sleep 0.8
+check "back to one tab" is "$(count tabs)/$(count panes)" "1/1"
 
 # ---- settings reload ----
 settings '"keybindings": [ { "keys": "ctrl+shift+e", "id": "Terminal.DuplicatePaneRight" } ],'
@@ -736,12 +778,22 @@ Host ownbox
     ControlPath ~/.ssh/cm-%C
 CONF
 printf 'Host included\n' > "$home/.ssh/conf.d/10-more.conf"
+# What another program adds (a fragment), read with the settings.
+mkdir -p "$home/.local/share/smarterterm/fragments/smoketool"
+cat > "$home/.local/share/smarterterm/fragments/smoketool/it.json" <<'JSON'
+{ "profiles": [ { "name": "Smoke Tool", "commandline": "/bin/sh -c 'echo from-the-fragment; exec sh'" } ],
+  "actions": [ { "command": { "action": "sendInput", "input": "echo fragment-typed\r" }, "name": "Fragment says", "keys": "ctrl+alt+g" } ] }
+JSON
 settings '' ', { "name": "Hand box", "commandline": "ssh -p 2222 me@handbox" }, { "name": "Mux box", "commandline": "ssh me@muxbox", "tmuxSession": "work" }, { "name": "Kept box", "commandline": "ssh me@keptbox", "hostSessions": true }, { "name": "Arm box", "commandline": "ssh me@armbox", "hostSessions": true }, { "name": "Odd box", "commandline": "ssh me@oddbox", "hostSessions": true }'
 sleep 1.5
 tabs_before=$(count tabs)
 st list-profiles > "$work/profiles"
 check "hosts named in ~/.ssh/config are offered as profiles, patterns are not (ssh)" \
     sh -c "grep -q 'SSH - smokebox' '$work/profiles' && grep -q 'SSH - included' '$work/profiles' && grep -q 'SSH - ownbox' '$work/profiles' && ! grep -q example.org '$work/profiles'"
+check "what another program adds is offered after the user's own profiles and before the hosts (fragment)" \
+    awk '/Odd box/ { own = NR } /Smoke Tool/ { added = NR } /SSH - / { if (!host) host = NR } END { exit !(own && own < added && added < host) }' "$work/profiles"
+palette "fragment says"
+check "its action is in the command palette" is "$(lines_of "$(focused_pane)" fragment-typed)" 1
 x key ctrl+shift+p sleep 0.5 type "ssh - smokebox" sleep 0.4 key Return sleep 1.5
 check "a host chosen in the palette opens in a new tab" is "$(count tabs)" $((tabs_before + 1))
 sharing="<-o><ControlMaster=auto><-o><ControlPath=$runtime/smarterterm/ssh/%C><-o><ControlPersist=30>"
@@ -889,7 +941,7 @@ check "a host of a kind there is no helper for is told so, and nothing is copied
 settings '"disabledProfileSources": ["Windows.Terminal.SSH"],'
 sleep 1.5
 check "disabledProfileSources turns the SSH profiles off" sh -c "'$bin/stctl' list-profiles > '$work/profiles' && grep -q Bash '$work/profiles' && ! grep -q 'SSH - ' '$work/profiles'"
-rm -rf "$home/.ssh"
+rm -rf "$home/.ssh" "$home/.local/share/smarterterm/fragments"
 settings
 sleep 1.5
 

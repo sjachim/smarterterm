@@ -130,12 +130,27 @@ pub struct TerminalOptions {
     pub scrollbar_marks: bool,
     /// A copy also offers the text as HTML that keeps its colours and styles.
     pub copy_html: bool,
+    /// A copy also offers the text as Rich Text Format, with the same looks.
+    pub copy_rtf: bool,
     /// A picture behind the text.
     pub background: Option<Background>,
+    /// Another look for while the terminal does not have the keyboard, if it is to have one.
+    pub unfocused: Option<Unfocused>,
     /// OpenType features for all text, as Pango writes them (`"liga" 0, "ss01" 1`); empty for
     /// the font's own.
     pub font_features: String,
 }
+
+/// How a terminal looks while it does not have the keyboard, where that is to differ.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unfocused {
+    /// Colours and cursor (the history size is the terminal's own either way).
+    pub emulator: EmulatorOptions,
+    pub background: Option<Background>,
+}
+
+/// A terminal's colours, cursor and picture with the keyboard, and what it has without.
+type Looks = (EmulatorOptions, Option<Background>, Option<Unfocused>);
 
 /// A picture behind a terminal's text.
 #[derive(Debug, Clone, PartialEq)]
@@ -208,7 +223,9 @@ impl Default for TerminalOptions {
             scrollbar: true,
             scrollbar_marks: true,
             copy_html: false,
+            copy_rtf: false,
             background: None,
+            unfocused: None,
             font_features: String::new(),
         }
     }
@@ -284,6 +301,8 @@ mod imp {
         pub(super) mark_failed: Cell<bool>,
         /// A copy also offers HTML (`copy_html` of the options).
         pub(super) copy_html: Cell<bool>,
+        /// A copy also offers Rich Text Format (`copy_rtf` of the options).
+        pub(super) copy_rtf: Cell<bool>,
         /// The font's family, for that HTML.
         pub(super) font_family: RefCell<String>,
         /// The profile's OpenType features (`font_features` of the options).
@@ -318,6 +337,9 @@ mod imp {
         /// Fraction of a wheel step not yet acted on (touchpads scroll in small amounts).
         pub(super) wheel: Cell<f64>,
         pub(super) focused: Cell<bool>,
+        /// The colours, cursor and picture the options give, and those for while the terminal
+        /// does not have the keyboard, if they differ.
+        pub(super) looks: RefCell<Option<Looks>>,
         /// Selected text as (anchor, head): where the drag started and where it is now.
         pub(super) selection: Cell<Option<(Point, Point)>>,
         /// The text that was selected, to notice when the program overwrites it.
@@ -408,6 +430,7 @@ mod imp {
                 scrolled_back: Cell::new(0),
                 wheel: Cell::new(0.0),
                 focused: Cell::new(false),
+                looks: RefCell::new(None),
                 selection: Cell::new(None),
                 selected: RefCell::new(String::new()),
                 press: Cell::new(None),
@@ -441,6 +464,7 @@ mod imp {
                 failed: RefCell::default(),
                 mark_failed: Cell::new(true),
                 copy_html: Cell::new(false),
+                copy_rtf: Cell::new(false),
                 font_family: RefCell::new(String::new()),
                 font_features: RefCell::new(String::new()),
                 background: RefCell::new(None),
@@ -806,6 +830,7 @@ impl TerminalView {
         imp.keep_open.set(options.keep_open);
         imp.mark_failed.set(options.mark_failed_commands);
         imp.copy_html.set(options.copy_html);
+        imp.copy_rtf.set(options.copy_rtf);
         // Rows drawn with other features are not this text's picture.
         if imp.font_features.replace(options.font_features.clone()) != options.font_features {
             imp.rows.borrow_mut().clear();
@@ -821,6 +846,7 @@ impl TerminalView {
         let emulator =
             Emulator::with_options(grid_size(rows, cols, m), Box::new(input), options.emulator.clone());
         imp.session.replace(Some(Session { emulator, backend: Box::new(pty) }));
+        view.take_looks(options);
         view.start_reading(output);
         Ok(view)
     }
@@ -841,6 +867,7 @@ impl TerminalView {
         imp.keep_open.set(options.keep_open);
         imp.mark_failed.set(options.mark_failed_commands);
         imp.copy_html.set(options.copy_html);
+        imp.copy_rtf.set(options.copy_rtf);
         // Rows drawn with other features are not this text's picture.
         if imp.font_features.replace(options.font_features.clone()) != options.font_features {
             imp.rows.borrow_mut().clear();
@@ -854,6 +881,7 @@ impl TerminalView {
         imp.program_input.replace(Some(input.clone()));
         let emulator = Emulator::with_options(grid_size(rows, cols, m), Box::new(input), options.emulator.clone());
         imp.session.replace(Some(Session { emulator, backend }));
+        view.take_looks(options);
         view
     }
 
@@ -1027,17 +1055,17 @@ impl TerminalView {
         imp.keep_open.set(options.keep_open);
         imp.mark_failed.set(options.mark_failed_commands);
         imp.copy_html.set(options.copy_html);
+        imp.copy_rtf.set(options.copy_rtf);
         // Rows drawn with other features are not this text's picture.
         if imp.font_features.replace(options.font_features.clone()) != options.font_features {
             imp.rows.borrow_mut().clear();
         }
-        self.set_background(options.background.as_ref());
         imp.font_family.replace(font_from(&options.font).family().map(|family| family.to_string()).unwrap_or_default());
         let scrollbar_changed = imp.show_scrollbar.get() != options.scrollbar;
         self.set_scrollbar(options.scrollbar, options.scrollbar_marks);
         let padding_changed = imp.padding.replace(options.padding) != options.padding || scrollbar_changed;
-        self.with_emulator(|e| e.set_options(options.emulator.clone()));
-        imp.rows.borrow_mut().clear();
+        imp.looks.replace(Some((options.emulator.clone(), options.background.clone(), options.unfocused.clone())));
+        self.show_look();
         self.refresh_failed();
 
         let font = font_from(&options.font);
@@ -1058,6 +1086,29 @@ impl TerminalView {
             imp.grid.set((0, 0));
             self.fit_grid(self.width(), self.height());
         }
+        self.queue_draw();
+    }
+
+    /// Remember the looks the options give a new terminal. It starts without the keyboard: if
+    /// it is to look different then, it does from the start.
+    fn take_looks(&self, options: &TerminalOptions) {
+        self.imp().looks.replace(Some((options.emulator.clone(), options.background.clone(), options.unfocused.clone())));
+        if options.unfocused.is_some() {
+            self.show_look();
+        }
+    }
+
+    /// Show the colours, cursor and picture that go with having the keyboard or not.
+    fn show_look(&self) {
+        let imp = self.imp();
+        let Some((emulator, background, unfocused)) = imp.looks.borrow().clone() else { return };
+        let (emulator, background) = match unfocused {
+            Some(unfocused) if !imp.focused.get() => (unfocused.emulator, unfocused.background),
+            _ => (emulator, background),
+        };
+        self.set_background(background.as_ref());
+        self.with_emulator(|e| e.set_options(emulator));
+        imp.rows.borrow_mut().clear();
         self.queue_draw();
     }
 
@@ -1239,24 +1290,30 @@ impl TerminalView {
         self.text_typed(text);
     }
 
-    /// Put the selected text on the clipboard: as plain text, and with `copy_html` also as
-    /// HTML that keeps its look, for whatever it is pasted into to choose. Does nothing
-    /// without a selection.
+    /// Put the selected text on the clipboard: as plain text, and with `copy_html` and
+    /// `copy_rtf` also as HTML and as Rich Text Format that keep its look, for whatever it is
+    /// pasted into to choose. Does nothing without a selection.
     pub fn copy_selection(&self) {
         // A copy is what mark mode is for: it ends with it.
         let marking = self.imp().mark.take().is_some();
         let Some(text) = self.selected_text() else { return };
-        match self.selected_html().filter(|_| self.imp().copy_html.get()) {
-            Some(html) => {
-                let offered = [
-                    gdk::ContentProvider::for_bytes("text/html", &glib::Bytes::from_owned(html.into_bytes())),
-                    gdk::ContentProvider::for_value(&text.to_value()),
-                ];
-                if self.clipboard().set_content(Some(&gdk::ContentProvider::new_union(&offered))).is_err() {
-                    self.clipboard().set_text(&text);
-                }
+        let bytes = |kind: &str, text: String| gdk::ContentProvider::for_bytes(kind, &glib::Bytes::from_owned(text.into_bytes()));
+        let mut offered = Vec::new();
+        if let Some(html) = self.selected_html().filter(|_| self.imp().copy_html.get()) {
+            offered.push(bytes("text/html", html));
+        }
+        if let Some(rtf) = self.selected_rtf().filter(|_| self.imp().copy_rtf.get()) {
+            // Both names are in use for it; a program asks for the one it knows.
+            offered.push(bytes("text/rtf", rtf.clone()));
+            offered.push(bytes("application/rtf", rtf));
+        }
+        if offered.is_empty() {
+            self.clipboard().set_text(&text);
+        } else {
+            offered.push(gdk::ContentProvider::for_value(&text.to_value()));
+            if self.clipboard().set_content(Some(&gdk::ContentProvider::new_union(&offered))).is_err() {
+                self.clipboard().set_text(&text);
             }
-            None => self.clipboard().set_text(&text),
         }
         if marking {
             self.set_selection(None);
@@ -1293,6 +1350,18 @@ impl TerminalView {
         let (a, b) = self.imp().selection.get()?;
         let family = self.imp().font_family.borrow().clone();
         self.with_emulator(|e| e.html_between(a, b, &family))
+    }
+
+    /// The selection as Rich Text Format, with the looks [`selected_html`](Self::selected_html)
+    /// keeps, in the font's size as it was set (not as zoomed). None for a block, as there.
+    pub fn selected_rtf(&self) -> Option<String> {
+        if self.imp().block.get() {
+            return None;
+        }
+        let (a, b) = self.imp().selection.get()?;
+        let family = self.imp().font_family.borrow().clone();
+        let half_points = (self.imp().base_font_size.get().max(0) as u32 * 2) / pango::SCALE as u32;
+        self.with_emulator(|e| e.rtf_between(a, b, &family, half_points))
     }
 
     /// Paste the clipboard into the program.
@@ -2184,6 +2253,9 @@ impl TerminalView {
             imp.im.focus_out();
         }
         self.with_emulator(|e| e.set_focused(focused));
+        if imp.looks.borrow().as_ref().is_some_and(|(_, _, unfocused)| unfocused.is_some()) {
+            self.show_look();
+        }
         self.queue_draw();
     }
 

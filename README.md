@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session -p stlocal && tools/build-wta.sh --
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 237 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 252 checks
 tools/ssh-trial.sh                       # sessions on a host over real OpenSSH, against a private sshd on this machine
 tools/a11y-check.sh                      # what a screen reader reads, on a private display and bus
 tools/wayland-check.sh                   # what only Wayland shows (the quake window coming forward), under a private headless GNOME Shell
@@ -645,24 +645,72 @@ re-attach gets its normal screen back without the history from before.
 
 Keys read so far: `defaultProfile`, `firstWindowPreference`, `restoreScrollback`, `keepSessionsRunning`, `disabledProfileSources`
 (the found profiles to leave out, by where they come from: `Windows.Terminal.SSH`, `smarterterm.shells`,
-`smarterterm.interpreters`, `smarterterm.agents`); per profile `name`, `guid`, `commandline`, `startingDirectory`,
+`smarterterm.interpreters`, `smarterterm.agents`, or the name of a program that adds its own); per profile `name`, `guid`, `commandline`, `startingDirectory`,
 `colorScheme`, `font.face`, `font.size`, `font.weight` (a number from 1 to 1000, or `"light"`, `"semi-bold"`, `"bold"`
 and the like), `font.axes` (a variable font's settings, `{ "wght": 550, "slnt": -8 }`), `font.features` (OpenType
 features on or off, `{ "liga": 0, "ss01": 1 }`), `cursorShape`, `historySize`, `shellIntegration`, `closeOnExit`, `hidden`,
 `tabColor` (a colour such as `"#ff8800"`: its tabs carry a dot of it, in the tab row and the sidebar),
 `backgroundImage` (a picture behind the text: a path, `~` allowed) with `backgroundImageOpacity` (0 to 1)
 and `backgroundImageStretchMode` (`"uniformToFill"`, the default, `"uniform"`, `"fill"`, `"none"`),
+`foreground`, `background` and `cursorColor` (colours of the profile's own, before its scheme's),
+`unfocusedAppearance` (see below),
 and for a profile that is an SSH host `tmuxSession` and `hostSessions`; `taskContextEnabled`, `copyFormatting`,
-`launchMode`, `initialCols`, `initialRows`, `startupActions`, `quakeHeightPercent`, `quakeHideOnFocusLoss`;
+`launchMode`, `initialCols`, `initialRows`, `startupActions`, `tabSwitcherMode`, `newTabMenu`, `quakeHeightPercent`,
+`quakeHideOnFocusLoss`;
 `schemes`; and
 `keybindings` / `actions`, for example `{ "keys": "ctrl+t", "id": "Terminal.OpenNewTab" }`
 (`"id": null` frees a key).
 
-With `"copyFormatting": true` (or `"html"`, `"all"`) a copy offers the text a second way, as
-HTML that keeps its colours, bold, italic, underline and strike-through, in the terminal's font
-and background: pasted into a document or a message it looks as it did, and where only plain
-text is taken (another terminal, an editor) nothing changes. Windows Terminal's `"rtf"` is not
-available.
+With `"copyFormatting": true` (or `"all"`) a copy offers the text two more ways, as HTML and as
+Rich Text Format, both keeping its colours, bold, italic, underline and strike-through, in the
+terminal's font and background: pasted into a document or a message it looks as it did, and
+where only plain text is taken (another terminal, an editor) nothing changes. `"html"` or
+`"rtf"` asks for one of the two, a list (`["html", "rtf"]`) for those in it.
+
+A profile's panes can look different while they do not have the keyboard, so that the one you
+type into stands out, with Windows Terminal's `unfocusedAppearance`:
+
+```json
+{ "name": "Bash", "unfocusedAppearance": { "colorScheme": "Campbell", "foreground": "#888888", "cursorShape": "emptyBox" } }
+```
+
+It takes `colorScheme`, `foreground`, `background`, `cursorColor`, `cursorShape` and
+`backgroundImage` (with its opacity and stretch mode); what it leaves out stays as the profile
+has it. In `profiles.defaults` it holds for every profile. A pane is without the keyboard
+while another pane, the agent pane or another window has it.
+
+One tab can be given a colour of its own, whatever its profile says: "Tab colour" in the command
+palette (`Terminal.OpenTabColorPicker`) or "Colour…" in a tab's right-click menu offers a dozen
+and takes any other as `#RRGGBB`; "The Profile's Own" goes back. The colour is remembered with
+the window's layout.
+
+The keys for the next and the previous tab (Ctrl+Tab, Ctrl+Shift+Tab) go to the next tab of
+the row at once, as in Ubuntu's own Terminal. With Windows Terminal's `"tabSwitcherMode"` they
+open a list of the tabs instead and move through it for as long as Ctrl is held; letting go of
+Ctrl goes to the tab selected, Escape leaves things as they were. `"mru"` lists the tab used
+last first, so that one press goes back to where you just were; `"inOrder"` lists the tabs as
+the tab row has them; `"disabled"` is the default. Asked for without a key held (from the
+command palette), the next tab is always the next of the row.
+
+The menu beside "+" lists every profile unless `"newTabMenu"` lays it out, as in Windows
+Terminal:
+
+```json
+"newTabMenu": [
+    { "type": "profile", "profile": "Zsh" },
+    { "type": "separator" },
+    { "type": "folder", "name": "Hosts", "entries": [ { "type": "matchProfiles", "source": "Windows.Terminal.SSH" } ] },
+    { "type": "remainingProfiles" },
+    { "type": "action", "id": "Terminal.OpenSettingsUI", "name": "Preferences" }
+]
+```
+
+`profile` names one by name or guid; `matchProfiles` stands for every profile whose `name`,
+`source` and `commandline` are all what the entry says (each a regular expression that has to
+cover the whole text); `remainingProfiles`, used once, for all that are placed nowhere else. A
+`folder` is a menu of its own: one that comes out empty is left out unless it has
+`"allowEmpty": true`, and with `"inline": "auto"` one that holds a single entry gives way to
+it. An `action` is anything the command palette does, by its id. Icons are not shown.
 
 How a window opens, as in Windows Terminal: `"launchMode"` is `"default"`, `"maximized"`,
 `"fullscreen"`, `"focus"` (without title bar and tabs) or `"maximizedFocus"`, and `"initialCols"`
@@ -708,6 +756,33 @@ what could be typed next: the commands run in the pane before, the latest first 
 the terminal's history goes; the shell reports them, so this needs shell integration), and then
 these texts of yours. Type to narrow the list down; the one you choose is typed at the prompt,
 and a command from the pane's past is left for you to change or send.
+
+Other programs can add to the settings without touching your file, the way Windows Terminal's
+"fragment extensions" do. A program puts a file `PROGRAM/NAME.json` under `smarterterm/fragments`
+in a data directory: `~/.local/share` (`$XDG_DATA_HOME`) for one user, `/usr/share` or
+`/usr/local/share` (`$XDG_DATA_DIRS`) for everyone.
+
+```json
+{
+    "profiles": [
+        { "name": "Some Tool", "commandline": "sometool shell", "colorScheme": "Tool Night" },
+        { "updates": "Bash", "font": { "size": 13 } }
+    ],
+    "schemes": [ { "name": "Tool Night", "background": "#101010", "foreground": "#e0e0e0", "black": "#000000" } ],
+    "actions": [ { "command": { "action": "sendInput", "input": "sometool status\r" }, "name": "Tool status" } ]
+}
+```
+
+A profile with a `name` is added after your own, with the program's directory name as its
+`source`; one with `updates` (a profile's name or guid) changes a profile that exists. Colour
+schemes are added like the built-in ones (all sixteen colours are needed, as in your own file;
+the example is cut short), and actions go into the command palette without keys, which stay
+yours to give. Your settings file goes over all of it: an entry in `profiles.list` with the
+same name or guid adjusts a program's profile or hides it, and what you wrote for a profile
+wins over a program's change to it. `"disabledProfileSources": ["PROGRAM"]` leaves out
+everything that program adds. Fragments are read with the settings, at start and whenever your
+file is saved; one with a mistake in it is skipped and the window says so.
+
 Windows Terminal's 16 colour schemes are built in, and Monokai, which is the default. The file is read at
 start and again whenever it is saved: open terminals take the new colours, fonts and cursors, and
 the keys, profile menu and palette follow. A mistake in it is reported in the window; a file that
@@ -740,11 +815,8 @@ Still missing, compared with Intelligent Terminal and the Windows Terminal it is
 - An agent's own endpoint and key for Copilot and OpenCode (the helper's credential store is not
   ported; a model on this machine works without one), and Copilot itself untried.
 - Windows: always on top, a quake window pinned to the top edge (a compositor's doing on Wayland).
-- Panes and tabs: moving a pane into another existing tab or window, a tab's colour chosen from its menu (a profile's `tabColor` works), the most-recently-used tab switcher, a
-  customised new-tab menu.
-- Appearance: translucency (`opacity`, `useAcrylic`), a look of their own for unfocused panes, shaders.
-- Fragment extensions (profiles added by other programs), copying as RTF.
-- For hosts of another kind of machine than this one, a session helper built for them.
+- Panes and tabs: moving a pane into another existing tab or window.
+- Appearance: translucency (`opacity`, `useAcrylic`), shaders.
 
 Not affiliated with or endorsed by Microsoft.
 

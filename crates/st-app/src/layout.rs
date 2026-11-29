@@ -23,6 +23,9 @@ pub struct SavedWindow {
 pub struct SavedTab {
     /// The name the user gave the tab, if any.
     pub name: Option<String>,
+    /// The colour the user chose for the tab (`#rrggbb`), if any.
+    #[serde(default)]
+    pub color: Option<String>,
     pub panes: Node,
 }
 
@@ -131,9 +134,10 @@ mod tests {
             selected: 1,
             sidebar: true,
             tabs: vec![
-                SavedTab { name: None, panes: pane("Bash", "/home/u") },
+                SavedTab { name: None, color: None, panes: pane("Bash", "/home/u") },
                 SavedTab {
                     name: Some("build".into()),
+                    color: Some("#3e63dd".into()),
                     panes: Node::Split {
                         down: false,
                         fraction: 0.4,

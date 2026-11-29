@@ -11,6 +11,7 @@ mod actions;
 mod agent;
 pub mod edit;
 mod jsonc;
+mod newtab;
 mod secrets;
 mod ssh;
 pub mod startup;
@@ -19,6 +20,7 @@ use std::path::{Path, PathBuf};
 
 pub use actions::{Action, KeyBindings, KeyChord, Side, Snippet};
 pub use agent::{AgentSettings, Delegation, KNOWN_AGENTS, KnownAgent, PanePosition, ResolvedAgent, TaskContext};
+pub use newtab::NewTabEntry;
 pub use secrets::{HIDDEN, hide_secrets};
 pub use ssh::{SSH_SOURCE, SshConfig, SshHost};
 
@@ -262,10 +264,30 @@ pub struct Profile {
     /// `backgroundImage`: a picture behind the text, with `backgroundImageOpacity` (0 to 1)
     /// and `backgroundImageStretchMode`, as in Windows Terminal.
     pub background_image: Option<BackgroundImage>,
+    /// `foreground`, `background` and `cursorColor`: colours of the profile's own, which go
+    /// before its scheme's.
+    pub foreground: Option<Color>,
+    pub background: Option<Color>,
+    pub cursor_color: Option<Color>,
+    /// `unfocusedAppearance`: how the profile's panes look while they do not have the keyboard.
+    /// `None` for the same look throughout.
+    pub unfocused: Option<UnfocusedAppearance>,
     /// `hostSessions` (our own setting): a profile that is an SSH host opens in shells kept
     /// on the host by smarterterm's own helper (for hosts without tmux), which outlive the
     /// connection. False for every profile that is not a host; `tmuxSession` goes first.
     pub host_sessions: bool,
+}
+
+/// What a profile's panes look like while they do not have the keyboard, where that differs
+/// (`unfocusedAppearance`): each part that is not given is the profile's own.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct UnfocusedAppearance {
+    pub color_scheme: Option<String>,
+    pub foreground: Option<Color>,
+    pub background: Option<Color>,
+    pub cursor_color: Option<Color>,
+    pub cursor_shape: Option<CursorShape>,
+    pub background_image: Option<BackgroundImage>,
 }
 
 /// A picture behind a profile's text.
@@ -351,6 +373,81 @@ pub struct Machine {
     pub path: Vec<PathBuf>,
     /// The user's SSH configuration (`~/.ssh/config`), whose hosts become profiles.
     pub ssh: SshConfig,
+    /// What other programs add to the settings, least important first.
+    pub fragments: Vec<Fragment>,
+}
+
+/// A file another program put down to add to the settings (Windows Terminal's "fragment
+/// extensions"): profiles of its own, changes to profiles that exist, colour schemes and
+/// actions. The user's own settings file goes over all of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fragment {
+    /// The name of the directory the file is in, which is the program it belongs to: the
+    /// `source` of its profiles, and what `disabledProfileSources` turns off.
+    pub source: String,
+    pub file: PathBuf,
+    pub text: String,
+}
+
+/// A fragment larger than this is not read: it is settings, not data.
+const FRAGMENT_MAX_BYTES: u64 = 1 << 20;
+
+impl Fragment {
+    /// The directories fragments are looked for in, least important first: `smarterterm/fragments`
+    /// under each of `$XDG_DATA_DIRS` (programs installed for everyone), then under
+    /// `$XDG_DATA_HOME` (the user's own).
+    pub fn directories(data_home: Option<PathBuf>, data_dirs: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Vec<PathBuf> {
+        let absolute = |dir: &PathBuf| dir.is_absolute();
+        let system: Vec<PathBuf> = match data_dirs.filter(|dirs| !dirs.is_empty()) {
+            Some(dirs) => std::env::split_paths(dirs).filter(absolute).collect(),
+            None => vec![PathBuf::from("/usr/local/share"), PathBuf::from("/usr/share")],
+        };
+        let own = data_home.filter(absolute).or_else(|| home.filter(|home| home.is_absolute()).map(|home| home.join(".local/share")));
+        // The first of `$XDG_DATA_DIRS` is the most important of them: it is read last.
+        let mut all: Vec<PathBuf> = Vec::new();
+        for dir in system.into_iter().rev().chain(own) {
+            let dir = dir.join("smarterterm").join("fragments");
+            if !all.contains(&dir) {
+                all.push(dir);
+            }
+        }
+        all
+    }
+
+    /// The fragments in these directories: `PROGRAM/NAME.json` in each, in the order of their
+    /// names. What cannot be read is left out.
+    pub fn load(directories: &[PathBuf]) -> Vec<Fragment> {
+        let sorted = |dir: &Path| {
+            let mut entries: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
+            entries.sort();
+            entries
+        };
+        let mut fragments = Vec::new();
+        for directory in directories {
+            for program in sorted(directory) {
+                let Some(source) = program.file_name().and_then(|name| name.to_str()).map(str::to_string) else { continue };
+                for file in sorted(&program) {
+                    let is_json = file.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
+                    let small = std::fs::metadata(&file).is_ok_and(|meta| meta.is_file() && meta.len() <= FRAGMENT_MAX_BYTES);
+                    if is_json && small && let Ok(text) = std::fs::read_to_string(&file) {
+                        fragments.push(Fragment { source: source.clone(), file, text });
+                    }
+                }
+            }
+        }
+        fragments
+    }
+}
+
+/// A fragment as written.
+#[derive(Debug, Default, Deserialize)]
+struct RawFragment {
+    #[serde(default)]
+    profiles: Vec<serde_json::Value>,
+    #[serde(default)]
+    schemes: Vec<serde_json::Value>,
+    #[serde(default)]
+    actions: Vec<serde_json::Value>,
 }
 
 impl Machine {
@@ -365,6 +462,11 @@ impl Machine {
         Self {
             etc_shells: std::fs::read_to_string("/etc/shells").unwrap_or_default(),
             login_shell: std::env::var("SHELL").ok(),
+            fragments: Fragment::load(&Fragment::directories(
+                std::env::var_os("XDG_DATA_HOME").map(PathBuf::from),
+                std::env::var_os("XDG_DATA_DIRS").as_deref(),
+                home.as_deref(),
+            )),
             home,
             ssh,
             path: std::env::var_os("PATH")
@@ -409,6 +511,50 @@ const KNOWN_AGENT_PROGRAMS: [(&str, &str); 6] = [
     ("opencode", "OpenCode"),
 ];
 
+/// `tabSwitcherMode`: what the keys for the next and the previous tab do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TabSwitcherMode {
+    /// They open a list of the tabs, the one used last first, which is walked through for as
+    /// long as the key's Ctrl or Alt is held; letting go chooses.
+    Mru,
+    /// The same list, in the order of the tab row (Windows Terminal's default).
+    InOrder,
+    /// No list: the next tab of the row, at once, as Ubuntu's own Terminal does. Ours.
+    #[default]
+    Disabled,
+}
+
+/// The ways a copy offers the text besides plain (`copyFormatting`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CopyFormatting {
+    /// As HTML, for documents, messages and web pages.
+    pub html: bool,
+    /// As Rich Text Format, for the word processors that take no HTML.
+    pub rtf: bool,
+}
+
+impl CopyFormatting {
+    /// What a `copyFormatting` value asks for; `None` for a value that is none of them.
+    fn parse(value: &serde_json::Value) -> Option<Self> {
+        let one = |kind: &str| match kind {
+            "html" => Some(CopyFormatting { html: true, rtf: false }),
+            "rtf" => Some(CopyFormatting { html: false, rtf: true }),
+            _ => None,
+        };
+        match value {
+            serde_json::Value::Bool(on) => Some(CopyFormatting { html: *on, rtf: *on }),
+            serde_json::Value::String(kind) if kind == "all" => Some(CopyFormatting { html: true, rtf: true }),
+            serde_json::Value::String(kind) if kind == "none" => Some(CopyFormatting::default()),
+            serde_json::Value::String(kind) => one(kind),
+            serde_json::Value::Array(kinds) => kinds.iter().try_fold(CopyFormatting::default(), |all, kind| {
+                let kind = one(kind.as_str()?)?;
+                Some(CopyFormatting { html: all.html || kind.html, rtf: all.rtf || kind.rtf })
+            }),
+            _ => None,
+        }
+    }
+}
+
 /// Everything read from the settings file, merged with what was found on the machine.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
@@ -439,9 +585,10 @@ pub struct Settings {
     /// default: the window looks like Ubuntu's own Terminal, a header bar with the title and a
     /// row of tabs under it (Szymon's choice, 2026-11-27).
     pub tabs_in_titlebar: bool,
-    /// `copyFormatting`: a copy also offers the text as HTML that keeps its colours and styles
-    /// (Windows Terminal's `true`, `"all"` or `"html"`). Off unless asked for.
-    pub copy_formatting: bool,
+    /// `copyFormatting`: the ways a copy offers the text besides plain, each keeping its
+    /// colours and styles (Windows Terminal's `true` or `"all"`, `"html"`, `"rtf"`, or a list
+    /// of the two). None unless asked for.
+    pub copy_formatting: CopyFormatting,
     /// `startupActions`: what the first window opens with instead of one tab of the default
     /// profile (see [`startup`]).
     pub startup_actions: Vec<startup::StartupAction>,
@@ -453,6 +600,12 @@ pub struct Settings {
     pub quake_hide_on_focus_loss: bool,
     /// `launchMode`: how a window opens, as in Windows Terminal.
     pub launch_mode: LaunchMode,
+    /// `newTabMenu`: what the new-tab menu shows, in its order. Without the setting, every
+    /// profile.
+    pub new_tab_menu: Vec<NewTabEntry>,
+    /// `tabSwitcherMode`: `"mru"`, `"inOrder"` or `"disabled"` (`true` and `false` are the
+    /// first and the last, as in Windows Terminal).
+    pub tab_switcher_mode: TabSwitcherMode,
     /// `initialCols` and `initialRows`: the size of a new window's first pane, in cells.
     /// `None` leaves the window at its usual size.
     pub initial_size: Option<(u16, u16)>,
@@ -496,6 +649,8 @@ struct RawSettings {
     quake_hide_on_focus_loss: Option<bool>,
     startup_actions: Option<String>,
     copy_formatting: Option<serde_json::Value>,
+    tab_switcher_mode: Option<serde_json::Value>,
+    new_tab_menu: Option<serde_json::Value>,
     initial_cols: Option<serde_json::Value>,
     initial_rows: Option<serde_json::Value>,
     /// Windows Terminal's list of profile generators that are not to run, by their source name.
@@ -570,11 +725,29 @@ struct RawProfile {
     background_image_opacity: Option<f64>,
     background_image_stretch_mode: Option<StretchMode>,
     host_sessions: Option<bool>,
+    foreground: Option<String>,
+    background: Option<String>,
+    cursor_color: Option<String>,
+    unfocused_appearance: Option<RawUnfocused>,
     hidden: Option<bool>,
     source: Option<String>,
     /// Set by the SSH profile generator, never read from the file.
     #[serde(skip)]
     ssh: Option<SshHost>,
+}
+
+/// `unfocusedAppearance` as written: the parts of a profile's look it may give anew.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawUnfocused {
+    color_scheme: Option<RawSchemeRef>,
+    foreground: Option<String>,
+    background: Option<String>,
+    cursor_color: Option<String>,
+    cursor_shape: Option<CursorShape>,
+    background_image: Option<String>,
+    background_image_opacity: Option<f64>,
+    background_image_stretch_mode: Option<StretchMode>,
 }
 
 /// Room round the text, in pixels, on each side of the pane.
@@ -829,6 +1002,10 @@ impl RawProfile {
             background_image: self.background_image.or_else(|| base.background_image.clone()),
             background_image_opacity: self.background_image_opacity.or(base.background_image_opacity),
             background_image_stretch_mode: self.background_image_stretch_mode.or(base.background_image_stretch_mode),
+            foreground: self.foreground.or_else(|| base.foreground.clone()),
+            background: self.background.or_else(|| base.background.clone()),
+            cursor_color: self.cursor_color.or_else(|| base.cursor_color.clone()),
+            unfocused_appearance: self.unfocused_appearance.or_else(|| base.unfocused_appearance.clone()),
             hidden: self.hidden.or(base.hidden),
             source: self.source.or_else(|| base.source.clone()),
         }
@@ -836,6 +1013,15 @@ impl RawProfile {
 
     fn resolve(self, machine: &Machine) -> Profile {
         let font = self.font.unwrap_or_default();
+        // (Windows Terminal's "desktopWallpaper" has no counterpart here.)
+        let picture = |path: Option<&str>, opacity: Option<f64>, stretch: Option<StretchMode>| {
+            path.filter(|path| !path.trim().is_empty() && *path != "desktopWallpaper").map(|path| BackgroundImage {
+                path: expand_home(path.strip_prefix("file://").unwrap_or(path), machine.home.as_deref()),
+                opacity: opacity.unwrap_or(1.0).clamp(0.0, 1.0),
+                stretch: stretch.unwrap_or_default(),
+            })
+        };
+        let color = |text: &Option<String>| text.as_deref().and_then(Color::parse);
         // A command line written by hand that only opens a shell on a host is a host too.
         let ssh = self.ssh.or_else(|| {
             let (program, arguments) = split_command_line(self.commandline.as_deref()?)?;
@@ -872,11 +1058,24 @@ impl RawProfile {
             tmux_session: self.tmux_session.as_ref().and_then(RawTmuxSession::read).filter(|_| ssh.is_some()),
             host_sessions: self.host_sessions == Some(true) && ssh.is_some(),
             tab_color: self.tab_color.as_deref().and_then(Color::parse),
-            // (Windows Terminal's "desktopWallpaper" has no counterpart here.)
-            background_image: self.background_image.as_deref().filter(|path| !path.trim().is_empty() && *path != "desktopWallpaper").map(|path| BackgroundImage {
-                path: expand_home(path.strip_prefix("file://").unwrap_or(path), machine.home.as_deref()),
-                opacity: self.background_image_opacity.unwrap_or(1.0).clamp(0.0, 1.0),
-                stretch: self.background_image_stretch_mode.unwrap_or_default(),
+            background_image: picture(self.background_image.as_deref(), self.background_image_opacity, self.background_image_stretch_mode),
+            foreground: color(&self.foreground),
+            background: color(&self.background),
+            cursor_color: color(&self.cursor_color),
+            unfocused: self.unfocused_appearance.map(|unfocused| UnfocusedAppearance {
+                color_scheme: unfocused.color_scheme.map(|scheme| match scheme {
+                    RawSchemeRef::Name(name) | RawSchemeRef::Pair { dark: name } => name,
+                }),
+                foreground: color(&unfocused.foreground),
+                background: color(&unfocused.background),
+                cursor_color: color(&unfocused.cursor_color),
+                cursor_shape: unfocused.cursor_shape,
+                // A picture of its own; its opacity and fit are the profile's unless given too.
+                background_image: picture(
+                    unfocused.background_image.as_deref(),
+                    unfocused.background_image_opacity.or(self.background_image_opacity),
+                    unfocused.background_image_stretch_mode.or(self.background_image_stretch_mode),
+                ),
             }),
             ssh,
         }
@@ -1042,9 +1241,58 @@ impl Settings {
             })
         };
 
-        // Schemes: the user's replace built-in ones of the same name.
+        // What other programs add. A program named in `disabledProfileSources` adds nothing.
+        let mut fragment_schemes: Vec<serde_json::Value> = Vec::new();
+        let mut fragment_actions: Vec<serde_json::Value> = Vec::new();
+        let mut fragment_profiles: Vec<RawProfile> = Vec::new();
+        let mut fragment_updates: Vec<(String, RawProfile)> = Vec::new();
+        for fragment in machine.fragments.iter().filter(|fragment| !raw.disabled_profile_sources.contains(&fragment.source)) {
+            let file = fragment.file.display();
+            let read: RawFragment = match serde_json::from_str(&jsonc::to_json(&fragment.text)) {
+                Ok(read) => read,
+                Err(err) => {
+                    warnings.push(format!("the fragment {file} is not used: error at line {}: {err}", err.line()));
+                    continue;
+                }
+            };
+            fragment_schemes.extend(read.schemes);
+            // An action of a fragment is one for the command palette: the keys are the user's.
+            fragment_actions.extend(read.actions.into_iter().map(|mut action| {
+                if let Some(members) = action.as_object_mut() {
+                    members.remove("keys");
+                }
+                action
+            }));
+            for value in read.profiles {
+                let updates = value.get("updates").and_then(|updates| updates.as_str()).map(str::to_string);
+                let profile = match serde_json::from_value::<RawProfile>(value) {
+                    Ok(profile) => profile,
+                    Err(err) => {
+                        warnings.push(format!("a profile of the fragment {file} is not used: {err}"));
+                        continue;
+                    }
+                };
+                match updates {
+                    // A change to a profile that exists says nothing about what it is.
+                    Some(target) => fragment_updates.push((target, RawProfile { name: None, guid: None, source: None, ..profile })),
+                    None if profile.name.is_none() => warnings.push(format!("a profile of the fragment {file} is not used: it has no \"name\"")),
+                    None => {
+                        let profile = RawProfile { source: Some(fragment.source.clone()), ..profile };
+                        // A later fragment's profile of the same name goes over an earlier one.
+                        match fragment_profiles.iter().position(|had| had.name == profile.name) {
+                            Some(i) => fragment_profiles[i] = profile.over(&fragment_profiles[i]),
+                            None => fragment_profiles.push(profile),
+                        }
+                    }
+                }
+            }
+        }
+
+        // Schemes: a fragment's replace built-in ones of the same name, and the user's replace
+        // both.
         let mut schemes = built_in_schemes();
-        for value in raw.schemes {
+        let written = fragment_schemes.into_iter().map(|value| (value, false)).chain(raw.schemes.into_iter().map(|value| (value, true)));
+        for (value, in_file) in written {
             let name = value.get("name").and_then(|n| n.as_str()).unwrap_or("?").to_string();
             let scheme = serde_json::from_value::<RawScheme>(value)
                 .map_err(|err| err.to_string())
@@ -1052,24 +1300,30 @@ impl Settings {
             match scheme {
                 Ok(scheme) => {
                     schemes.retain(|s| s.name != scheme.name);
-                    schemes.push(ColorScheme { in_file: true, ..scheme });
+                    schemes.push(ColorScheme { in_file, ..scheme });
                 }
                 Err(err) => warnings.push(format!("colour scheme \"{name}\" is not used: {err}")),
             }
         }
 
         // Profiles: the generated ones, each overridden by a user entry of the same name, then
-        // the user's own, then the SSH hosts (as Windows Terminal adds what it finds after what
-        // is listed, and so that the user's own profiles keep their places and their
-        // Ctrl+Shift+number). `profiles.defaults` applies to all of them.
+        // the user's own, then other programs' (fragments), then the SSH hosts (as Windows
+        // Terminal adds what it finds after what is listed, and so that the user's own profiles
+        // keep their places and their Ctrl+Shift+number). `profiles.defaults` applies to all of
+        // them. A fragment's change to a profile goes over what was generated and under what
+        // the user wrote.
         let (defaults, mut listed) = match raw.profiles {
             Some(RawProfiles::Split(groups)) => (groups.defaults, groups.list),
             Some(RawProfiles::List(list)) => (RawProfile::default(), list),
             None => (RawProfile::default(), Vec::new()),
         };
         let disabled = |profile: &RawProfile| profile.source.as_ref().is_some_and(|source| raw.disabled_profile_sources.contains(source));
+        let updated = |profile: RawProfile| {
+            let meant = |target: &str| profile.guid.as_deref() == Some(target) || profile.name.as_deref() == Some(target);
+            fragment_updates.iter().filter(|(target, _)| meant(target)).fold(profile.clone(), |profile, (_, update)| update.clone().over(&profile))
+        };
         let (hosts, local): (Vec<RawProfile>, Vec<RawProfile>) =
-            generated_profiles(machine).into_iter().filter(|profile| !disabled(profile)).partition(|profile| profile.ssh.is_some());
+            generated_profiles(machine).into_iter().filter(|profile| !disabled(profile)).map(&updated).partition(|profile| profile.ssh.is_some());
         let mut merged: Vec<RawProfile> = Vec::new();
         for generated in local {
             let same_name = listed.iter().position(|p| p.name == generated.name);
@@ -1078,10 +1332,18 @@ impl Settings {
                 None => generated,
             });
         }
+        // The user's own profiles that a fragment has a change for: what the user wrote stays.
+        for profile in &mut listed {
+            let (guid, name) = (profile.guid.clone(), profile.name.clone());
+            for (_, update) in fragment_updates.iter().filter(|(target, _)| guid.as_deref() == Some(target) || name.as_deref() == Some(target)) {
+                *profile = std::mem::take(profile).over(update);
+            }
+        }
         merged.extend(listed);
-        for generated in hosts {
-            // An entry of the user's with the same name adjusts the host's profile where it is.
-            match merged.iter().position(|p| p.name == generated.name) {
+        for generated in fragment_profiles.into_iter().map(&updated).chain(hosts) {
+            // An entry of the user's with the same name (or guid) adjusts the profile where it is.
+            let same = |p: &RawProfile| p.name == generated.name || (p.guid.is_some() && p.guid == generated.guid);
+            match merged.iter().position(same) {
                 Some(i) => merged[i] = std::mem::take(&mut merged[i]).over(&generated),
                 None => merged.push(generated),
             }
@@ -1113,7 +1375,17 @@ impl Settings {
                 ));
                 profile.color_scheme = DEFAULT_SCHEME.into();
             }
+            if let Some(unfocused) = &mut profile.unfocused
+                && let Some(name) = unfocused.color_scheme.take_if(|name| !schemes.iter().any(|s| s.name == *name))
+            {
+                warnings.push(format!(
+                    "profile \"{}\": unfocusedAppearance names the colour scheme \"{name}\", which does not exist; the profile's own is used",
+                    profile.name
+                ));
+            }
         }
+
+        let new_tab_menu = newtab::resolve(raw.new_tab_menu.as_ref(), &profiles, &mut warnings);
 
         // The default: what the file says (by guid or name), else the login shell, else the first.
         let by_setting = raw.default_profile.as_deref().and_then(|wanted| {
@@ -1135,6 +1407,7 @@ impl Settings {
         let default_profile = by_setting.or_else(by_login_shell).unwrap_or(0);
 
         let mut key_bindings = KeyBindings::default();
+        warnings.extend(key_bindings.apply(&[], &fragment_actions).into_iter().map(|warning| format!("an action of a fragment: {warning}")));
         warnings.extend(key_bindings.apply(&raw.keybindings, &raw.actions));
 
         let non_empty = |text: Option<String>| text.filter(|t| !t.trim().is_empty());
@@ -1165,17 +1438,22 @@ impl Settings {
         let tmux_control_mode = raw.tmux_control_mode.unwrap_or(true);
         let tabs_in_titlebar = raw.show_tabs_in_titlebar.unwrap_or(false);
         let copy_formatting = match &raw.copy_formatting {
-            None => false,
-            Some(serde_json::Value::Bool(on)) => *on,
-            Some(serde_json::Value::String(kind)) if kind == "all" || kind == "html" => true,
-            Some(serde_json::Value::String(kind)) if kind == "none" => false,
-            Some(serde_json::Value::String(kind)) if kind == "rtf" => {
-                warnings.push("\"copyFormatting\": \"rtf\" is not available; \"html\" is".to_string());
-                false
-            }
+            None => CopyFormatting::default(),
+            Some(value) => CopyFormatting::parse(value).unwrap_or_else(|| {
+                warnings.push(format!("\"copyFormatting\": {value} is not known; use true, false, \"all\", \"none\", \"html\", \"rtf\" or a list of the last two"));
+                CopyFormatting::default()
+            }),
+        };
+        let tab_switcher_mode = match &raw.tab_switcher_mode {
+            None => TabSwitcherMode::default(),
+            Some(serde_json::Value::Bool(true)) => TabSwitcherMode::Mru,
+            Some(serde_json::Value::Bool(false)) => TabSwitcherMode::Disabled,
+            Some(serde_json::Value::String(mode)) if mode == "mru" => TabSwitcherMode::Mru,
+            Some(serde_json::Value::String(mode)) if mode == "inOrder" => TabSwitcherMode::InOrder,
+            Some(serde_json::Value::String(mode)) if mode == "disabled" => TabSwitcherMode::Disabled,
             Some(other) => {
-                warnings.push(format!("\"copyFormatting\": {other} is not known; use true, false, \"html\" or \"none\""));
-                false
+                warnings.push(format!("\"tabSwitcherMode\": {other} is not known; use \"mru\", \"inOrder\" or \"disabled\""));
+                TabSwitcherMode::default()
             }
         };
         let startup_actions = match raw.startup_actions.as_deref().map(startup::parse) {
@@ -1220,7 +1498,7 @@ impl Settings {
         let restore_layout = restore_layout || keep_running;
 
         let restore_scrollback = raw.restore_scrollback.unwrap_or(true);
-        Settings { profiles, hidden_profiles, default_profile, schemes, key_bindings, agent, restore_layout, restore_scrollback, keep_running, tmux_control_mode, tabs_in_titlebar, launch_mode, initial_size, copy_formatting, startup_actions, quake_height_percent, quake_hide_on_focus_loss, warnings, unparsed, file: None }
+        Settings { profiles, hidden_profiles, default_profile, schemes, key_bindings, agent, restore_layout, restore_scrollback, keep_running, tmux_control_mode, tabs_in_titlebar, launch_mode, tab_switcher_mode, new_tab_menu, initial_size, copy_formatting, startup_actions, quake_height_percent, quake_hide_on_focus_loss, warnings, unparsed, file: None }
     }
 
     pub fn default_profile(&self) -> &Profile {
@@ -1249,7 +1527,101 @@ mod tests {
             home: Some("/home/user".into()),
             path: Vec::new(),
             ssh: SshConfig::default(),
+            fragments: Vec::new(),
         }
+    }
+
+    fn fragment(source: &str, text: &str) -> Fragment {
+        Fragment { source: source.into(), file: PathBuf::from(format!("/usr/share/smarterterm/fragments/{source}/it.json")), text: text.into() }
+    }
+
+    #[test]
+    fn other_programs_add_profiles_schemes_and_actions() {
+        let tool = fragment(
+            "sometool",
+            r##"{ // as Windows Terminal reads them
+              "profiles": [
+                { "name": "Some Tool", "guid": "{11111111-2222-3333-4444-555555555555}", "commandline": "sometool shell", "colorScheme": "Tool Night" },
+                { "updates": "Bash", "fontSize": 15, "name": "Renamed" },
+                { "updates": "{aaaaaaaa-0000-0000-0000-000000000000}", "fontSize": 9, "cursorShape": "underscore" },
+                { "commandline": "nameless" }
+              ],
+              "schemes": [ { "name": "Tool Night", "background": "#101010", "foreground": "#e0e0e0", "black": "#000000", "red": "#111111", "green": "#222222", "yellow": "#333333", "blue": "#444444", "purple": "#555555", "cyan": "#666666", "white": "#777777", "brightBlack": "#888888", "brightRed": "#999999", "brightGreen": "#aaaaaa", "brightYellow": "#bbbbbb", "brightBlue": "#cccccc", "brightPurple": "#dddddd", "brightCyan": "#eeeeee", "brightWhite": "#ffffff" } ],
+              "actions": [ { "command": { "action": "sendInput", "input": "sometool status\r" }, "name": "Tool status", "keys": "ctrl+t" } ]
+            }"##,
+        );
+        let machine = Machine { fragments: vec![tool.clone()], ..machine() };
+        let names = |settings: &Settings| settings.profiles.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+        let named = |settings: &Settings, name: &str| settings.profiles.iter().find(|p| p.name == name).cloned().unwrap();
+
+        // With no file of the user's: the profile after the machine's own, the change applied.
+        let settings = Settings::parse("", &machine);
+        assert_eq!(names(&settings), ["Bash", "Zsh", "Some Tool"]);
+        let added = named(&settings, "Some Tool");
+        assert_eq!((added.source.as_deref(), added.commandline.as_deref(), added.color_scheme.as_str()), (Some("sometool"), Some("sometool shell"), "Tool Night"));
+        assert_eq!(named(&settings, "Bash").font.size, 15.0);
+        assert!(!settings.scheme("Tool Night").in_file && settings.scheme("Tool Night").background == Color(0x10, 0x10, 0x10));
+        assert_eq!(settings.warnings, ["a profile of the fragment /usr/share/smarterterm/fragments/sometool/it.json is not used: it has no \"name\""]);
+        // Its action is known, and its key is not taken from the user (Ctrl+T is still ours to give).
+        assert!(settings.key_bindings.snippets().iter().any(|snippet| snippet.name == "Tool status"));
+        assert_eq!(settings.key_bindings, { let mut plain = Settings::parse("", &Machine { fragments: Vec::new(), ..machine.clone() }).key_bindings; plain.apply(&[], &[serde_json::json!({ "command": { "action": "sendInput", "input": "sometool status\r" }, "name": "Tool status" })]); plain });
+
+        // The user's file goes over all of it: their own profile keeps what they wrote where a
+        // fragment has a change for it, an entry of the fragment's name adjusts or hides it.
+        let file = r##"{ "profiles": { "list": [
+            { "name": "Mine", "guid": "{aaaaaaaa-0000-0000-0000-000000000000}", "fontSize": 20 },
+            { "name": "Bash", "fontSize": 11 },
+            { "guid": "{11111111-2222-3333-4444-555555555555}", "name": "Tool, my way", "colorScheme": "Campbell" } ] },
+            "schemes": [ { "name": "Tool Night", "background": "#000033", "foreground": "#ffffff", "black": "#000000", "red": "#111111", "green": "#222222", "yellow": "#333333", "blue": "#444444", "purple": "#555555", "cyan": "#666666", "white": "#777777", "brightBlack": "#888888", "brightRed": "#999999", "brightGreen": "#aaaaaa", "brightYellow": "#bbbbbb", "brightBlue": "#cccccc", "brightPurple": "#dddddd", "brightCyan": "#eeeeee", "brightWhite": "#ffffff" } ] }"##;
+        let settings = Settings::parse(file, &machine);
+        assert_eq!(names(&settings), ["Bash", "Zsh", "Mine", "Tool, my way"]);
+        assert_eq!((named(&settings, "Mine").font.size, named(&settings, "Mine").cursor_shape), (20.0, CursorShape::Underscore));
+        assert_eq!(named(&settings, "Bash").font.size, 11.0);
+        let adjusted = named(&settings, "Tool, my way");
+        assert_eq!((adjusted.commandline.as_deref(), adjusted.color_scheme.as_str(), adjusted.source.as_deref()), (Some("sometool shell"), "Campbell", Some("sometool")));
+        assert!(settings.scheme("Tool Night").in_file && settings.scheme("Tool Night").background == Color(0, 0, 0x33));
+        let hidden = Settings::parse(r#"{ "profiles": { "list": [ { "name": "Some Tool", "hidden": true } ] } }"#, &machine);
+        assert_eq!((names(&hidden), hidden.hidden_profiles.len()), (vec!["Bash".to_string(), "Zsh".to_string()], 1));
+
+        // Turned off by its program's name, it adds nothing at all.
+        let off = Settings::parse(r#"{ "disabledProfileSources": ["sometool"] }"#, &machine);
+        assert!(names(&off) == ["Bash", "Zsh"] && off.warnings.is_empty() && off.scheme("Tool Night").name != "Tool Night" && named(&off, "Bash").font.size != 15.0);
+
+        // A later fragment goes over an earlier one; one that cannot be read is said so and skipped.
+        let later = fragment("sometool", r#"{ "profiles": [ { "name": "Some Tool", "commandline": "sometool --new" } ] }"#);
+        let broken = fragment("broken", "{ \"profiles\": [\n oops ] }");
+        let settings = Settings::parse("", &Machine { fragments: vec![tool, later, broken], ..machine });
+        assert_eq!((named(&settings, "Some Tool").commandline.as_deref(), named(&settings, "Some Tool").color_scheme.as_str()), (Some("sometool --new"), "Tool Night"));
+        assert!(settings.warnings.iter().any(|w| w.starts_with("the fragment /usr/share/smarterterm/fragments/broken/it.json is not used: error at line 2")), "{:?}", settings.warnings);
+    }
+
+    #[test]
+    fn fragments_are_read_from_the_data_directories() {
+        let root = std::env::temp_dir().join(format!("st-settings-fragments-{}", std::process::id()));
+        let (system, own) = (root.join("usr/share"), root.join("home/.local/share"));
+        let put = |base: &Path, relative: &str, text: &str| {
+            let file = base.join("smarterterm/fragments").join(relative);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        put(&system, "beta/b.json", "{}");
+        put(&system, "alpha/z.json", "{ }");
+        put(&system, "alpha/a.JSON", "{  }");
+        put(&system, "alpha/notes.txt", "not one");
+        put(&system, "stray.json", "not in a program's directory");
+        put(&own, "alpha/mine.json", "{   }");
+        let dirs = Fragment::directories(None, Some(std::ffi::OsStr::new(&format!("relative/dir:{}:/nonexistent/share", system.display()))), Some(&root.join("home")));
+        assert_eq!(dirs, [PathBuf::from("/nonexistent/share/smarterterm/fragments"), system.join("smarterterm/fragments"), own.join("smarterterm/fragments")]);
+        let found: Vec<(String, String)> = Fragment::load(&dirs).into_iter().map(|f| (f.source, f.text)).collect();
+        let pair = |source: &str, text: &str| (source.to_string(), text.to_string());
+        assert_eq!(found, [pair("alpha", "{  }"), pair("alpha", "{ }"), pair("beta", "{}"), pair("alpha", "{   }")]);
+        // Without the variables: the usual places, and the user's own under the home directory.
+        assert_eq!(
+            Fragment::directories(None, None, Some(Path::new("/home/user"))),
+            ["/usr/share/smarterterm/fragments", "/usr/local/share/smarterterm/fragments", "/home/user/.local/share/smarterterm/fragments"].map(PathBuf::from)
+        );
+        assert_eq!(Fragment::directories(Some("/data".into()), Some(std::ffi::OsStr::new("")), None).last(), Some(&PathBuf::from("/data/smarterterm/fragments")));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// A machine with an `ssh` program and an SSH configuration. The folder that holds the
@@ -1380,6 +1752,29 @@ mod tests {
         assert!(all.profiles.iter().any(|p| p.tmux_session.is_some()));
         std::fs::remove_dir_all(dir).unwrap();
     }
+    #[test]
+    fn a_profile_can_look_different_without_the_keyboard() {
+        let settings = Settings::parse(
+            r##"{ "profiles": { "defaults": { "unfocusedAppearance": { "colorScheme": "Campbell" } }, "list": [
+                { "name": "Plain" },
+                { "name": "Own colours", "foreground": "#eeeeee", "background": "#102030", "cursorColor": "#f00", "backgroundImage": "~/a.png", "backgroundImageOpacity": 0.4,
+                  "unfocusedAppearance": { "colorScheme": "No Such", "background": "#000000", "cursorShape": "emptyBox", "backgroundImage": "/b.png" } },
+                { "name": "Just dimmer", "unfocusedAppearance": { "foreground": "#777777" } } ] } }"##,
+            &machine(),
+        );
+        let named = |name: &str| settings.profiles.iter().find(|p| p.name == name).cloned().unwrap();
+        // From the defaults, for a profile that says nothing of its own.
+        assert_eq!(named("Plain").unfocused, Some(UnfocusedAppearance { color_scheme: Some("Campbell".into()), ..Default::default() }));
+        assert_eq!((named("Plain").foreground, named("Plain").background, named("Plain").cursor_color), (None, None, None));
+        let own = named("Own colours");
+        assert_eq!((own.foreground, own.background, own.cursor_color), (Some(Color(0xee, 0xee, 0xee)), Some(Color(0x10, 0x20, 0x30)), Some(Color(0xff, 0, 0))));
+        let unfocused = own.unfocused.unwrap();
+        assert_eq!((unfocused.color_scheme, unfocused.foreground, unfocused.background, unfocused.cursor_shape), (None, None, Some(Color(0, 0, 0)), Some(CursorShape::EmptyBox)));
+        assert_eq!(unfocused.background_image, Some(BackgroundImage { path: "/b.png".into(), opacity: 0.4, stretch: StretchMode::default() }));
+        assert_eq!(named("Just dimmer").unfocused, Some(UnfocusedAppearance { foreground: Some(Color(0x77, 0x77, 0x77)), ..Default::default() }));
+        assert_eq!(settings.warnings, ["profile \"Own colours\": unfocusedAppearance names the colour scheme \"No Such\", which does not exist; the profile's own is used"]);
+    }
+
     #[test]
     fn a_profile_can_have_a_picture_behind_its_text() {
         let (machine, dir) = machine_with_ssh("", "picture");
@@ -1625,8 +2020,16 @@ mod tests {
         assert!(!parse("").keep_running);
         assert!(parse("").tmux_control_mode && !parse(r#"{ "tmuxControlMode": false }"#).tmux_control_mode);
         assert!(!parse("").tabs_in_titlebar && parse(r#"{ "showTabsInTitlebar": true }"#).tabs_in_titlebar);
-        assert!(!parse("").copy_formatting && parse(r#"{ "copyFormatting": true }"#).copy_formatting && parse(r#"{ "copyFormatting": "html" }"#).copy_formatting);
-        assert!(!parse(r#"{ "copyFormatting": "none" }"#).copy_formatting && parse(r#"{ "copyFormatting": "rtf" }"#).warnings.len() == 1);
+        let switcher = |text: &str| parse(text).tab_switcher_mode;
+        assert!(switcher("") == TabSwitcherMode::Disabled && switcher(r#"{ "tabSwitcherMode": "mru" }"#) == TabSwitcherMode::Mru && switcher(r#"{ "tabSwitcherMode": true }"#) == TabSwitcherMode::Mru);
+        assert!(switcher(r#"{ "tabSwitcherMode": "disabled" }"#) == TabSwitcherMode::Disabled && switcher(r#"{ "tabSwitcherMode": false }"#) == TabSwitcherMode::Disabled);
+        assert!(switcher(r#"{ "tabSwitcherMode": "inOrder" }"#) == TabSwitcherMode::InOrder && parse(r#"{ "tabSwitcherMode": "sideways" }"#).warnings.len() == 1);
+        let copy = |text: &str| parse(text).copy_formatting;
+        let (html, rtf, both) = (CopyFormatting { html: true, rtf: false }, CopyFormatting { html: false, rtf: true }, CopyFormatting { html: true, rtf: true });
+        assert!(copy("") == CopyFormatting::default() && copy(r#"{ "copyFormatting": true }"#) == both && copy(r#"{ "copyFormatting": "all" }"#) == both);
+        assert!(copy(r#"{ "copyFormatting": "html" }"#) == html && copy(r#"{ "copyFormatting": "rtf" }"#) == rtf && copy(r#"{ "copyFormatting": ["rtf", "html"] }"#) == both);
+        assert!(copy(r#"{ "copyFormatting": "none" }"#) == CopyFormatting::default() && copy(r#"{ "copyFormatting": [] }"#) == CopyFormatting::default());
+        assert!(parse(r#"{ "copyFormatting": "rtf" }"#).warnings.is_empty() && parse(r#"{ "copyFormatting": "pdf" }"#).warnings.len() == 1 && parse(r#"{ "copyFormatting": ["html", 3] }"#).warnings.len() == 1);
         // The quake window's height and manners.
         assert_eq!((parse("").quake_height_percent, parse("").quake_hide_on_focus_loss), (50, false));
         let quake = parse(r#"{ "quakeHeightPercent": 35, "quakeHideOnFocusLoss": true }"#);
