@@ -31,7 +31,8 @@ terminal before you have tried the ones here.
   status bar has a sessions button at its right end. Scrollback is written to disk only with
   `"firstWindowPreference": "persistedWindowLayout"`, which your settings do not have.
 
-**What was done** (all on `m5-wta-vendor`, nothing pushed):
+**What was done** (commits `1f293a3`, `3c00262`, `7e51c6e` and the notes after them, all on
+`m5-wta-vendor`; nothing pushed):
 
 - **A host that opens in tmux every time** (option 1). `"tmuxSession": true` (or a session name)
   in a host's profile, or the switch in the settings window: a new tab of the profile opens the
@@ -95,8 +96,15 @@ terminal before you have tried the ones here.
   colour dialog, which the test does by click positions): a flaky check, not looked into further.
 
 **Not verified:** any of it on your desktop or your hosts; quake's position under GNOME on
-Wayland (the compositor places the window; Ubuntu centres new windows); image paste with a real
-agent (checked with the mock agent, which reported the image it was sent).
+Wayland (the compositor places the window; Ubuntu centres new windows), and whether a shortcut
+bound to `stctl quake` brings the window to the front there; image paste with a real agent
+(checked with the mock agent, which reported the image it was sent); how the background image,
+the tab colour dot and the font settings look (checked by pixels and by the text still being
+drawn, not by eye).
+
+Left behind: nothing of tonight's. Two scratch folders of earlier smoke runs
+(`/tmp/st-smoke.9xcgbX` and `.rHAqyw`, from 2026-11-28 18:50) are still in `/tmp`; they are not
+tonight's and I left them. Free disk space: 73 GB.
 
 ## 2026-11-28 (afternoon and evening): SSH hosts, screen-reader selection, three fixes
 
