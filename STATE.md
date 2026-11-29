@@ -357,6 +357,11 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-29 (afternoon) Version 0.1.0 (Szymon: "Yes, 0.1.0"), after 0.0.1 since the first commit.
+  It is the workspace version in `Cargo.toml`: `smarterterm --version`, `sthost version`,
+  `TERM_PROGRAM_VERSION`, XTVERSION and the package's name all follow it. Agreed way on: a small
+  bump for each package handed to him, so that `apt install ./…deb` is an upgrade and needs no
+  `--reinstall`. Packages of older versions in `target/deb` are not removed by the script.
 - 2026-11-29 (midday) The session helper for hosts of other kinds (Szymon: "Yes, build it").
   `tools/build-host-helpers.sh` builds `sthost` static (musl) for every such target rustup has,
   linked by Rust's own `rust-lld` (no cross compiler, no system package), into
