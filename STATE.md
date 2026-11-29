@@ -30,7 +30,7 @@ itself, hosts without tmux can keep shells through our own helper, `?task` takes
 there is a quake window, and a round of parity features went in (image paste, the sidebar's agent
 filter and recent sessions, scrollback restore, focus mode, pane zoom, broadcast input, snippets,
 mark mode, pane and tab moves, launch size, HTML copy, background images, tab colours).
-501 tests, the 252 checks of `tools/gui-smoke.sh`, the 23 of `tools/ssh-trial.sh`, the 18 of `tools/a11y-check.sh` and the 12 of `tools/wayland-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
+501 tests, the 254 checks of `tools/gui-smoke.sh`, the 23 of `tools/ssh-trial.sh`, the 18 of `tools/a11y-check.sh` and the 12 of `tools/wayland-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -58,7 +58,7 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
    endpoint and key (the helper's credential store, `oo7`/Secret Service), always on top,
    translucency (`opacity`: a private Xvfb display has no compositor to show it, so it wants a
    check under the headless GNOME Shell of `tools/wayland-check.sh` or Szymon's eyes), moving a
-   pane into another existing tab or window, shaders.
+   pane into another window, shaders.
 4. Copilot signed in (no Copilot account here; the sign-in screen and its device code work).
 5. M10: text extents for screen readers once the baseline is GTK 4.16; a maintainer for the package.
 6. M7: a built-in agent's cloud back ends (needs API keys: not for an unattended run).
@@ -386,6 +386,17 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-29 (late evening) A pane moves into another existing tab. "Move the pane to another tab"
+  in the palette (`Terminal.MovePaneToAnotherTab`) lists the other tabs (the palette as a list
+  again, like the suggestions and the tab list), and Windows Terminal's
+  `{ "action": "movePane", "index": N }` names the tab outright (`Action::MovePaneToTab`; a place
+  past the last tab is a tab of its own). The pane joins the tab beside the pane that was active
+  there, halving that pane's longer side; a tab left empty closes; tabs of a tmux session are
+  neither source nor target. `panes::split` now places the divider once the split has a size
+  when the pane it halves was never laid out (a tab not yet in view). Version 0.1.3 and its
+  package (`target/deb/smarterterm_0.1.3_amd64.deb`, built, not installed; it takes the place of
+  0.1.2, which was never installed). Checked: 501 unit tests, lints, `cargo deny`, the smoke test
+  254 of 254 on the debug and on the release build. Not tried on the real desktop.
 - 2026-11-29 (evening) Six items off the README's "Still missing" list.
   Copying as Rich Text Format: `"copyFormatting"` takes `true`/`"all"`, `"html"`, `"rtf"` or a list;
   `Emulator::rtf_between` beside `html_between`, both over one walk of the styled runs; offered as

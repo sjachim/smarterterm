@@ -2211,6 +2211,51 @@ fn carry_out(ctx: &Ctx, action: Action) -> bool {
             add_page(tabs, pane.upcast_ref(), pane, None, false);
             show_title(tabs, pane);
         }
+        // The pane leaves its tab with its program running and joins another, beside the
+        // pane that was active there; its own tab closes if that was its only pane.
+        Action::MovePaneToTab(index) => {
+            let Some(pane) = pane.as_ref().filter(|pane| !crate::tmux::owns(pane)) else { return false };
+            let Some(from) = panes::root_of(pane).and_then(|root| page_of(tabs, &root)) else { return false };
+            let Some(target) = i32::try_from(index).ok().filter(|index| *index < tabs.n_pages()).map(|index| tabs.nth_page(index)) else {
+                // A place past the last tab is a tab of its own.
+                return run(ctx, Action::MovePaneToNewTab);
+            };
+            let beside = pane_root(&target).and_then(|root| {
+                let there = panes::terminals(&root);
+                there.iter().find(|pane| pane.has_css_class(ACTIVE)).cloned().or_else(|| there.into_iter().next())
+            });
+            // A tab that shows a tmux session is laid out by tmux.
+            let Some(beside) = beside.filter(|beside| target != from && !crate::tmux::owns(beside)) else { return false };
+            // The longer side of the pane it joins is the one that is halved.
+            let how = if beside.height() > beside.width() { Split::Down } else { Split::Right };
+            tabs.set_selected_page(&target);
+            take_out(tabs, pane);
+            panes::split(&beside, pane, how);
+            panes::focus_later(pane);
+            show_title(tabs, pane);
+            crate::control::emit("pane_moved", pane_event(tabs, pane, json!({})));
+        }
+        Action::MovePaneToAnotherTab => {
+            let Some(pane) = pane.as_ref().filter(|pane| !crate::tmux::owns(pane)) else { return false };
+            let Some(root) = panes::root_of(pane) else { return false };
+            let from = page_of(tabs, &root);
+            let mut rows: Vec<(Action, String, String)> = (0..tabs.n_pages())
+                .map(|position| (position, tabs.nth_page(position)))
+                .filter(|(_, page)| Some(page) != from.as_ref())
+                .filter(|(_, page)| pane_root(page).is_some_and(|root| !panes::terminals(&root).iter().any(crate::tmux::owns)))
+                .map(|(position, page)| (Action::MovePaneToTab(position as usize), page.title().to_string(), (position + 1).to_string()))
+                .collect();
+            if panes::terminals(&root).len() > 1 {
+                rows.push((Action::MovePaneToNewTab, "A tab of its own".to_string(), String::new()));
+            }
+            if rows.is_empty() {
+                if let Some(toasts) = tabs.ancestor(adw::ToastOverlay::static_type()).and_downcast::<adw::ToastOverlay>() {
+                    toast(&toasts, "There is no other tab to move the pane to", 5);
+                }
+                return false;
+            }
+            ctx.palette.open_with(rows, "Move the pane to which tab?");
+        }
         Action::ToggleSplitOrientation => {
             let Some(pane) = pane.as_ref().filter(|pane| !crate::tmux::owns(pane)) else { return false };
             panes::turn_split(pane);

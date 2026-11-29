@@ -71,6 +71,12 @@ pub enum Action {
     ShowSuggestions,
     /// Take the pane out of its tab and give it a tab of its own, with its program running.
     MovePaneToNewTab,
+    /// Move the pane, with its program running, into the tab at this place of the row (counted
+    /// from 0), beside the pane that was active there. A place past the last tab is a tab of
+    /// its own (Windows Terminal's `movePane` with an `index`).
+    MovePaneToTab(usize),
+    /// List the other tabs for one to be chosen as the pane's new place.
+    MovePaneToAnotherTab,
     /// Turn the split the pane is part of: side by side becomes one above the other, and back.
     ToggleSplitOrientation,
     /// Move the tab one place towards the end of the row (`true`) or towards its start.
@@ -183,6 +189,8 @@ impl Action {
             Action::SwapPane(side) => format!("Terminal.SwapPane{}", side.capitalised()),
             Action::ToggleSplitOrientation => "Terminal.ToggleSplitOrientation".into(),
             Action::MovePaneToNewTab => "Terminal.MovePaneToNewTab".into(),
+            Action::MovePaneToTab(i) => format!("Terminal.MovePaneToTab{i}"),
+            Action::MovePaneToAnotherTab => "Terminal.MovePaneToAnotherTab".into(),
             Action::ShowSuggestions => "Terminal.Suggestions".into(),
             Action::ToggleMarkMode => "Terminal.ToggleMarkMode".into(),
             Action::MoveTab(true) => "Terminal.MoveTabForward".into(),
@@ -284,6 +292,7 @@ impl Action {
             "ToggleFocusMode" => Action::ToggleFocusMode,
             "ToggleSplitOrientation" => Action::ToggleSplitOrientation,
             "MovePaneToNewTab" => Action::MovePaneToNewTab,
+            "MovePaneToAnotherTab" => Action::MovePaneToAnotherTab,
             "Suggestions" => Action::ShowSuggestions,
             "ToggleMarkMode" => Action::ToggleMarkMode,
             "MoveTabForward" => Action::MoveTab(true),
@@ -317,6 +326,8 @@ impl Action {
                     Action::NewTab(Some(i))
                 } else if let Some(i) = number("SwitchToTab") {
                     Action::SwitchToTab(i)
+                } else if let Some(i) = number("MovePaneToTab") {
+                    Action::MovePaneToTab(i)
                 } else if let Some(s) = side("DuplicatePane").filter(|s| matches!(s, Side::Right | Side::Down)) {
                     Action::SplitPane(s)
                 } else if let Some(s) = side("ResizePane") {
@@ -357,9 +368,13 @@ impl Action {
             "moveFocus" => Action::MoveFocus(Side::parse(text("direction")?)?),
             "swapPane" => Action::SwapPane(Side::parse(text("direction")?)?),
             "toggleSplitOrientation" => Action::ToggleSplitOrientation,
-            // Windows Terminal moves a pane to the tab at an index; one past the last is a new tab,
-            // which is the only place smarterterm moves one to.
-            "movePane" | "movePaneToNewTab" => Action::MovePaneToNewTab,
+            // Windows Terminal moves a pane to the tab at an index; one past the last is a new
+            // tab, and so is no index at all.
+            "movePane" => match number("index") {
+                Some(index) if index >= 0 => Action::MovePaneToTab(index as usize),
+                _ => Action::MovePaneToNewTab,
+            },
+            "movePaneToNewTab" => Action::MovePaneToNewTab,
             "markMode" => Action::ToggleMarkMode,
             "showSuggestions" => Action::ShowSuggestions,
             "moveTab" => Action::MoveTab(text("direction") != Some("backward")),
@@ -449,6 +464,8 @@ impl Action {
             }),
             Action::ToggleSplitOrientation => "Turn the split: side by side or one above the other".into(),
             Action::MovePaneToNewTab => "Move the pane to a tab of its own".into(),
+            Action::MovePaneToTab(i) => format!("Move the pane to tab {}", i + 1),
+            Action::MovePaneToAnotherTab => "Move the pane to another tab".into(),
             Action::ShowSuggestions => "Suggestions: commands run here before, and texts to type".into(),
             Action::ToggleMarkMode => "Mark mode: select text with the keyboard".into(),
             Action::MoveTab(true) => "Move the tab to the right".into(),
@@ -575,7 +592,7 @@ impl Action {
         for side in [Side::Left, Side::Right, Side::Up, Side::Down] {
             actions.push(Action::SwapPane(side));
         }
-        actions.extend([Action::ToggleSplitOrientation, Action::MovePaneToNewTab, Action::MoveTab(false), Action::MoveTab(true), Action::CloseOtherTabs, Action::CloseTabsAfter]);
+        actions.extend([Action::ToggleSplitOrientation, Action::MovePaneToNewTab, Action::MovePaneToAnotherTab, Action::MoveTab(false), Action::MoveTab(true), Action::CloseOtherTabs, Action::CloseTabsAfter]);
         actions
     }
 }
@@ -1128,6 +1145,9 @@ mod tests {
             Action::SwapPane(Side::Down),
             Action::ToggleSplitOrientation,
             Action::MovePaneToNewTab,
+            Action::MovePaneToTab(0),
+            Action::MovePaneToTab(7),
+            Action::MovePaneToAnotherTab,
             Action::ToggleMarkMode,
             Action::ShowSuggestions,
             Action::MoveTab(true),
@@ -1138,6 +1158,9 @@ mod tests {
             assert_eq!(Action::from_id(&action.id()), Some(action), "{}", action.id());
         }
         assert_eq!(Action::from_command(&json!({ "action": "swapPane", "direction": "up" })), Some(Action::SwapPane(Side::Up)));
+        assert_eq!(Action::from_command(&json!({ "action": "movePane", "index": 2 })), Some(Action::MovePaneToTab(2)));
+        assert_eq!(Action::from_command(&json!({ "action": "movePane" })), Some(Action::MovePaneToNewTab));
+        assert_eq!(Action::from_command(&json!("movePaneToNewTab")), Some(Action::MovePaneToNewTab));
         assert_eq!(Action::from_command(&json!({ "action": "moveTab", "direction": "backward" })), Some(Action::MoveTab(false)));
         assert_eq!(Action::from_command(&json!({ "action": "moveTab", "direction": "forward" })), Some(Action::MoveTab(true)));
     }

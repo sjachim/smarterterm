@@ -443,8 +443,8 @@ check "and off again, all of them" is "$(tabs_listed --agents-only off)" "$all_t
 x key ctrl+shift+w sleep 0.8
 x key ctrl+shift+s sleep 0.4
 
-# ---- a tab's own colour, the list of tabs, the new-tab menu, the look without the keyboard ----
-settings '"tabSwitcherMode": "mru", "newTabMenu": [ { "type": "profile", "profile": "Dim" }, { "type": "separator" }, { "type": "folder", "name": "The rest", "entries": [ { "type": "remainingProfiles" } ] } ],' \
+# ---- a tab's own colour, the new-tab menu, the look without the keyboard, the list of tabs, a pane to another tab ----
+settings '"tabSwitcherMode": "mru", "actions": [ { "command": { "action": "movePane", "index": 0 }, "keys": "ctrl+alt+m" } ], "newTabMenu": [ { "type": "profile", "profile": "Dim" }, { "type": "separator" }, { "type": "folder", "name": "The rest", "entries": [ { "type": "remainingProfiles" } ] } ],' \
     ', { "name": "Dim", "commandline": "bash --norc", "background": "#102030", "unfocusedAppearance": { "background": "#302010" } }'
 sleep 1.5
 palette "tab colour" 1
@@ -481,6 +481,23 @@ check "Escape leaves the tab as it was" is "$(position)" 1
 palette "next tab" 1
 check "asked for without a key held, the next tab is the next of the row" is "$(position)" 2
 x key ctrl+shift+w sleep 0.8 key ctrl+shift+w sleep 0.8
+# A pane moved into another tab: chosen from the list of tabs, and by a key with the tab's place.
+first=$(focused_pane)
+x key ctrl+shift+t sleep 1.2 type "echo moving-pane" key Return sleep 0.5
+moved=$(focused_pane)
+palette "move the pane to another tab" 1
+shot move-pane-list
+x key Return sleep 1.5
+check "a pane moved into another tab joins it with its program and what it showed, and its own tab closes" \
+    is "$(count tabs)/$(tab_panes)/$(focused_pane)/$(lines_of "$moved" moving-pane)" "1/$first $moved/$moved/1"
+shot move-pane-joined
+x key ctrl+shift+t sleep 1.2
+third=$(focused_pane)
+x key ctrl+alt+m sleep 1.5
+check "Windows Terminal's movePane with an index moves it to the tab at that place" is "$(count tabs)/$(count panes)/$(focused_pane)" "1/3/$third"
+st kill-pane -t "$third" >/dev/null; sleep 0.6
+st kill-pane -t "$moved" >/dev/null; sleep 0.6
+st focus-pane -t "$first" >/dev/null; sleep 0.4
 check "back to one tab" is "$(count tabs)/$(count panes)" "1/1"
 
 # ---- settings reload ----

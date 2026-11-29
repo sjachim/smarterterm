@@ -131,8 +131,19 @@ pub fn split(existing: &TerminalView, new: &TerminalView, how: Split) {
         .resize_end_child(true)
         .shrink_start_child(false)
         .shrink_end_child(false)
-        .position(half)
         .build();
+    if half > 0 {
+        paned.set_position(half);
+    } else {
+        // A pane that has not been laid out yet (in a tab that was never in view) has no size
+        // to halve: the divider is placed once the split has one.
+        let placed = std::cell::Cell::new(false);
+        paned.connect_max_position_notify(move |paned| {
+            if paned.max_position() > 0 && !placed.replace(true) {
+                paned.set_position(paned.max_position() / 2);
+            }
+        });
+    }
     slot.set(None);
     paned.set_start_child(Some(existing));
     paned.set_end_child(Some(new));

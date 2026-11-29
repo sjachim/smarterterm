@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session -p stlocal && tools/build-wta.sh --
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 252 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 254 checks
 tools/ssh-trial.sh                       # sessions on a host over real OpenSSH, against a private sshd on this machine
 tools/a11y-check.sh                      # what a screen reader reads, on a private display and bus
 tools/wayland-check.sh                   # what only Wayland shows (the quake window coming forward), under a private headless GNOME Shell
@@ -56,6 +56,7 @@ Keys are Windows Terminal's defaults, and can be changed in the settings file:
 | (no key) | Focus mode: the title bar and the tabs out of the way (`Terminal.ToggleFocusMode`, "Focus Mode" in the menu and the palette) |
 | (no key) | Zoom the pane: it fills the tab, the other panes out of view until asked again or until you split, close or move among them (`Terminal.TogglePaneZoom`) |
 | (no key) | Move the pane to a tab of its own, its program running on (`Terminal.MovePaneToNewTab`) |
+| (no key) | Move the pane to another tab, chosen from a list: it joins that tab beside the pane that was active there, and its own tab closes if it was alone in it (`Terminal.MovePaneToAnotherTab`). A key can name the tab outright, as in Windows Terminal: `{ "command": { "action": "movePane", "index": 0 }, "keys": "ctrl+alt+m" }` for the first tab |
 | (no key) | Swap the pane with the one on a side (`Terminal.SwapPaneLeft` … `Down`), turn a split from side by side to one above the other and back (`Terminal.ToggleSplitOrientation`) |
 | (no key) | Move the tab left or right (`Terminal.MoveTabBackward`, `Terminal.MoveTabForward`), close the other tabs or the tabs to the right (`Terminal.CloseOtherTabs`, `Terminal.CloseTabsAfter`) |
 | (no key) | Broadcast input: what you type or paste in one pane of the tab goes to all its panes, each marked "Broadcast" (`Terminal.ToggleBroadcastInput`) |
@@ -815,7 +816,7 @@ Still missing, compared with Intelligent Terminal and the Windows Terminal it is
 - An agent's own endpoint and key for Copilot and OpenCode (the helper's credential store is not
   ported; a model on this machine works without one), and Copilot itself untried.
 - Windows: always on top, a quake window pinned to the top edge (a compositor's doing on Wayland).
-- Panes and tabs: moving a pane into another existing tab or window.
+- Panes and tabs: moving a pane into another window.
 - Appearance: translucency (`opacity`, `useAcrylic`), shaders.
 
 Not affiliated with or endorsed by Microsoft.
