@@ -15,8 +15,8 @@ You said: work on options 1, 2 and 3, quake mode, then the next items, until abo
 - To try on `pidp11`: add `{ "name": "SSH - pidp11", "tmuxSession": true }` to `profiles.list` (or
   the switch on the profile's page in the settings window), open the profile, then unplug or
   suspend and see it come back by itself.
-- The helper for hosts without tmux only fits hosts of this machine's kind (x86-64 Linux): it
-  would work on `pve`, not on the Raspberry Pis (`fidopi`, `pidp11`), which need a cross-built
+- The helper for hosts without tmux only fits hosts of this machine's kind (x86-64 Linux, glibc
+  2.34 or newer, which Proxmox VE 8 has): it should work on `pve`, not on the Raspberry Pis (`fidopi`, `pidp11`), which need a cross-built
   helper. That needs a toolchain installed outside the repository, so I left it
   (`docs/OPEN-QUESTIONS.md`). I did not try it on `pve`: it is your hypervisor, and installing a
   program there is yours to start ("Install It" in the window does it when you ask).
@@ -51,7 +51,9 @@ You said: work on options 1, 2 and 3, quake mode, then the next items, until abo
   (Ctrl+Shift+M, selecting with the keyboard); swapping panes, turning a split, moving a pane to
   a tab of its own; moving a tab, closing the other tabs or those to the right; `launchMode`,
   `initialCols`, `initialRows`; `copyFormatting` (a copy also offered as HTML with its colours);
-  a profile's `backgroundImage` (with opacity and stretch mode) and `tabColor` (a dot on the tab).
+  a profile's `backgroundImage` (with opacity and stretch mode) and `tabColor` (a dot on the tab);
+  `startupActions` and the same commands on the command line (`smarterterm new-tab -p Zsh ';'
+  split-pane -H htop`); block selection with Alt+drag; `font.weight`, `font.axes`, `font.features`.
 - For scripts and tests: `stctl press-button`, `stctl sidebar`, `stctl clipboard-image`;
   `list-windows` says which window is the quake one and its size, `list-tabs` which tabs have an
   agent, `list-panes` which pane carries the mark.

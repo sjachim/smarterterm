@@ -132,6 +132,9 @@ pub struct TerminalOptions {
     pub copy_html: bool,
     /// A picture behind the text.
     pub background: Option<Background>,
+    /// OpenType features for all text, as Pango writes them (`"liga" 0, "ss01" 1`); empty for
+    /// the font's own.
+    pub font_features: String,
 }
 
 /// A picture behind a terminal's text.
@@ -206,6 +209,7 @@ impl Default for TerminalOptions {
             scrollbar_marks: true,
             copy_html: false,
             background: None,
+            font_features: String::new(),
         }
     }
 }
@@ -282,11 +286,16 @@ mod imp {
         pub(super) copy_html: Cell<bool>,
         /// The font's family, for that HTML.
         pub(super) font_family: RefCell<String>,
+        /// The profile's OpenType features (`font_features` of the options).
+        pub(super) font_features: RefCell<String>,
         /// The picture behind the text, as asked for and as loaded (`None` if it cannot be read).
         pub(super) background: RefCell<Option<(super::Background, Option<gdk::Texture>)>>,
         /// The scrollbar at the right edge, a child of the view; its adjustment counts rows.
         pub(super) scrollbar: gtk::Scrollbar,
         pub(super) show_scrollbar: Cell<bool>,
+        /// The selection is a block: the same columns of every row between its two corners
+        /// (dragged with Alt held), not everything between two places in the text.
+        pub(super) block: Cell<bool>,
         /// Mark mode: the keyboard moves a selection instead of going to the program. The
         /// selection's fixed end and its moving end, while the mode is on.
         pub(super) mark: Cell<Option<(Point, Point)>>,
@@ -433,11 +442,13 @@ mod imp {
                 mark_failed: Cell::new(true),
                 copy_html: Cell::new(false),
                 font_family: RefCell::new(String::new()),
+                font_features: RefCell::new(String::new()),
                 background: RefCell::new(None),
                 scrollbar: gtk::Scrollbar::new(gtk::Orientation::Vertical, Some(&gtk::Adjustment::new(0.0, 0.0, 1.0, 1.0, 1.0, 1.0))),
                 show_scrollbar: Cell::new(true),
                 badge: RefCell::new(None),
                 mark: Cell::new(None),
+                block: Cell::new(false),
                 scrollbar_marks: Cell::new(true),
                 syncing: Cell::new(false),
                 sync_queued: Cell::new(false),
@@ -795,6 +806,10 @@ impl TerminalView {
         imp.keep_open.set(options.keep_open);
         imp.mark_failed.set(options.mark_failed_commands);
         imp.copy_html.set(options.copy_html);
+        // Rows drawn with other features are not this text's picture.
+        if imp.font_features.replace(options.font_features.clone()) != options.font_features {
+            imp.rows.borrow_mut().clear();
+        }
         view.set_background(options.background.as_ref());
         imp.font_family.replace(font_from(&options.font).family().map(|family| family.to_string()).unwrap_or_default());
         imp.padding.set(options.padding);
@@ -826,6 +841,10 @@ impl TerminalView {
         imp.keep_open.set(options.keep_open);
         imp.mark_failed.set(options.mark_failed_commands);
         imp.copy_html.set(options.copy_html);
+        // Rows drawn with other features are not this text's picture.
+        if imp.font_features.replace(options.font_features.clone()) != options.font_features {
+            imp.rows.borrow_mut().clear();
+        }
         view.set_background(options.background.as_ref());
         imp.font_family.replace(font_from(&options.font).family().map(|family| family.to_string()).unwrap_or_default());
         imp.padding.set(options.padding);
@@ -1008,6 +1027,10 @@ impl TerminalView {
         imp.keep_open.set(options.keep_open);
         imp.mark_failed.set(options.mark_failed_commands);
         imp.copy_html.set(options.copy_html);
+        // Rows drawn with other features are not this text's picture.
+        if imp.font_features.replace(options.font_features.clone()) != options.font_features {
+            imp.rows.borrow_mut().clear();
+        }
         self.set_background(options.background.as_ref());
         imp.font_family.replace(font_from(&options.font).family().map(|family| family.to_string()).unwrap_or_default());
         let scrollbar_changed = imp.show_scrollbar.get() != options.scrollbar;
@@ -1018,7 +1041,10 @@ impl TerminalView {
         self.refresh_failed();
 
         let font = font_from(&options.font);
-        let same_font = imp.font.borrow().family() == font.family() && imp.base_font_size.get() == font.size();
+        let same_font = {
+            let had = imp.font.borrow();
+            had.family() == font.family() && imp.base_font_size.get() == font.size() && had.weight() == font.weight() && had.variations() == font.variations()
+        };
         if padding_changed {
             self.queue_resize();
             self.fit_grid(self.width(), self.height());
@@ -1027,6 +1053,7 @@ impl TerminalView {
             imp.base_font_size.set(font.size());
             imp.font.replace(font);
             imp.metrics.set(None);
+            imp.rows.borrow_mut().clear();
             // Force a refit: the cell count changes although the widget size does not.
             imp.grid.set((0, 0));
             self.fit_grid(self.width(), self.height());
@@ -1257,8 +1284,12 @@ impl TerminalView {
         self.queue_draw();
     }
 
-    /// The selection as HTML that keeps its colours and styles.
+    /// The selection as HTML that keeps its colours and styles. A block has none: its rows are
+    /// pieces of lines, which only plain text says rightly.
     pub fn selected_html(&self) -> Option<String> {
+        if self.imp().block.get() {
+            return None;
+        }
         let (a, b) = self.imp().selection.get()?;
         let family = self.imp().font_family.borrow().clone();
         self.with_emulator(|e| e.html_between(a, b, &family))
@@ -2164,9 +2195,10 @@ impl TerminalView {
 
     fn set_selection(&self, selection: Option<(Point, Point)>) {
         let imp = self.imp();
-        let text = selection
-            .and_then(|(a, b)| self.with_emulator(|e| e.text_between(a, b)))
-            .unwrap_or_default();
+        if selection.is_none() {
+            imp.block.set(false);
+        }
+        let text = selection.and_then(|(a, b)| self.selection_text(a, b)).unwrap_or_default();
         imp.selected.replace(text);
         if imp.selection.replace(selection) != selection {
             self.queue_draw();
@@ -2188,6 +2220,8 @@ impl TerminalView {
             }
             return;
         }
+        // A click starts afresh: what is dragged next is a block only if Alt is held then.
+        self.imp().block.set(false);
         let selection = match n_press {
             1 => None,
             2 => self.with_emulator(|e| e.word_at(at)).flatten(),
@@ -2229,7 +2263,9 @@ impl TerminalView {
         } else if press.button == MouseButton::Left {
             let head = self.point_at(x, y);
             // Leaving the starting cell starts a selection; coming back keeps it (one cell wide).
+            // With Alt held when the button went down, it is a block.
             if head != press.anchor || imp.selection.get().is_some() {
+                imp.block.set(press.mods.alt);
                 self.set_selection(Some((press.anchor, head)));
             }
             // Held beyond the top or bottom edge, the view scrolls and the selection follows.
@@ -2332,8 +2368,21 @@ impl TerminalView {
 
     fn selected_text(&self) -> Option<String> {
         let (a, b) = self.imp().selection.get()?;
-        let text = self.with_emulator(|e| e.text_between(a, b))?;
+        let text = self.selection_text(a, b)?;
         (!text.is_empty()).then_some(text)
+    }
+
+    /// The text of a selection from `a` to `b`: everything between them, or, for a block, the
+    /// columns between them of each row, one row to a line.
+    fn selection_text(&self, a: Point, b: Point) -> Option<String> {
+        if !self.imp().block.get() {
+            return self.with_emulator(|e| e.text_between(a, b));
+        }
+        let (rows, cols) = block_of(a, b);
+        self.with_emulator(|e| {
+            let lines: Vec<String> = rows.map(|row| e.text_between(Point { row, col: *cols.start() }, Point { row, col: *cols.end() })).collect();
+            lines.join("\n")
+        })
     }
 
     /// Selecting text makes it available to middle-click paste, as on any X11 or Wayland desktop.
@@ -2678,6 +2727,11 @@ impl TerminalView {
             view.typed(Typed::Paste(text.to_string()));
         });
     }
+}
+
+/// The rows and columns of a block selection with these two corners.
+pub(crate) fn block_of(a: Point, b: Point) -> (std::ops::RangeInclusive<i64>, std::ops::RangeInclusive<usize>) {
+    (a.row.min(b.row)..=a.row.max(b.row), a.col.min(b.col)..=a.col.max(b.col))
 }
 
 type TypedCallback = Box<dyn Fn(&TypedInput)>;

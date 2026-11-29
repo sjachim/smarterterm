@@ -14,6 +14,8 @@ usage: xtest.py COMMAND [ARGS] [COMMAND [ARGS]] ...
   clicks X Y N        N clicks of button 1 (2 selects a word, 3 a line)
   down BUTTON / up BUTTON
   drag X1 Y1 X2 Y2    press button 1, move in steps, release
+  hold KEY / release KEY   press a key down, or let it go: a modifier held over other commands
+                      (hold Alt_L drag 10 10 90 60 release Alt_L)
   sleep SECONDS
 """
 import ctypes
@@ -149,6 +151,9 @@ def main(args):
             for step in range(1, 11):
                 move(x1 + (x2 - x1) * step / 10, y1 + (y2 - y1) * step / 10)
             button(1, False)
+        elif command in ("hold", "release"):
+            keycode, _ = keycode_of(keysym_of(take()))
+            press(keycode, command == "hold")
         elif command == "sleep":
             time.sleep(float(take()))
         else:

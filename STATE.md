@@ -30,7 +30,7 @@ itself, hosts without tmux can keep shells through our own helper, `?task` takes
 there is a quake window, and a round of parity features went in (image paste, the sidebar's agent
 filter and recent sessions, scrollback restore, focus mode, pane zoom, broadcast input, snippets,
 mark mode, pane and tab moves, launch size, HTML copy, background images, tab colours).
-489 tests, the 223 checks of `tools/gui-smoke.sh`, the 23 of `tools/ssh-trial.sh` and the 18 of `tools/a11y-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
+492 tests, the 228 checks of `tools/gui-smoke.sh`, the 23 of `tools/ssh-trial.sh` and the 18 of `tools/a11y-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -55,8 +55,8 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
    (`rustup target add`, a linker or `cross`): Szymon's go-ahead. Then `remote::install` picks the
    build that matches `uname -sm`.
 3. The README's "Still missing" list: an agent's own endpoint and key (the helper's credential
-   store, `oo7`/Secret Service), always on top, `startupActions`, the MRU tab switcher, the
-   suggestions list, block selection, translucency, font features, fragments, RTF copy.
+   store, `oo7`/Secret Service), always on top, the MRU tab switcher, a customised new-tab menu,
+   the suggestions list, translucency, unfocused panes' own look, fragments, RTF copy.
 4. Copilot signed in (no Copilot account here; the sign-in screen and its device code work).
 5. M10: text extents for screen readers once the baseline is GTK 4.16; a maintainer for the package.
 6. M7: a built-in agent's cloud back ends (needs API keys: not for an unattended run).
@@ -382,6 +382,10 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
     (`TerminalView::toggle_mark_mode`, Ctrl+Shift+M), pane swap, split turning, pane to its own
     tab, tab moving, closing other tabs, `launchMode`, `initialCols`/`initialRows`,
     `copyFormatting` (`Emulator::html_between`), `backgroundImage`, `tabColor`.
+  - Second batch the same night: `startupActions` and the command line's `new-tab ; split-pane ;
+    focus-tab` (`st_settings::startup`, `window::run_startup`), block selection with Alt+drag
+    (`imp.block`, `block_of`), `font.weight`/`axes`/`features` (`Font::description`,
+    `feature_settings`; features go into every layout as a Pango attribute).
   - The command palette ranks what was typed (exact, leading, in one piece, then words): with
     "Close the other tabs" in the list, "close tab" had started to mean it.
   - `stctl`: `quake`, `press-button`, `sidebar`, `clipboard-image`; more fields in `list-windows`,

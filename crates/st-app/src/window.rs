@@ -510,7 +510,7 @@ pub(crate) fn options_for(settings: &Settings, profile: &Profile) -> TerminalOpt
     };
     TerminalOptions {
         profile: profile.name.clone(),
-        font: format!("{} {}", profile.font.face, profile.font.size),
+        font: profile.font.description(),
         emulator: EmulatorOptions {
             palette: Some(Palette {
                 foreground: rgb(scheme.foreground),
@@ -530,6 +530,7 @@ pub(crate) fn options_for(settings: &Settings, profile: &Profile) -> TerminalOpt
         scrollbar: profile.scrollbar,
         scrollbar_marks: profile.marks_on_scrollbar,
         copy_html: settings.copy_formatting,
+        font_features: profile.font.feature_settings(),
         background: profile.background_image.as_ref().map(|picture| st_gtk::Background {
             path: picture.path.clone(),
             opacity: picture.opacity as f32,
@@ -2254,7 +2255,87 @@ fn profile_menu(settings: &Settings) -> gio::Menu {
 /// Open a window. Its first tab runs `command` if given (from the command line), else the
 /// default profile.
 pub fn open(app: &adw::Application, settings: &Rc<Settings>, command: Option<Command>) {
-    open_window(app, settings, command, false);
+    open_window(app, settings, command, false, None);
+}
+
+/// Open a window with what a line of start-up commands asks for (`smarterterm new-tab … ;
+/// split-pane …`) instead of one tab of the default profile.
+pub fn open_with(app: &adw::Application, settings: &Rc<Settings>, actions: &[st_settings::startup::StartupAction]) {
+    open_window(app, settings, None, false, Some(actions));
+}
+
+thread_local! {
+    /// No window has been opened yet in this run: the first one takes `startupActions`.
+    static FIRST_WINDOW: Cell<bool> = const { Cell::new(true) };
+}
+
+/// Carry out start-up commands in a window that has no tab yet. Returns whether it has one
+/// now: commands that open nothing leave the window to its default tab.
+fn run_startup(tabs: &adw::TabView, settings: &Settings, actions: &[st_settings::startup::StartupAction]) -> bool {
+    use st_settings::startup::{Start, StartupAction};
+    // The profile and command of a new tab or pane. A profile that is not there is said, and
+    // the default takes its place.
+    let started = |start: &Start| {
+        let named = start.profile.as_deref().map(|name| (name, settings.profiles.iter().chain(&settings.hidden_profiles).find(|profile| profile.name == name)));
+        if let Some((name, None)) = named
+            && let Some(toasts) = tabs.ancestor(adw::ToastOverlay::static_type()).and_downcast::<adw::ToastOverlay>()
+        {
+            toast(&toasts, &format!("There is no profile \"{name}\"; the default is used"), 10);
+        }
+        let profile = named.and_then(|(_, found)| found).unwrap_or(settings.default_profile());
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let directory = start.directory.as_ref().map(|dir| match (dir.strip_prefix("~"), &home) {
+            (Ok(rest), Some(home)) => home.join(rest),
+            _ => dir.clone(),
+        });
+        let command = match start.command.split_first() {
+            Some((program, arguments)) => {
+                let mut command = Command::new(program.as_str()).args(arguments.iter().cloned());
+                command.cwd = directory.or_else(|| profile.starting_directory.clone());
+                with_control_socket(command)
+            }
+            None => command_for(profile, directory),
+        };
+        (profile, command)
+    };
+    let mut last: Option<TerminalView> = None;
+    for action in actions {
+        match action {
+            StartupAction::FocusTab(index) => {
+                if (*index as i32) < tabs.n_pages() {
+                    let page = tabs.nth_page(*index as i32);
+                    tabs.set_selected_page(&page);
+                    last = active_pane_of(&page).or(last);
+                }
+            }
+            // A split with nothing to split is a tab.
+            StartupAction::SplitPane { down, start } if last.is_some() => {
+                let (profile, command) = started(start);
+                let beside = last.clone().expect("checked");
+                if let Some(new) = new_terminal(tabs, &command, &options_for(settings, profile)) {
+                    panes::split(&beside, &new, if *down { Split::Down } else { Split::Right });
+                    // The window has no size yet: the halves are made equal when it has.
+                    if let Some(paned) = new.parent().and_downcast::<gtk::Paned>() {
+                        let placed = Cell::new(false);
+                        paned.connect_max_position_notify(move |paned| {
+                            if paned.max_position() > 0 && !placed.replace(true) {
+                                let whole = if paned.orientation() == gtk::Orientation::Vertical { paned.height() } else { paned.width() };
+                                paned.set_position(whole / 2);
+                            }
+                        });
+                    }
+                    panes::focus_later(&new);
+                    last = Some(new);
+                }
+            }
+            StartupAction::NewTab(start) | StartupAction::SplitPane { start, .. } => {
+                let (profile, command) = started(start);
+                let title = start.title.as_deref().or_else(|| profile.ssh.as_ref().filter(|_| start.command.is_empty()).map(|host| host.name.as_str()));
+                last = open_tab(tabs, &command, &options_for(settings, profile), title, false).or(last);
+            }
+        }
+    }
+    tabs.n_pages() > 0
 }
 
 thread_local! {
@@ -2279,7 +2360,7 @@ pub(crate) fn quake_window() -> Option<adw::ApplicationWindow> {
 /// own windows.
 pub(crate) fn toggle_quake(app: &adw::Application, settings: &Rc<Settings>, token: Option<&str>) -> &'static str {
     let Some(window) = quake_window() else {
-        open_window(app, settings, None, true);
+        open_window(app, settings, None, true, None);
         return "opened";
     };
     if window.is_visible() && window.is_active() {
@@ -2297,7 +2378,14 @@ pub(crate) fn toggle_quake(app: &adw::Application, settings: &Rc<Settings>, toke
     "shown"
 }
 
-fn open_window(app: &adw::Application, settings: &Rc<Settings>, command: Option<Command>, quake: bool) {
+fn open_window(
+    app: &adw::Application,
+    settings: &Rc<Settings>,
+    command: Option<Command>,
+    quake: bool,
+    actions: Option<&[st_settings::startup::StartupAction]>,
+) {
+    let first = FIRST_WINDOW.replace(false);
     // The first window brings the settings read at start; later ones use what is in force.
     SETTINGS.with_borrow_mut(|current| {
         if current.is_none() {
@@ -2851,14 +2939,19 @@ fn open_window(app: &adw::Application, settings: &Rc<Settings>, command: Option<
     });
     // A default profile that opens in its tmux session does so in a new window too, unless
     // the session is already shown: this window then gets a plain shell on the host.
-    let in_session = command.is_none() && !restored && crate::tmux::opens_in_session(settings, profile) && !crate::tmux::session_known(profile);
+    // Start-up commands: those the window was opened with, else, for the first window of
+    // this run that is asked to run nothing in particular, the settings' `startupActions`.
+    let from_settings = (first && command.is_none() && !quake && !restored && !settings.startup_actions.is_empty()).then(|| settings.startup_actions.as_slice());
+    let scripted = actions.or(from_settings).is_some_and(|actions| run_startup(&tabs, settings, actions));
+    let in_session =
+        command.is_none() && !restored && !scripted && crate::tmux::opens_in_session(settings, profile) && !crate::tmux::session_known(profile);
     let command = command.map(with_control_socket).unwrap_or_else(|| command_for(profile, None));
     if in_session {
         crate::tmux::open_in_session(&tabs, settings, profile, None);
     }
     if restored {
         refresh_sidebar(&tabs);
-    } else if in_session && tabs.n_pages() > 0 {
+    } else if scripted || (in_session && tabs.n_pages() > 0) {
         // The connection's tab is there; the session's tabs follow.
     } else if open_tab(&tabs, &command, &options_for(settings, profile), None, false).is_none() {
         // The profile's program could not be started (the toast says why). A window with no

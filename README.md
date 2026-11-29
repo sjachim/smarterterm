@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session -p stlocal && tools/build-wta.sh --
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 223 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 228 checks
 tools/ssh-trial.sh                       # sessions on a host over real OpenSSH, against a private sshd on this machine
 tools/a11y-check.sh                      # what a screen reader reads, on a private display and bus
 ```
@@ -507,7 +507,10 @@ time, the window says the host lacks it, with an "Install It" button. That copie
 `sthost` of this smarterterm, to `~/.local/share/smarterterm/sthost-<mark of its build>` on the
 host (an older build's file there is removed; shells it still runs carry on), after checking
 with `uname -sm` that the host is the same kind of machine: the helper is the program built for
-this one, so a host with another processor (a Raspberry Pi from a PC) cannot take it yet. The
+this one, so a host with another processor (a Raspberry Pi from a PC) cannot take it yet. As
+built on Ubuntu 24.04 it needs the host's C library to be glibc 2.34 or newer (Debian 12, Ubuntu
+22.04, Proxmox VE 8, or later); on an older one the copied helper does not start, the window
+says what the host said, and the file is removed again. The
 sockets of the kept shells are in `~/.local/state/smarterterm/sessions` there. To remove it all,
 delete those two folders on the host.
 
@@ -631,12 +634,14 @@ re-attach gets its normal screen back without the history from before.
 Keys read so far: `defaultProfile`, `firstWindowPreference`, `restoreScrollback`, `keepSessionsRunning`, `disabledProfileSources`
 (the found profiles to leave out, by where they come from: `Windows.Terminal.SSH`, `smarterterm.shells`,
 `smarterterm.interpreters`, `smarterterm.agents`); per profile `name`, `guid`, `commandline`, `startingDirectory`,
-`colorScheme`, `font.face`, `font.size`, `cursorShape`, `historySize`, `shellIntegration`, `closeOnExit`, `hidden`,
+`colorScheme`, `font.face`, `font.size`, `font.weight` (a number from 1 to 1000, or `"light"`, `"semi-bold"`, `"bold"`
+and the like), `font.axes` (a variable font's settings, `{ "wght": 550, "slnt": -8 }`), `font.features` (OpenType
+features on or off, `{ "liga": 0, "ss01": 1 }`), `cursorShape`, `historySize`, `shellIntegration`, `closeOnExit`, `hidden`,
 `tabColor` (a colour such as `"#ff8800"`: its tabs carry a dot of it, in the tab row and the sidebar),
 `backgroundImage` (a picture behind the text: a path, `~` allowed) with `backgroundImageOpacity` (0 to 1)
 and `backgroundImageStretchMode` (`"uniformToFill"`, the default, `"uniform"`, `"fill"`, `"none"`),
 and for a profile that is an SSH host `tmuxSession` and `hostSessions`; `taskContextEnabled`, `copyFormatting`,
-`launchMode`, `initialCols`, `initialRows`;
+`launchMode`, `initialCols`, `initialRows`, `startupActions`;
 `schemes`; and
 `keybindings` / `actions`, for example `{ "keys": "ctrl+t", "id": "Terminal.OpenNewTab" }`
 (`"id": null` frees a key).
@@ -652,6 +657,26 @@ How a window opens, as in Windows Terminal: `"launchMode"` is `"default"`, `"max
 and `"initialRows"` give the first pane's size in cells (one of them alone takes Windows
 Terminal's 120 or 30 for the other). A window opened as the last one was left
 (`persistedWindowLayout`) keeps that window's size instead.
+
+What a window opens with can be written down the way Windows Terminal's command line says it,
+commands separated by `;`:
+
+```bash
+smarterterm new-tab -p Zsh ';' split-pane -H -d ~/src htop ';' new-tab --title logs journalctl -f ';' focus-tab -t 0
+```
+
+- `new-tab` (`nt`) takes `-p`/`--profile NAME`, `-d`/`--startingDirectory DIR`, `--title TEXT`, and
+  then optionally a program with its arguments to run instead of the profile's own.
+- `split-pane` (`sp`) takes the same, and `-H`/`--horizontal` for a pane below the one made last
+  or `-V`/`--vertical` for one to its right (the default).
+- `focus-tab` (`ft`) takes `-t INDEX`, counted from 0.
+
+The same line as `"startupActions"` in the settings is what the first window of a run opens with
+when it is asked for nothing else (`-e`, a window opened as the last was left, and later windows
+take no notice of it). A profile that is not there gives way to the default, and the window says
+so. Other commands of Windows Terminal's (`move-focus`, `swap-pane`, `new-window`) are not read:
+a line with one of them is refused, on the command line with the usage, in the settings with a
+notice.
 
 A text you want typed for you is an action of your own, Windows Terminal's `sendInput`:
 
@@ -681,7 +706,8 @@ Failed, and a tab you are not looking at is marked when its program stops to wai
 
 Mouse in a terminal:
 
-- Drag selects; double click selects a word, path or URL; triple click a line. Selecting also fills
+- Drag selects; double click selects a word, path or URL; triple click a line. A drag with Alt
+  held selects a block: the same columns of every row it crosses, copied one row to a line. Selecting also fills
   the primary selection, and middle click pastes it.
 - The wheel scrolls the history.
 - Ctrl+click opens a link: a hyperlink a program printed (they are underlined) or a web or file
@@ -695,13 +721,11 @@ Still missing, compared with Intelligent Terminal and the Windows Terminal it is
 
 - An agent's own endpoint and key for Copilot and OpenCode (the helper's credential store is not
   ported; a model on this machine works without one), and Copilot itself untried.
-- Windows: always on top, a quake window pinned to the top edge (a compositor's doing on Wayland),
-  start-up actions (`startupActions`, `smarterterm new-tab ; split-pane`).
+- Windows: always on top, a quake window pinned to the top edge (a compositor's doing on Wayland).
 - Panes and tabs: moving a pane into another existing tab or window, a tab's colour chosen from its menu (a profile's `tabColor` works), the most-recently-used tab switcher, a
   customised new-tab menu.
-- Input: the suggestions list, block (rectangular) selection.
-- Appearance: translucency (`opacity`, `useAcrylic`), a look of their own for unfocused panes, font
-  features and axes, shaders.
+- Input: the suggestions list.
+- Appearance: translucency (`opacity`, `useAcrylic`), a look of their own for unfocused panes, shaders.
 - Fragment extensions (profiles added by other programs), copying as RTF.
 - For hosts of another kind of machine than this one, a session helper built for them.
 

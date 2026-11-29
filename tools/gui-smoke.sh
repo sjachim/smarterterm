@@ -286,6 +286,16 @@ check "select all and copy put the history on the clipboard" sh -c "[ \$(DISPLAY
 x type "seq 1 200" key Return sleep 0.5
 x move 300 300 down 1 sleep 0.1 move 300 200 sleep 0.1 move 300 20 sleep 1.5 move 300 200 sleep 0.2 up 1 sleep 0.2 key ctrl+shift+c sleep 0.3
 check "dragging a selection past the top edge scrolls the view" sh -c "DISPLAY=:$n xclip -o -selection clipboard > '$work/dragged'; grep -qx 150 '$work/dragged' && ! grep -q smoke-one '$work/dragged'"
+# A drag with Alt held selects a block: the same columns of each row, one row to a line.
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do echo "abcdefghijklmnopqrstuvwxyz0123456789"; done > "$work/block.txt"
+x type "clear; cat $work/block.txt" key Return sleep 0.6
+x hold Alt_L sleep 0.1 move 100 140 sleep 0.1 down 1 sleep 0.1 move 130 160 sleep 0.1 move 200 180 sleep 0.2 up 1 sleep 0.1 release Alt_L sleep 0.2 key ctrl+shift+c sleep 0.4
+DISPLAY=:$n xclip -o -selection clipboard > "$work/block.out"
+check "Alt+drag selects a block: the same columns of each row it crosses" \
+    sh -c "[ \$(wc -l < '$work/block.out') = 2 ] && [ \$(sort -u '$work/block.out' | wc -l) = 1 ] && grep -qx '[a-z]\{6,20\}' '$work/block.out'"
+x click 400 300 sleep 0.2
+x move 100 140 sleep 0.1 down 1 sleep 0.1 move 130 160 sleep 0.1 move 200 180 sleep 0.2 up 1 sleep 0.2 key ctrl+shift+c sleep 0.4
+check "without Alt the same drag takes the text between its ends" sh -c "DISPLAY=:$n xclip -o -selection clipboard | grep -qx 'abcdefghijklmnopqrstuvwxyz0123456789'"
 printf '\033]52;c;c21va2Utb3NjNTI=\007' > "$work/osc52"
 x type "cat $work/osc52" key Return sleep 0.6
 check "a program can set the clipboard (OSC 52)" sh -c "DISPLAY=:$n xclip -o -selection clipboard | grep -q smoke-osc52"
@@ -1011,6 +1021,18 @@ check "a window opens at the size asked for in cells (initialCols, initialRows)"
     is "$(st --json list-panes | python3 -I -c "import sys,json; p=json.load(sys.stdin)['panes'][0]; print(p['columns'], p['rows'])")" "100 30"
 check "and in the mode asked for (launchMode)" \
     is "$(st --json list-windows | python3 -I -c "import sys,json; d=json.load(sys.stdin); d=d['windows'] if isinstance(d,dict) else d; print(d[0]['focus_mode'])")" True
+# What the first window opens with, written as Windows Terminal's command line writes it; and a
+# font with a weight, an axis and features, which must still give a terminal that draws text.
+kill "$app" 2>/dev/null; sleep 1; kill -9 "$app" 2>/dev/null
+settings '"startupActions": "new-tab ; split-pane -H -d /tmp ; new-tab --title logs sleep 60 ; focus-tab -t 0",' \
+    ', { "name": "Bash", "font": { "weight": "semi-bold", "axes": { "wght": 600 }, "features": { "liga": 0, "calt": 0 } } }'
+launch
+check "startupActions opens the tabs and panes it describes, and goes to the tab it names" \
+    is "$(st --json list-tabs | python3 -I -c "import sys,json; d=json.load(sys.stdin); d=d['tabs'] if isinstance(d,dict) else d; print([(t['pane_count'], t['is_active']) for t in d], d[1]['title'])")" "[(2, True), (1, False)] logs"
+check "with a pane in the directory it was given" sh -c "'$bin/stctl' --json list-panes | grep -q '\"cwd\": *\"/tmp\"'"
+x type "echo drawn-in-semi-bold" key Return sleep 0.6
+check "a font with a weight, an axis and features draws text as any other" \
+    sh -c "'$bin/stctl' capture-pane -l 20 | grep -q '^drawn-in-semi-bold' && '$bin/stctl' screenshot -o '$work/font.png' >/dev/null && [ \$(convert '$work/font.png' -colorspace Gray -threshold 60% -format '%[fx:mean>0.0005]' info:) = 1 ]"
 
 echo
 # (dconf: GTK's colour chooser keeps custom colours there, and there is no session bus.)

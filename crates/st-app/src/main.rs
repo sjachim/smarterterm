@@ -1,7 +1,7 @@
 //! The smarterterm application.
 //!
-//! Usage: `smarterterm [-e PROGRAM [ARGS...] | --quake]`. Without `-e` the first tab runs the
-//! default profile.
+//! Usage: `smarterterm [-e PROGRAM [ARGS...] | --quake | new-tab … ; split-pane …]`. Without
+//! any of them the first tab runs the default profile.
 
 mod agent;
 mod control;
@@ -28,11 +28,17 @@ use st_pty::Command;
 const APP_ID: &str = "dev.smarterterm.Smarterterm";
 
 /// The program for the first tab: what follows `-e`, if anything.
-const USAGE: &str = "usage: smarterterm [-e PROGRAM [ARGS...] | --quake]
+const USAGE: &str = "usage: smarterterm [-e PROGRAM [ARGS...] | --quake | COMMANDS]
 
   -e PROGRAM [ARGS...]   run PROGRAM in the first tab instead of the default profile
   --quake                open only the quake window: a terminal across the top of the screen,
                          which `stctl quake` then hides and shows
+  COMMANDS               what the window opens with, as Windows Terminal's command line says it,
+                         commands separated by ';' (quote it for the shell):
+                           new-tab [-p PROFILE] [-d DIRECTORY] [--title TITLE] [PROGRAM [ARGS...]]
+                           split-pane [-H | -V] [-p PROFILE] [-d DIRECTORY] [PROGRAM [ARGS...]]
+                           focus-tab -t INDEX
+                         as in: smarterterm new-tab -p Zsh ';' split-pane -H htop
   -h, --help             show this and exit
   -V, --version          show the version and exit
 
@@ -46,11 +52,21 @@ enum Invocation {
     Window(Option<(String, Vec<String>)>),
     /// Open the quake window and nothing else.
     Quake,
+    /// Open a window with what these start-up commands ask for.
+    Actions(Vec<st_settings::startup::StartupAction>),
     /// Print this and leave, with this exit code.
     Say(String, u8),
 }
 
-fn invocation(mut args: impl Iterator<Item = String>) -> Invocation {
+fn invocation(args: impl Iterator<Item = String>) -> Invocation {
+    let mut args = args.peekable();
+    if args.peek().is_some_and(|first| st_settings::startup::is_command(first)) {
+        let words: Vec<String> = args.collect();
+        return match st_settings::startup::parse_words(&words) {
+            Ok(actions) => Invocation::Actions(actions),
+            Err(err) => Invocation::Say(format!("smarterterm: {err}\n{USAGE}"), 2),
+        };
+    }
     match args.next().as_deref() {
         None => Invocation::Window(None),
         Some("-e") => match args.next() {
@@ -65,9 +81,10 @@ fn invocation(mut args: impl Iterator<Item = String>) -> Invocation {
 }
 
 fn main() -> glib::ExitCode {
-    let (program, quake) = match invocation(std::env::args().skip(1)) {
-        Invocation::Window(program) => (program, false),
-        Invocation::Quake => (None, true),
+    let (program, quake, actions) = match invocation(std::env::args().skip(1)) {
+        Invocation::Window(program) => (program, false, None),
+        Invocation::Quake => (None, true, None),
+        Invocation::Actions(actions) => (None, false, Some(actions)),
         Invocation::Say(text, code) => {
             if code == 0 { println!("{text}") } else { eprintln!("{text}") }
             return glib::ExitCode::from(code);
@@ -96,6 +113,10 @@ fn main() -> glib::ExitCode {
             window::toggle_quake(app, &settings, None);
             return;
         }
+        if let Some(actions) = &actions {
+            window::open_with(app, &settings, actions);
+            return;
+        }
         let command = program.clone().map(|(program, args)| Command::new(program).args(args));
         window::open(app, &settings, command);
     });
@@ -119,6 +140,10 @@ mod tests {
         assert!(matches!(parse(&["--help"]), Invocation::Say(text, 0) if text.contains("-e PROGRAM")));
         assert!(matches!(parse(&["-e"]), Invocation::Say(_, 2)));
         assert_eq!(parse(&["--quake"]), Invocation::Quake);
+        // Start-up commands, as the shell hands them over: the semicolon a word of its own or not.
+        let Invocation::Actions(actions) = parse(&["new-tab", "-p", "Zsh", ";", "split-pane", "-H", "htop;", "ft", "-t", "0"]) else { panic!("not read as commands") };
+        assert_eq!(actions.len(), 3);
+        assert!(matches!(parse(&["new-tab", "--frobnicate"]), Invocation::Say(text, 2) if text.contains("--frobnicate")));
         assert!(matches!(parse(&["--frobnicate"]), Invocation::Say(text, 2) if text.contains("--frobnicate")));
     }
 }

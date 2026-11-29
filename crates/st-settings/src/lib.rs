@@ -13,6 +13,7 @@ pub mod edit;
 mod jsonc;
 mod secrets;
 mod ssh;
+pub mod startup;
 
 use std::path::{Path, PathBuf};
 
@@ -170,6 +171,48 @@ pub struct Font {
     pub face: String,
     /// Size in points.
     pub size: f64,
+    /// `font.weight`: how heavy the text is, from 1 to 1000 (400 is normal, 700 bold), given
+    /// as a number or by Windows Terminal's names (`"light"`, `"semi-bold"`, …). `None` leaves
+    /// it to the font.
+    pub weight: Option<u16>,
+    /// `font.axes`: settings of a variable font, such as `wght` 550 or `slnt` -8.
+    pub axes: Vec<(String, f64)>,
+    /// `font.features`: OpenType features turned on (1) or off (0), such as `liga` 0 or
+    /// `ss01` 1.
+    pub features: Vec<(String, u32)>,
+}
+
+impl Font {
+    /// The font as a Pango description: the face, its weight in Pango's word for it, the
+    /// size, and the axes after an `@`.
+    pub fn description(&self) -> String {
+        // Pango's names for weights, by the largest weight each still covers.
+        const WORDS: [(u16, &str); 11] = [
+            (150, "Thin"),
+            (250, "Ultra-Light"),
+            (325, "Light"),
+            (365, "Semi-Light"),
+            (390, "Book"),
+            (450, ""),
+            (550, "Medium"),
+            (650, "Semi-Bold"),
+            (750, "Bold"),
+            (850, "Ultra-Bold"),
+            (950, "Heavy"),
+        ];
+        let weight = self.weight.map_or("", |weight| WORDS.iter().find(|(up_to, _)| weight <= *up_to).map_or("Ultra-Heavy", |(_, word)| word));
+        let mut description = if weight.is_empty() { format!("{} {}", self.face, self.size) } else { format!("{} {weight} {}", self.face, self.size) };
+        if !self.axes.is_empty() {
+            let axes: Vec<String> = self.axes.iter().map(|(axis, value)| format!("{axis}={value}")).collect();
+            description.push_str(&format!(" @{}", axes.join(",")));
+        }
+        description
+    }
+
+    /// The OpenType features as Pango (and CSS) write them: `"liga" 0, "ss01" 1`.
+    pub fn feature_settings(&self) -> String {
+        self.features.iter().map(|(feature, value)| format!("\"{feature}\" {value}")).collect::<Vec<_>>().join(", ")
+    }
 }
 
 /// One entry of the new-tab menu: what to run and how it looks.
@@ -399,6 +442,9 @@ pub struct Settings {
     /// `copyFormatting`: a copy also offers the text as HTML that keeps its colours and styles
     /// (Windows Terminal's `true`, `"all"` or `"html"`). Off unless asked for.
     pub copy_formatting: bool,
+    /// `startupActions`: what the first window opens with instead of one tab of the default
+    /// profile (see [`startup`]).
+    pub startup_actions: Vec<startup::StartupAction>,
     /// `launchMode`: how a window opens, as in Windows Terminal.
     pub launch_mode: LaunchMode,
     /// `initialCols` and `initialRows`: the size of a new window's first pane, in cells.
@@ -440,6 +486,7 @@ struct RawSettings {
     tmux_control_mode: Option<bool>,
     show_tabs_in_titlebar: Option<bool>,
     launch_mode: Option<serde_json::Value>,
+    startup_actions: Option<String>,
     copy_formatting: Option<serde_json::Value>,
     initial_cols: Option<serde_json::Value>,
     initial_rows: Option<serde_json::Value>,
@@ -623,6 +670,48 @@ enum RawSchemeRef {
 struct RawFont {
     face: Option<String>,
     size: Option<f64>,
+    weight: Option<serde_json::Value>,
+    axes: Option<serde_json::Map<String, serde_json::Value>>,
+    features: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+impl RawFont {
+    /// `weight` as a number: itself, or what Windows Terminal's name for it stands for.
+    fn weight(&self) -> Option<u16> {
+        match self.weight.as_ref()? {
+            serde_json::Value::Number(number) => number.as_u64().filter(|weight| (1..=1000).contains(weight)).map(|weight| weight as u16),
+            serde_json::Value::String(name) => Some(match name.to_lowercase().replace(['-', '_', ' '], "").as_str() {
+                "thin" => 100,
+                "extralight" | "ultralight" => 200,
+                "light" => 300,
+                "semilight" => 350,
+                "normal" | "regular" => 400,
+                "medium" => 500,
+                "semibold" | "demibold" => 600,
+                "bold" => 700,
+                "extrabold" | "ultrabold" => 800,
+                "black" | "heavy" => 900,
+                "extrablack" | "ultrablack" => 950,
+                _ => return None,
+            }),
+            _ => None,
+        }
+    }
+
+    /// A four-letter tag of the font format, as `axes` and `features` are named by.
+    fn is_tag(tag: &str) -> bool {
+        tag.len() == 4 && tag.bytes().all(|b| b.is_ascii_alphanumeric())
+    }
+
+    fn axes(&self) -> Vec<(String, f64)> {
+        let axes = self.axes.iter().flatten();
+        axes.filter(|(axis, _)| Self::is_tag(axis)).filter_map(|(axis, value)| Some((axis.clone(), value.as_f64()?))).collect()
+    }
+
+    fn features(&self) -> Vec<(String, u32)> {
+        let features = self.features.iter().flatten();
+        features.filter(|(feature, _)| Self::is_tag(feature)).filter_map(|(feature, value)| Some((feature.clone(), value.as_u64()? as u32))).collect()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -710,6 +799,9 @@ impl RawProfile {
                 (Some(font), Some(base)) => Some(RawFont {
                     face: font.face.or_else(|| base.face.clone()),
                     size: font.size.or(base.size),
+                    weight: font.weight.or_else(|| base.weight.clone()),
+                    axes: font.axes.or_else(|| base.axes.clone()),
+                    features: font.features.or_else(|| base.features.clone()),
                 }),
                 (font, base) => font.or_else(|| base.clone()),
             },
@@ -754,6 +846,9 @@ impl RawProfile {
                 None => DEFAULT_SCHEME.into(),
             },
             font: Font {
+                weight: font.weight(),
+                axes: font.axes(),
+                features: font.features(),
                 face: font.face.or(self.font_face).unwrap_or_else(|| DEFAULT_FONT_FACE.into()),
                 size: font.size.or(self.font_size).unwrap_or(DEFAULT_FONT_SIZE),
             },
@@ -1075,6 +1170,14 @@ impl Settings {
                 false
             }
         };
+        let startup_actions = match raw.startup_actions.as_deref().map(startup::parse) {
+            None => Vec::new(),
+            Some(Ok(actions)) => actions,
+            Some(Err(err)) => {
+                warnings.push(format!("\"startupActions\" is not used: {err}"));
+                Vec::new()
+            }
+        };
         let launch_mode = match raw.launch_mode {
             None => LaunchMode::Default,
             Some(value) => serde_json::from_value(value.clone()).unwrap_or_else(|_| {
@@ -1098,7 +1201,7 @@ impl Settings {
         let restore_layout = restore_layout || keep_running;
 
         let restore_scrollback = raw.restore_scrollback.unwrap_or(true);
-        Settings { profiles, hidden_profiles, default_profile, schemes, key_bindings, agent, restore_layout, restore_scrollback, keep_running, tmux_control_mode, tabs_in_titlebar, launch_mode, initial_size, copy_formatting, warnings, unparsed, file: None }
+        Settings { profiles, hidden_profiles, default_profile, schemes, key_bindings, agent, restore_layout, restore_scrollback, keep_running, tmux_control_mode, tabs_in_titlebar, launch_mode, initial_size, copy_formatting, startup_actions, warnings, unparsed, file: None }
     }
 
     pub fn default_profile(&self) -> &Profile {
@@ -1280,6 +1383,27 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
+    fn a_font_can_be_given_a_weight_axes_and_features() {
+        let machine = Machine::default();
+        let settings = Settings::parse(
+            r#"{ "profiles": { "defaults": { "font": { "face": "Recursive Mono", "size": 13, "features": { "liga": 0 } } }, "list": [
+            { "name": "Heavy", "commandline": "bash", "font": { "weight": "semi-bold", "axes": { "CASL": 0.5, "slnt": -8 }, "features": { "ss01": 1, "calt": 0, "toolong": 1 } } },
+            { "name": "Numbered", "commandline": "bash", "font": { "weight": 250 } },
+            { "name": "Odd", "commandline": "bash", "font": { "weight": "enormous" } }
+        ] } }"#,
+            &machine,
+        );
+        let font = |name: &str| settings.profiles.iter().find(|p| p.name == name).unwrap().font.clone();
+        let heavy = font("Heavy");
+        assert_eq!((heavy.weight, heavy.face.as_str()), (Some(600), "Recursive Mono"));
+        assert_eq!(heavy.description(), "Recursive Mono Semi-Bold 13 @CASL=0.5,slnt=-8");
+        // A profile's own features replace the defaults' list; what is not a tag is left out.
+        assert_eq!(heavy.feature_settings(), "\"calt\" 0, \"ss01\" 1");
+        assert_eq!((font("Numbered").description().as_str(), font("Numbered").feature_settings().as_str()), ("Recursive Mono Ultra-Light 13", "\"liga\" 0"));
+        assert_eq!((font("Odd").weight, font("Odd").description().as_str()), (None, "Recursive Mono 13"));
+    }
+
+    #[test]
     fn colours_parse() {
         assert_eq!(Color::parse("#0C0C0C"), Some(Color(12, 12, 12)));
         assert_eq!(Color::parse("#fa0"), Some(Color(255, 170, 0)));
@@ -1357,7 +1481,7 @@ mod tests {
         let zsh = &settings.profiles[0];
         assert_eq!(zsh.commandline.as_deref(), Some("/usr/bin/zsh"));
         assert_eq!(zsh.cursor_shape, CursorShape::FilledBox);
-        assert_eq!(zsh.font, Font { face: "JetBrains Mono".into(), size: 14.0 });
+        assert_eq!(zsh.font, Font { face: "JetBrains Mono".into(), size: 14.0, weight: None, axes: Vec::new(), features: Vec::new() });
         assert_eq!(zsh.color_scheme, "One Half Dark");
         assert!(!zsh.shell_integration, "turned off in the file");
 
@@ -1484,6 +1608,11 @@ mod tests {
         assert!(!parse("").tabs_in_titlebar && parse(r#"{ "showTabsInTitlebar": true }"#).tabs_in_titlebar);
         assert!(!parse("").copy_formatting && parse(r#"{ "copyFormatting": true }"#).copy_formatting && parse(r#"{ "copyFormatting": "html" }"#).copy_formatting);
         assert!(!parse(r#"{ "copyFormatting": "none" }"#).copy_formatting && parse(r#"{ "copyFormatting": "rtf" }"#).warnings.len() == 1);
+        // What the first window opens with.
+        assert!(parse("").startup_actions.is_empty());
+        assert_eq!(parse(r#"{ "startupActions": "new-tab ; split-pane -H" }"#).startup_actions.len(), 2);
+        let odd = parse(r#"{ "startupActions": "new-tab -p" }"#);
+        assert!(odd.startup_actions.is_empty() && odd.warnings[0].contains("startupActions"));
         // How a window opens, and how large.
         assert_eq!((parse("").launch_mode, parse("").initial_size), (LaunchMode::Default, None));
         let sized = parse(r#"{ "launchMode": "maximizedFocus", "initialCols": 100, "initialRows": 40 }"#);

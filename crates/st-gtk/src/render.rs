@@ -104,6 +104,8 @@ struct Pen<'a> {
     now: std::time::Duration,
     font: &'a pango::FontDescription,
     context: &'a pango::Context,
+    /// OpenType features asked for by the profile, as Pango writes them; empty for none.
+    features: &'a str,
 }
 
 impl Pen<'_> {
@@ -114,7 +116,14 @@ impl Pen<'_> {
         let layout = pango::Layout::new(self.context);
         layout.set_font_description(Some(self.font));
         layout.set_text(text);
-        layout.set_attributes(Some(attrs));
+        if self.features.is_empty() {
+            layout.set_attributes(Some(attrs));
+        } else {
+            // The profile's font features hold for all text, on top of what this text asks for.
+            let with_features = attrs.copy().unwrap_or_default();
+            with_features.insert(pango::AttrFontFeatures::new(self.features));
+            layout.set_attributes(Some(&with_features));
+        }
         // Whatever font the text ended up in, its baseline goes on the cell's baseline.
         let rise = (self.metrics.baseline - layout.baseline() as f32 / pango::SCALE as f32).round();
         let room = cells.map_or(0.0, |cells| cells as f32 * self.metrics.width);
@@ -279,7 +288,8 @@ impl TerminalView {
         let font = imp.font.borrow();
         let context = self.pango_context();
         let now = imp.started.elapsed();
-        let pen = Pen { metrics: m, now, font: &font, context: &context };
+        let features = imp.font_features.borrow();
+        let pen = Pen { metrics: m, now, font: &font, context: &context, features: &features };
         // When the next frame of an animation on screen is due.
         let mut next_frame: Option<std::time::Duration> = None;
 
@@ -338,8 +348,14 @@ impl TerminalView {
             if let Some((start, end)) = selection {
                 let session_row = frame.top_row + y as i64;
                 if (start.row..=end.row).contains(&session_row) {
-                    let first = if session_row == start.row { start.col } else { 0 };
-                    let last = if session_row == end.row { end.col.min(last_col) } else { last_col };
+                    // A block has the same columns in every row; other selections run from
+                    // their first place to their last through whole rows.
+                    let (first, last) = if imp.block.get() {
+                        let (_, cols) = crate::block_of(start, end);
+                        (*cols.start(), (*cols.end()).min(last_col))
+                    } else {
+                        (if session_row == start.row { start.col } else { 0 }, if session_row == end.row { end.col.min(last_col) } else { last_col })
+                    };
                     if first <= last {
                         snapshot.append_color(
                             &rgba(frame.default_fg, 0.3),
