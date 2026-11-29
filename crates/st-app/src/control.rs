@@ -518,7 +518,8 @@ fn handle(method: &str, params: &Value) -> Outcome {
                     json!({
                         "window_id": w.id,
                         "title": w.window.title().map(|t| t.to_string()).unwrap_or_default(),
-                        "is_focused": w.window.is_active(),
+                        // (A window out of view still says it is active.)
+                        "is_focused": w.window.is_active() && w.window.is_visible(),
                         "is_visible": w.window.is_visible(),
                         "is_quake": window::quake_window().as_ref() == Some(&w.window),
                         "is_maximized": w.window.is_maximized(),

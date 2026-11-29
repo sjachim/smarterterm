@@ -2391,7 +2391,9 @@ pub(crate) fn quake_window() -> Option<adw::ApplicationWindow> {
 /// Show the quake window, or hide it when it is the window in front: a terminal as wide as
 /// the screen and half as high, without a title bar, that stays open (with what runs in it)
 /// while it is out of view. `token` is the desktop's leave to come to the front, when the
-/// request came from a shortcut of the desktop's. Says what was done.
+/// request came from a shortcut of the desktop's; without one, a window that is on view but
+/// behind is taken out of view and shown anew, which is what brings it forward. Says what
+/// was done.
 ///
 /// Where the window appears is the desktop's decision: on Wayland a program cannot place its
 /// own windows.
@@ -2401,11 +2403,16 @@ pub(crate) fn toggle_quake(app: &adw::Application, settings: &Rc<Settings>, toke
         return "opened";
     };
     if window.is_visible() && window.is_active() {
-        window.set_visible(false);
+        hide_quake(&window);
         return "hidden";
     }
-    if let Some(token) = token {
-        window.set_startup_id(token);
+    match token {
+        Some(token) => window.set_startup_id(token),
+        // On view but behind another program's window, and asked for without the desktop's
+        // leave: Wayland lets no program bring its own window forward, and the request would
+        // do nothing. A window newly shown is put in front, so it goes out of view first.
+        None if window.is_visible() => hide_quake(&window),
+        None => {}
     }
     window.present();
     let tabs = windows().into_iter().find(|handle| handle.window == window).map(|handle| handle.tabs);
@@ -2413,6 +2420,15 @@ pub(crate) fn toggle_quake(app: &adw::Application, settings: &Rc<Settings>, toke
         panes::focus_later(&pane);
     }
     "shown"
+}
+
+/// Take the quake window out of view, and its surface with it. GTK would keep the surface for
+/// the next time, and a compositor that has not yet let go of its last picture refuses a
+/// window shown again on it ("already has a buffer committed"), which ends the program: it
+/// happened when the window was shown again within a few hundredths of a second.
+fn hide_quake(window: &adw::ApplicationWindow) {
+    window.set_visible(false);
+    gtk::prelude::WidgetExt::unrealize(window);
 }
 
 fn open_window(
@@ -2640,7 +2656,7 @@ fn open_window(
         // keyboard (the setting is looked at each time: it can change while the window lives).
         window.connect_is_active_notify(|window| {
             if !window.is_active() && window.is_visible() && current_settings().quake_hide_on_focus_loss {
-                window.set_visible(false);
+                hide_quake(window);
             }
         });
     }

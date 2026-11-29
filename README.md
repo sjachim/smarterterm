@@ -28,6 +28,7 @@ cargo test --workspace
 tools/gui-smoke.sh                       # the whole app on a private display, 237 checks
 tools/ssh-trial.sh                       # sessions on a host over real OpenSSH, against a private sshd on this machine
 tools/a11y-check.sh                      # what a screen reader reads, on a private display and bus
+tools/wayland-check.sh                   # what only Wayland shows (the quake window coming forward), under a private headless GNOME Shell
 ```
 
 To have it in the applications menu, `tools/install-local.sh` copies the release programs into
@@ -250,7 +251,9 @@ To call it from anywhere, give the command a key in the desktop's own settings, 
 program cannot claim a key for itself on Wayland: in GNOME, Settings → Keyboard → View and
 Customise Shortcuts → Custom Shortcuts, with `stctl quake` as the command (use the full path
 if `stctl` is not in `/usr/bin`). A shortcut started that way hands the window the right to come
-to the front.
+to the front. Asked for from somewhere that cannot give that right (a terminal of another
+program, a script), a quake window that is on view but behind is taken out of view and shown
+anew, which is what brings it forward there.
 
 `"quakeHeightPercent"` (10 to 100, 50 by default) is how much of the screen's height it takes
 when it opens, and with `"quakeHideOnFocusLoss": true` it goes out of view by itself when

@@ -1,5 +1,5 @@
 # STATE — smarterterm (Intelligent Terminal for Ubuntu, GTK4 + Rust)
-Updated: 2026-11-29 (midday) · by Claude Code (Fable 5.2)
+Updated: 2026-11-29 (afternoon) · by Claude Code (Fable 5.2)
 
 ## Goal
 A Linux (Ubuntu first) terminal emulator in Rust + GTK4 that matches Microsoft's Intelligent Terminal
@@ -30,7 +30,7 @@ itself, hosts without tmux can keep shells through our own helper, `?task` takes
 there is a quake window, and a round of parity features went in (image paste, the sidebar's agent
 filter and recent sessions, scrollback restore, focus mode, pane zoom, broadcast input, snippets,
 mark mode, pane and tab moves, launch size, HTML copy, background images, tab colours).
-494 tests, the 237 checks of `tools/gui-smoke.sh`, the 23 of `tools/ssh-trial.sh` and the 18 of `tools/a11y-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
+494 tests, the 237 checks of `tools/gui-smoke.sh`, the 23 of `tools/ssh-trial.sh`, the 18 of `tools/a11y-check.sh` and the 12 of `tools/wayland-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -146,6 +146,18 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
 - 2026-11-23 Rust installed with rustup (stable 1.100) at Szymon's approval; apt's newest is 1.89.
 
 ## Gotchas
+- On Wayland a program cannot bring its own window to the front: `present()` without an activation
+  token from the desktop does nothing visible under GNOME Shell (the window stays behind, and GTK's
+  own token, asked for with no recent input, is refused). A window newly shown is put in front, so
+  the quake window is hidden and shown anew when it is asked for from behind without a token.
+- A GTK 4.14 window hidden and shown again within a few hundredths of a second can end the program:
+  GTK keeps the Wayland surface, GNOME Shell may still hold its last picture, and the new
+  `xdg_surface` is refused ("already has a buffer committed", shown only with `G_MESSAGES_DEBUG=Gdk`;
+  otherwise just "Error 71 (Protocol error)"). Unrealizing the hidden window (`WidgetExt::unrealize`)
+  drops the surface and rules it out; a pause only makes it rarer. `hide_quake` does this.
+- GTK's `is_active` comes from the keyboard entering the window, not from the compositor's
+  "activated" state: under a headless GNOME Shell no window is ever active until the seat has a
+  keyboard (a remote-desktop session of mutter's gives it one; `tools/wayland-check.sh`).
 - The command palette offers, among actions that answer the typed words equally well, the one listed
   first in `Action::palette()`: a new action whose title contains the words of an old one's
   ("close", "tab") must be listed after it, and tests that pick actions by typing depend on it.
@@ -357,6 +369,16 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-29 (afternoon) The quake window comes forward when asked for from another program.
+  Szymon ran `stctl quake` from another program's terminal and got "shown" each time with nothing
+  coming to the front. Reproduced under a private headless GNOME Shell 46; `toggle_quake` now hides
+  the window and shows it anew when it is on view, not in front, and no activation token came with
+  the request. The first way of doing that ended the program about one time in two (see Gotchas);
+  the quake window's surface is now dropped on every hide, also for the hide that the next key press
+  undoes. `stctl list-windows` no longer calls a hidden window focused. New: `tools/wayland-check.sh`
+  (12 checks, with twelve toggles in a row). Not yet tried: the same from a GNOME custom shortcut on
+  the real desktop (the path with a token is unchanged). Version 0.1.1 and its package
+  (`target/deb/smarterterm_0.1.1_amd64.deb`) carry it; the installed 0.1.0 does not.
 - 2026-11-29 (afternoon) Version 0.1.0 (Szymon: "Yes, 0.1.0"), after 0.0.1 since the first commit.
   It is the workspace version in `Cargo.toml`: `smarterterm --version`, `sthost version`,
   `TERM_PROGRAM_VERSION`, XTVERSION and the package's name all follow it. Agreed way on: a small
