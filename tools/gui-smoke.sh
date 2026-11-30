@@ -718,6 +718,30 @@ sleep 1.5
 x type "clear" key Return sleep 0.5 type "echo xyz" sleep 0.3 click 12 64 sleep 0.4 type "Q" key Return sleep 0.6
 check "a click on the command line moves the cursor there (repositionCursorWithMouse)" screen_has "Qecho"
 x type "clear" key Return sleep 0.3
+# rowsToScroll: one step of the wheel moves the view by that many rows (the number on the top row tells).
+settings '"rowsToScroll": 10,'
+sleep 1.5
+x type "clear; seq 1 300" key Return sleep 0.8
+top_row() { x clicks 200 64 3 sleep 0.3 key ctrl+shift+c sleep 0.3; DISPLAY=:$n xclip -o -selection clipboard | tr -dc '0-9'; }
+live=$(top_row)
+x click 400 300 4 sleep 0.6
+scrolled=$(top_row)
+check "a step of the wheel scrolls rowsToScroll rows" is "$(( ${live:-0} - ${scrolled:-0} ))" 10
+x type "clear" key Return sleep 0.3
+# focusFollowMouse: the pane under the pointer gets the keyboard.
+settings '"focusFollowMouse": true,'
+sleep 1.5
+before_split=" $(pane_ids) "
+x key alt+shift+plus sleep 1.2
+x move 700 300 sleep 0.6
+right=$(focused_pane)
+x move 150 300 sleep 0.6
+left=$(focused_pane)
+check "the pane under the pointer gets the keyboard (focusFollowMouse)" sh -c "[ '$right' != '$left' ] && [ '$left' = '$home_pane' ]"
+for pane in $(pane_ids); do
+    case "$before_split" in *" $pane "*) ;; *) st kill-pane -t "$pane" > /dev/null; sleep 0.6 ;; esac
+done
+st focus-pane -t "$home_pane" > /dev/null; sleep 0.3
 settings
 sleep 1.5
 

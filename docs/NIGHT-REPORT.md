@@ -40,7 +40,9 @@ dropped outside every window, the About box, the retro effect), `cargo clean`, o
   20/20, `cargo deny` clean, about 506 unit tests, clippy clean. The retro effect and the new cursor
   shapes were looked at in screenshots on a private display. Commits `62d85dd` (0.1.9), `530b204`,
   `4b04f50`, `ba80436` (0.1.10); nothing pushed.
-- Not verified: the bell's flash, `focusFollowMouse`, `rowsToScroll`, `disableAnimations`,
+- Afterwards the smoke test gained checks for `rowsToScroll` and `focusFollowMouse` (298/298 on the
+  debug build of the same code, commit below).
+- Not verified: the bell's flash, `disableAnimations`,
   `alwaysShowTabs`, `tabWidthMode` and `answerbackMessage` have unit tests for their settings but no
   check that drives them in the window.
 - What changes for you without touching the settings: closing a window with several tabs asks

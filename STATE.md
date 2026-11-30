@@ -149,6 +149,14 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
 - 2026-11-23 Rust installed with rustup (stable 1.100) at Szymon's approval; apt's newest is 1.89.
 
 ## Gotchas
+- A build from an empty `target/` runs the `*-sys` build scripts, which ask `pkg-config` for GTK,
+  cairo and Pango: a Homebrew/Linuxbrew `pkg-config` first in `PATH` finds none of Ubuntu's `.pc`
+  files. Build with `PKG_CONFIG=/usr/bin/pkg-config` then (incremental builds do not notice).
+- After a clean, rebuild the vendored helper too (`tools/build-wta.sh --release`) before the smoke
+  test: without any build of it the agent pane never opens, and about fifteen agent checks fail
+  together (the first being "Ctrl+Shift+. opens the agent pane").
+- Stop a background test by its task or exact PID, never `pkill -f` with a pattern: the pattern is
+  also in the stopping shell's own command line, which it kills.
 - The smoke test's `settings` turns Windows Terminal's questions (close several tabs, risky
   pastes) off unless the extra members name a `"warning.…"` key; a part that opens tabs must close
   exactly those (by pane id), or later parts run in another tab than they expect.
