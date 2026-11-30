@@ -29,6 +29,10 @@ dropped outside every window, the About box, the retro effect), `cargo clean`, o
   `snapOnInput`, `dragDropDelimiter`, `answerbackMessage`,
   `experimental.repositionCursorWithMouse` (a click on the command being typed moves the cursor
   there, at the shell's prompt).
+- Also: `backgroundImageAlignment`; the cursor shapes `emptyBox`, `doubleUnderscore` and `vintage`
+  (with `cursorHeight`) drawn as Windows Terminal draws them (before, each was the nearest common
+  shape); `adjustIndistinguishableColors` (text a colour too close to its background drawn
+  lighter or darker).
 - What changes for you without touching the settings: closing a window with several tabs asks
   first, and pasting several lines into a program that has not turned on bracketed paste (not a
   shell at its prompt: `cat`, an old REPL) asks first, as in Windows Terminal. Both are in
