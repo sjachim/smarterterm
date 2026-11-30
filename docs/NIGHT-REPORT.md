@@ -16,7 +16,7 @@ You said: carry on overnight, don't waste time. Work goes on from where the even
 the list of tabs on Ctrl+Tab (`tabSwitcherMode`, opt-in), `newTabMenu`, `unfocusedAppearance`
 (0.1.2); a pane moves into another existing tab (0.1.3); a profile's `opacity` (0.1.4).
 
-**Done tonight (0.1.5):**
+**Done tonight (0.1.5, then 0.1.6):**
 - Windows Terminal's actions that were still missing and fit here: the pane's opacity from the
   palette and with Ctrl+Shift+wheel (Ctrl+wheel is now the font size, as in Windows Terminal and
   GNOME Terminal), close the other panes, quit, search the tabs, set focus mode / full screen /
@@ -26,9 +26,12 @@ the list of tabs on Ctrl+Tab (`tabSwitcherMode`, opt-in), `newTabMenu`, `unfocus
   title or command, and the newer settings format where keys are bound to ids of your own.
 - Windows: a pane moves to another window's tab or to a new window, a tab to a new window, and a
   tab can be dragged between windows' tab rows or out of them.
-- The agent helper reads a custom model provider's API key from your keyring (GNOME Keyring,
-  through the Secret Service), where it used to stop at a `todo!()`. README, "An endpoint and key
-  of your own", says how to store one with `secret-tool`.
+- Endpoints of your own (upstream's "bring your own key") work end to end as far as can be
+  checked here: the settings window's General page has "Endpoints of your own" (add one with its
+  address, models and key; "Use" makes its model the agent's), the key goes to your keyring
+  (GNOME Keyring), never to the file, and the agent helper reads it from there (it stopped at a
+  `todo!()` before). smarterterm also passes the chosen endpoint to the helper now; before, a
+  provider written in the settings was never used. Only Copilot and OpenCode can use one.
 
 **Checked (0.1.5, debug build):** 502 unit tests, clippy, `cargo deny`; the GUI smoke test 283 of
 283 (27 new checks: read-only, opacity, the wheel, closing other panes, reopening, restart, tab
@@ -37,6 +40,10 @@ no real browser can start, exportBuffer, a pane's scheme, user ids, `wt`, panes 
 other windows); `tools/ssh-trial.sh` 23 of 23 against a private sshd; `tools/wayland-check.sh` 15
 of 15; `tools/a11y-check.sh` 18 of 18; the new `tools/secret-service-check.sh` (the helper reading
 a key back from a private GNOME Keyring).
+**Checked (0.1.6, debug build):** 503 unit tests, clippy, `cargo deny`; the smoke test 287 of 287
+(4 new: the settings window's endpoints, "Use", "Add", the bin); `tools/secret-service-check.sh`:
+smarterterm stores a key in a private GNOME Keyring, the helper reads it back, `secret-tool`
+finds it.
 
 **Not done or not verified:**
 - Dragging a tab out of a window: written, but synthetic mouse drags on Xvfb never complete, so

@@ -64,7 +64,7 @@ Rust comes from rustup (`~/.cargo/bin`; run `. ~/.cargo/env` in a shell that pre
   The app runs the release build of the helper when there is one, so after changing the helper
   rebuild with `--release` before testing through the app.
 - `tools/gui-smoke.sh [display]` — the whole app on a private Xvfb display, driven with synthetic
-  keys and mouse (`tools/xtest.py`) and checked through `stctl`: 283 checks from typing to the agent
+  keys and mouse (`tools/xtest.py`) and checked through `stctl`: 287 checks from typing to the agent
   pane (a mock agent, and `stlocal` with a stand-in for Ollama), tmux tabs, SSH host profiles, tmux and our own helper on a host (a stand-in `ssh`), the quake window, layout and scrollback restore and hosted sessions. Run it after any change to `st-gtk` or `st-app`
   (`cargo build --workspace` first, and `cargo build -p st-session --example take` for its takeover
   check: `cargo test` does not rebuild the binaries).
@@ -80,10 +80,10 @@ Rust comes from rustup (`~/.cargo/bin`; run `. ~/.cargo/env` in a shell that pre
   for from another program, and shown and hidden many times in a row, and a window behind seen through a pane with an `opacity`, under a private headless GNOME
   Shell with its own D-Bus session, runtime directory and virtual keyboard. Xvfb cannot stand in for
   this. Run it after a change to how windows are shown, hidden or brought forward, or to how a window's or a pane's background is drawn.
-- `tools/secret-service-check.sh` — the agent helper reads a custom model provider's API key from
-  the Secret Service: a private GNOME Keyring in a private D-Bus session (own home, runtime
-  directory and password), a key stored with `secret-tool`, the helper's ignored test reading it.
-  Run it after a change to how the helper gets credentials.
+- `tools/secret-service-check.sh` — an endpoint's API key through the Secret Service: a private
+  GNOME Keyring in a private D-Bus session (own home, runtime directory and password); smarterterm's
+  ignored test stores a key (`st-app/src/secrets.rs`), the helper's reads it back, `secret-tool`
+  finds it. Run it after a change to how keys are stored or read.
 - `tools/a11y-check.sh [display]` — what a screen reader reads, sees selected and is told of the text's look (AT-SPI, 18 checks), on a private Xvfb display inside a private
   D-Bus session whose only service is the accessibility bus. Never use a plain `dbus-run-session` for
   such tests: its standard service directories start portals, gvfs and the keyring with the real

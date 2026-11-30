@@ -136,6 +136,219 @@ fn write_with(edit: impl FnOnce(&str) -> Result<String, String>) -> Result<(), S
     std::fs::rename(&beside, &file).map_err(failed)
 }
 
+/// What fills a group of rows from the file, again after each change made in it.
+type Filler = Box<dyn Fn()>;
+
+/// The agents that can use an endpoint of one's own (upstream's "bring your own key").
+const BYOK_AGENTS: [&str; 2] = ["copilot", "opencode"];
+
+/// The endpoints of one's own the settings file lists (`customModelProviders`).
+fn endpoints_in_file() -> Vec<Value> {
+    Settings::file_json().get("customModelProviders").and_then(Value::as_array).cloned().unwrap_or_default()
+}
+
+/// "Endpoints of your own": the `customModelProviders` of the settings file, each with whether
+/// its key is in the keyring, a button that makes its model the agent's and one that removes it;
+/// and a row that adds one, its key going to the keyring (`crate::secrets`), not to the file.
+fn endpoints_group(dialog: &adw::PreferencesDialog, settings: &Settings) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title("Endpoints of your own")
+        .description("For Copilot and OpenCode: an OpenAI-compatible address of your choosing. Its key is kept in the desktop's keyring, not in the file")
+        .build();
+    let rows: Rc<RefCell<Vec<gtk::Widget>>> = Rc::default();
+    let agent = settings.agent.agent.clone();
+    let model = settings.agent.model.clone();
+    let say = {
+        let dialog = dialog.downgrade();
+        move |text: &str| {
+            if let Some(dialog) = dialog.upgrade() {
+                dialog.add_toast(adw::Toast::builder().title(text).timeout(6).build());
+            }
+            crate::control::emit("toast", json!({ "text": text }));
+        }
+    };
+    // Filled from the file, and again after each change made here.
+    let fill: Rc<RefCell<Option<Filler>>> = Rc::default();
+    let filler = {
+        let group = group.downgrade();
+        let rows = rows.clone();
+        let fill_again = Rc::downgrade(&fill);
+        let say = say.clone();
+        move || {
+            let Some(group) = group.upgrade() else { return };
+            for row in rows.borrow_mut().drain(..) {
+                group.remove(&row);
+            }
+            let refill = {
+                let fill_again = fill_again.clone();
+                move || {
+                    if let Some(fill) = fill_again.upgrade()
+                        && let Some(fill) = fill.borrow().as_ref()
+                    {
+                        fill();
+                    }
+                }
+            };
+            let providers = endpoints_in_file();
+            let mut keyed = Vec::new();
+            for provider in &providers {
+                let text = |key: &str| provider.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+                let id = text("id");
+                let models: Vec<String> = provider.get("models").and_then(Value::as_array).map(|models| models.iter().filter_map(|m| m.get("id")?.as_str().map(str::to_string)).collect()).unwrap_or_default();
+                let credential = text("apiKeyCredential");
+                let subtitle = format!("{} · {}", text("baseUrl"), if models.is_empty() { "no model".to_string() } else { models.join(", ") });
+                let row = adw::ActionRow::builder().title(id.as_str()).subtitle(subtitle.as_str()).build();
+                let chosen = model.as_deref().is_some_and(|model| model.starts_with(&format!("custom:{id}:")));
+                if let Some(first) = models.first().filter(|_| !chosen) {
+                    let selection = format!("custom:{id}:{first}");
+                    let byok = agent.as_deref().is_some_and(|agent| BYOK_AGENTS.contains(&agent));
+                    let use_it = gtk::Button::builder().label("Use").valign(gtk::Align::Center).tooltip_text(format!("The agent's model: {first}")).build();
+                    let say = say.clone();
+                    use_it.connect_clicked(move |button| {
+                        match write(&["acpModel"], Some(json!(selection))) {
+                            Ok(()) if byok => say("The agent uses this endpoint once its pane is opened again"),
+                            Ok(()) => say("Choose Copilot or OpenCode as the agent: only they can use an endpoint of your own"),
+                            Err(err) => say(&err),
+                        }
+                        button.set_sensitive(false);
+                    });
+                    row.add_suffix(&use_it);
+                } else if chosen {
+                    row.add_suffix(&gtk::Label::builder().label("in use").css_classes(["dim-label"]).build());
+                }
+                let remove = gtk::Button::builder().icon_name("user-trash-symbolic").valign(gtk::Align::Center).css_classes(["flat"]).tooltip_text("Remove (its key stays in the keyring)").build();
+                remove.update_property(&[gtk::accessible::Property::Label("Remove")]);
+                let refill = refill.clone();
+                let say = say.clone();
+                let gone = id.clone();
+                remove.connect_clicked(move |_| {
+                    let left: Vec<Value> = endpoints_in_file().into_iter().filter(|p| p.get("id").and_then(Value::as_str) != Some(gone.as_str())).collect();
+                    match write(&["customModelProviders"], if left.is_empty() { None } else { Some(Value::Array(left)) }) {
+                        Ok(()) => refill(),
+                        Err(err) => say(&err),
+                    }
+                });
+                row.add_suffix(&remove);
+                group.add(&row);
+                rows.borrow_mut().push(row.clone().upcast());
+                if !credential.is_empty() {
+                    keyed.push((row.downgrade(), credential, subtitle));
+                }
+            }
+            // Whether each key is in the keyring, asked away from the window.
+            if !keyed.is_empty() {
+                let accounts: Vec<String> = keyed.iter().map(|(_, credential, _)| credential.clone()).collect();
+                let (tx, rx) = async_channel::bounded::<Vec<Result<bool, String>>>(1);
+                std::thread::spawn(move || {
+                    let _ = tx.send_blocking(accounts.iter().map(|account| crate::secrets::has(crate::secrets::PROVIDER_SERVICE, account)).collect());
+                });
+                glib::spawn_future_local(async move {
+                    let Ok(found) = rx.recv().await else { return };
+                    for ((row, _, subtitle), found) in keyed.into_iter().zip(found) {
+                        let key = match found {
+                            Ok(true) => "key in the keyring".to_string(),
+                            Ok(false) => "no key in the keyring".to_string(),
+                            Err(err) => err,
+                        };
+                        if let Some(row) = row.upgrade() {
+                            row.set_subtitle(&format!("{subtitle} · {key}"));
+                        }
+                    }
+                });
+            }
+            let add = adw::ActionRow::builder().title("Add an endpoint…").activatable(true).build();
+            add.add_suffix(&gtk::Image::from_icon_name("list-add-symbolic"));
+            let say = say.clone();
+            add.connect_activated(move |row| add_endpoint(row, refill.clone(), say.clone()));
+            group.add(&add);
+            rows.borrow_mut().push(add.upcast());
+        }
+    };
+    fill.replace(Some(Box::new(filler)));
+    if let Some(fill) = fill.borrow().as_ref() {
+        fill();
+    }
+    // The group keeps its filler alive for as long as it is there.
+    group.connect_destroy(move |_| {
+        fill.take();
+    });
+    group
+}
+
+/// Ask for a new endpoint: a name, its address, its models and its key; write it to the file and
+/// the key to the keyring.
+fn add_endpoint(row: &adw::ActionRow, refill: impl Fn() + Clone + 'static, say: impl Fn(&str) + Clone + 'static) {
+    let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).build();
+    let name = adw::EntryRow::builder().title("Name").build();
+    let address = adw::EntryRow::builder().title("Address (https://…/v1)").build();
+    let models = adw::EntryRow::builder().title("Models, separated by commas").build();
+    let key = adw::PasswordEntryRow::builder().title("API key (kept in the keyring)").build();
+    for entry in [name.upcast_ref::<gtk::Widget>(), address.upcast_ref(), models.upcast_ref(), key.upcast_ref()] {
+        list.append(entry);
+    }
+    let dialog = adw::AlertDialog::builder()
+        .heading("An endpoint of your own")
+        .body("An OpenAI-compatible service, for Copilot and OpenCode. Leave the key empty for one that needs none.")
+        .extra_child(&list)
+        .default_response("add")
+        .close_response("cancel")
+        .build();
+    dialog.add_responses(&[("cancel", "Cancel"), ("add", "Add")]);
+    dialog.set_response_appearance("add", adw::ResponseAppearance::Suggested);
+    let first = name.clone();
+    dialog.connect_response(None, move |_, response| {
+        if response != "add" {
+            return;
+        }
+        let id = name.text().trim().to_string();
+        let url = address.text().trim().trim_end_matches('/').to_string();
+        let names: Vec<String> = models.text().split(',').map(|model| model.trim().to_string()).filter(|model| !model.is_empty()).collect();
+        let secret = key.text().trim().to_string();
+        if id.is_empty() || id.contains(':') || !(url.starts_with("https://") || url.starts_with("http://")) || names.is_empty() {
+            say("Not added: it needs a name without a colon, an address starting with https:// or http://, and at least one model");
+            return;
+        }
+        let mut provider = json!({
+            "id": id, "name": id, "apiContract": "openai-compatible", "baseUrl": url,
+            "models": names.iter().map(|model| json!({ "id": model })).collect::<Vec<_>>(),
+        });
+        if !secret.is_empty() {
+            provider["apiKeyCredential"] = json!(id);
+            provider["apiKeyRequired"] = json!(true);
+        }
+        let mut all: Vec<Value> = endpoints_in_file().into_iter().filter(|p| p.get("id").and_then(Value::as_str) != Some(id.as_str())).collect();
+        all.push(provider);
+        if let Err(err) = write(&["customModelProviders"], Some(Value::Array(all))) {
+            say(&err);
+            return;
+        }
+        crate::control::emit("endpoint_added", json!({ "id": id }));
+        if secret.is_empty() {
+            refill();
+            return;
+        }
+        // The keyring may ask for its password: away from the window.
+        let (tx, rx) = async_channel::bounded::<Result<(), String>>(1);
+        let account = id.clone();
+        std::thread::spawn(move || {
+            let label = format!("smarterterm: the key of {account}");
+            let _ = tx.send_blocking(crate::secrets::store(crate::secrets::PROVIDER_SERVICE, &account, &label, &secret));
+        });
+        let refill = refill.clone();
+        let say = say.clone();
+        glib::spawn_future_local(async move {
+            match rx.recv().await {
+                Ok(Ok(())) => say("The key is kept in the desktop's keyring"),
+                Ok(Err(err)) => say(&format!("The endpoint is added, but its key could not be kept: {err}")),
+                Err(_) => {}
+            }
+            refill();
+        });
+    });
+    dialog.present(Some(row));
+    first.grab_focus();
+}
+
 /// Show the settings window over `parent`. `open_file` is what the "settings.json" row does.
 pub fn show(parent: &impl IsA<gtk::Widget>, settings: &Settings, open_file: impl Fn() + 'static) {
     let dialog = adw::PreferencesDialog::builder().title("Settings").build();
@@ -369,10 +582,13 @@ pub fn show(parent: &impl IsA<gtk::Widget>, settings: &Settings, open_file: impl
     file.connect_activated(move |_| open_file());
     file_group.add(&file);
 
+    let endpoints = endpoints_group(&dialog, settings);
+
     let page = adw::PreferencesPage::builder().title("General").icon_name("preferences-system-symbolic").build();
     page.add(&startup);
     page.add(&appearance);
     page.add(&agent_group);
+    page.add(&endpoints);
     page.add(&file_group);
     dialog.add(&page);
 

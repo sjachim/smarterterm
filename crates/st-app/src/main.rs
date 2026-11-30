@@ -14,6 +14,7 @@ mod prefs;
 mod remote;
 mod screen;
 mod search;
+mod secrets;
 mod sidebar;
 mod ssh;
 mod tmux;

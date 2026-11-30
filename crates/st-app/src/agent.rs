@@ -127,8 +127,12 @@ fn state_dir() -> Option<PathBuf> {
 /// model to choose over ACP for an agent that takes it that way.
 fn agent_arguments(agent: &ResolvedAgent) -> Vec<String> {
     let mut args = vec!["--agent".into(), agent.command.clone(), "--agent-id".into(), agent.id.clone()];
-    if let Some(model) = &agent.model {
-        args.extend(["--acp-model".into(), model.clone()]);
+    match (agent.custom_model(), &agent.model) {
+        // An endpoint of the user's own: the helper reads the provider from the settings and
+        // its key from the keyring.
+        (Some(model), _) => args.extend(["--custom-model-selection".into(), model.to_string()]),
+        (None, Some(model)) => args.extend(["--acp-model".into(), model.clone()]),
+        (None, None) => {}
     }
     args
 }

@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session -p stlocal && tools/build-wta.sh --
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 283 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 287 checks
 tools/ssh-trial.sh                       # sessions on a host over real OpenSSH, against a private sshd on this machine
 tools/a11y-check.sh                      # what a screen reader reads, on a private display and bus
 tools/secret-service-check.sh            # the helper reads a provider's key from a private keyring
@@ -219,10 +219,14 @@ from the settings file, and a model of one of them is named `custom:PROVIDER:MOD
 ]
 ```
 
-The key is not written in the file. It is read from the desktop's keyring (GNOME Keyring or
-KWallet, through the Secret Service), as Windows reads Credential Manager, from the secret whose
-`service` is `IntelligentTerminal.LocalModelProvider` and whose `account` is the provider's
-`apiKeyCredential`. Store it once:
+The settings window does all of it ("Endpoints of your own" on its General page): "Add an
+endpoint…" asks for a name, the address, the models and the key, writes the provider to the file
+and the key to the desktop's keyring (GNOME Keyring or KWallet, through the Secret Service), and
+"Use" makes the endpoint's model the agent's (`"acpModel": "custom:openrouter:qwen/qwen3.5-9b"`;
+only Copilot and OpenCode take one). The key is never written in the file: the helper reads it
+from the keyring, as Windows reads Credential Manager, from the secret whose `service` is
+`IntelligentTerminal.LocalModelProvider` and whose `account` is the provider's
+`apiKeyCredential`. By hand:
 
 ```bash
 secret-tool store --label='smarterterm: OpenRouter key' service IntelligentTerminal.LocalModelProvider account openrouter-key
@@ -866,8 +870,7 @@ Mouse in a terminal:
 
 Still missing, compared with Intelligent Terminal and the Windows Terminal it is built on:
 
-- Copilot signed in (untried: no account here); a settings-window page for an endpoint and key of
-  your own (the settings file and `secret-tool` do it).
+- Copilot signed in (untried: no account here).
 - Windows: always on top, a quake window pinned to the top edge (a compositor's doing on Wayland).
 - Appearance: the blur of `useAcrylic` (the opacity works), shaders.
 

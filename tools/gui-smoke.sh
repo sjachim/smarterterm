@@ -624,6 +624,25 @@ st kill-pane -t "$second" >/dev/null; sleep 1
 check "which closes with its last pane" is "$(count windows)/$(count tabs)" "1/1"
 x focus 300 200 sleep 0.4   # the keyboard back to the first window, as a window manager would give it
 
+# ---- endpoints of one's own, in the settings window ----
+sfile="$home/.config/smarterterm/settings.json"
+endpoints() { python3 -I -c "import json,sys; print(' '.join(p['id'] + ('+key' if p.get('apiKeyCredential') else '') + ':' + ','.join(m['id'] for m in p['models']) for p in json.load(open(sys.argv[1])).get('customModelProviders', [])))" "$sfile"; }
+settings '"customModelProviders": [ { "id": "smokeai", "apiContract": "openai-compatible", "baseUrl": "https://ai.example.invalid/v1", "models": [ { "id": "tiny-1" } ], "apiKeyCredential": "smokeai" } ],'
+sleep 1.5
+x key ctrl+comma sleep 1.5 move 450 400
+for i in $(seq 20); do x click 450 400 5; done
+sleep 0.8
+x click 630 297 sleep 1.2
+check "the settings window lists an endpoint of one's own, and Use makes its model the agent's" grep -q '"acpModel": "custom:smokeai:tiny-1"' "$sfile"
+check "and says that only Copilot and OpenCode can use one" events_have 'Choose Copilot or OpenCode'
+x click 450 356 sleep 1 type "second" click 450 274 sleep 0.3 type "http://127.0.0.1:9/v1" click 450 329 sleep 0.3 type "m1, m2" click 566 456 sleep 1.5
+check "Add writes a new one to the file, with its models (no key given, none asked of the keyring)" is "$(endpoints)" "smokeai+key:tiny-1 second:m1,m2"
+x click 684 297 sleep 1.2
+check "the bin removes one" is "$(endpoints)" "second:m1,m2"
+x click 746 57 sleep 0.8   # (Escape would go nowhere: the focus went with the removed row)
+settings
+sleep 1.5
+
 # ---- settings reload ----
 settings '"keybindings": [ { "keys": "ctrl+shift+e", "id": "Terminal.DuplicatePaneRight" } ],'
 sleep 1.5
@@ -1157,10 +1176,12 @@ check "with the conversation shown again" screen_has "It printed ran-it." "$(pan
 x type "say hello" key Return sleep 3
 check "and the model carries on from it" screen_has "Hello again" "$(pane_id agent 1)"
 x key ctrl+shift+period sleep 0.5
-# The settings window offers the models Ollama has (General page, scrolled to the Agent group).
+# The settings window offers the models Ollama has (General page, scrolled to the end and back
+# four steps, where the Agent group's Model row is; a step's length follows the window's height).
 x key ctrl+comma sleep 2
 for i in $(seq 20); do x click 450 400 5; done
-x click 640 141 sleep 1 key Down sleep 0.3 key Return sleep 1
+x click 450 400 4 click 450 400 4 click 450 400 4 click 450 400 4 sleep 0.5
+x click 640 137 sleep 1 key Down sleep 0.3 key Return sleep 1
 check "the settings window asks Ollama for its models" grep -qF '"/api/tags"' "$work/ollama.log"
 check "and one chosen there is written to the file" grep -qF '"acpModel": "other-model"' "$home/.config/smarterterm/settings.json"
 x key Escape sleep 1

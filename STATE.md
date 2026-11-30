@@ -30,7 +30,7 @@ itself, hosts without tmux can keep shells through our own helper, `?task` takes
 there is a quake window, and a round of parity features went in (image paste, the sidebar's agent
 filter and recent sessions, scrollback restore, focus mode, pane zoom, broadcast input, snippets,
 mark mode, pane and tab moves, launch size, HTML copy, background images, tab colours).
-502 tests, the 283 checks of `tools/gui-smoke.sh`, the 23 of `tools/ssh-trial.sh`, the 18 of `tools/a11y-check.sh` and the 15 of `tools/wayland-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
+503 tests, the 287 checks of `tools/gui-smoke.sh`, the 23 of `tools/ssh-trial.sh`, the 18 of `tools/a11y-check.sh` and the 15 of `tools/wayland-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -147,6 +147,11 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
 - 2026-11-23 Rust installed with rustup (stable 1.100) at Szymon's approval; apt's newest is 1.89.
 
 ## Gotchas
+- The smoke test finds rows of the settings window by scrolling to the end of a page and clicking
+  where a row then is. A group added to that page moves them, and one step of the wheel is not a
+  fixed number of pixels (it follows the height of what scrolls, which a row of tabs changes): find
+  the new place from a picture taken in the same state. The window's own search did not find the
+  "Model" row. After a row with the focus is removed, Escape goes nowhere: close with the button.
 - On Xvfb there is no window manager to give the keyboard back to a window when another closes:
   after a test closes a second window, `x focus X Y` gives it to the first, or keys go nowhere
   useful (here they went to the agent pane, and two agent checks much later failed for it).
@@ -407,6 +412,15 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-30 (night, unattended) Endpoints of one's own end to end (0.1.6). The helper reads a
+  provider's key from the Secret Service (vendored local change 12); smarterterm passes a model
+  `custom:PROVIDER:MODEL` as the helper's `--custom-model-selection` (it was not passed at all
+  before, so a provider in the settings was never used) and keeps it off the agent's own command
+  line; the settings window's "Endpoints of your own" lists, adds (key into the keyring through
+  `st-app/src/secrets.rs`, plain gio D-Bus) and removes them, and "Use" sets `acpModel`.
+  `tools/secret-service-check.sh`: smarterterm stores, the helper reads, `secret-tool` agrees, in a
+  private GNOME Keyring. Not tried: a locked keyring (GNOME's password question), and a real
+  Copilot or OpenCode session on such an endpoint (neither is installed here).
 - 2026-11-30 (night, unattended) Windows Terminal's remaining actions that fit, and windows.
   `adjustOpacity` (palette, Ctrl+Shift+wheel; Ctrl+wheel is the font size now), `closeOtherPanes`,
   `quit`, `tabSearch`, `setFocusMode`/`setFullScreen`/`setMaximized`, `toggleReadOnlyMode` (a

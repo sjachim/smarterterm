@@ -211,7 +211,8 @@ pub struct ResolvedAgent {
     pub name: String,
     pub command: String,
     /// A model for the helper to choose over ACP (`--acp-model`), for an agent that takes it
-    /// that way ([`ModelChoice::Protocol`]).
+    /// that way ([`ModelChoice::Protocol`]); or a model of an endpoint of the user's own
+    /// (`custom:PROVIDER:MODEL`, see [`ResolvedAgent::custom_model`]), for any agent.
     pub model: Option<String>,
 }
 
@@ -222,6 +223,9 @@ impl AgentSettings {
         let model = self.model.as_deref().map(str::trim).filter(|model| !model.is_empty());
         let known = |agent: &KnownAgent| {
             let (command, model) = match (agent.model, model) {
+                // A model of an endpoint of the user's own goes to the helper, which sets the
+                // agent up for it (upstream's "bring your own key"), never on the command line.
+                (_, Some(model)) if model.starts_with("custom:") => (agent.acp_command.to_string(), Some(model.to_string())),
                 (ModelChoice::CommandLine, Some(model)) => (format!("{} --model {}", agent.acp_command, shell_words::quote(model)), None),
                 (ModelChoice::Protocol, Some(model)) => (agent.acp_command.to_string(), Some(model.to_string())),
                 (_, None) => (agent.acp_command.to_string(), None),
@@ -335,7 +339,8 @@ impl AgentSettings {
                 .ok_or_else(|| format!("none of {} is installed", able.join(", ")))?,
         };
         let mut args = Vec::new();
-        if let Some(model) = self.model.as_deref().filter(|model| !model.is_empty()) {
+        // (A model of an endpoint of one's own is the helper's to set up, not the program's.)
+        if let Some(model) = self.model.as_deref().filter(|model| !model.is_empty() && !model.starts_with("custom:")) {
             args.extend(["--model".to_string(), model.to_string()]);
         }
         if let FirstPrompt::Option(option) = agent.first_prompt {
@@ -352,6 +357,13 @@ impl AgentSettings {
 }
 
 impl ResolvedAgent {
+    /// The model of an endpoint of the user's own (`"acpModel": "custom:PROVIDER:MODEL"`, a
+    /// provider of `customModelProviders`), which the helper is given as its
+    /// `--custom-model-selection` instead of `--acp-model`.
+    pub fn custom_model(&self) -> Option<&str> {
+        self.model.as_deref().filter(|model| model.starts_with("custom:"))
+    }
+
     /// Whether this is Google's Gemini CLI, chosen by name or started by a custom command.
     fn is_gemini(&self) -> bool {
         self.id == "gemini"
@@ -446,6 +458,22 @@ mod tests {
         assert_eq!(agent.command, "stlocal --model gemma4:26b");
         // Its sessions are not resumed in a terminal: there is no program to resume them with.
         assert!(KnownAgent::by_helper_id("custom:ollama").is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_model_of_ones_own_endpoint_goes_to_the_helper() {
+        let (machine, dir) = machine_with(&["copilot", "opencode"]);
+        let own = AgentSettings { agent: Some("copilot".into()), model: Some("custom:openrouter:qwen/qwen3.5-9b".into()), ..Default::default() };
+        let agent = own.resolve(&machine).unwrap();
+        assert_eq!(agent.command, "copilot --acp --stdio");
+        assert_eq!(agent.custom_model(), Some("custom:openrouter:qwen/qwen3.5-9b"));
+        // A model of Copilot's own still goes on its command line, and is no custom model.
+        let plain = AgentSettings { model: Some("gpt-5".into()), ..own.clone() }.resolve(&machine).unwrap();
+        assert!(plain.command.ends_with("--model gpt-5") && plain.custom_model().is_none());
+        // A task in a tab does not hand the program the endpoint's model either.
+        let delegated = own.delegate(&machine, "fix it", None).unwrap();
+        assert!(!delegated.args.iter().any(|arg| arg.starts_with("custom:")), "{:?}", delegated.args);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
