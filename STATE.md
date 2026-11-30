@@ -416,6 +416,8 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
 - 2026-11-30 (early morning, unattended) A window's name (0.1.7): `Terminal.OpenWindowRenamer` and
   `renameWindow` with a name (a launch); shown as the header bar's subtitle (not with the tabs in
   the title bar), in `stctl list-windows` (`name`) and in the pane-move list.
+  Package `target/deb/smarterterm_0.1.7_amd64.deb` (smoke 289/289 on debug and release, Wayland
+  15/15, screen reader 18/18); not installed, Szymon is on 0.1.1.
 - 2026-11-30 (night, unattended) Endpoints of one's own end to end (0.1.6). The helper reads a
   provider's key from the Secret Service (vendored local change 12); smarterterm passes a model
   `custom:PROVIDER:MODEL` as the helper's `--custom-model-selection` (it was not passed at all
