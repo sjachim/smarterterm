@@ -947,15 +947,15 @@ pub(crate) fn with_control_socket(mut command: Command) -> Command {
 /// How a profile's terminals look: its font, colour scheme, history size and cursor.
 pub(crate) fn options_for(settings: &Settings, profile: &Profile) -> TerminalOptions {
     let rgb = |c: st_settings::Color| Rgb(c.0, c.1, c.2);
-    // Windows Terminal's cursor names, mapped to the three shapes terminals have in common.
+    // Windows Terminal's cursor names; a program that asks for a shape of its own gets one of
+    // the three terminals have in common.
     let cursor_of = |shape: st_settings::CursorShape| match shape {
         st_settings::CursorShape::Bar => (CursorShape::Bar, true),
-        st_settings::CursorShape::Underscore
-        | st_settings::CursorShape::DoubleUnderscore
-        | st_settings::CursorShape::Vintage => (CursorShape::Underline, true),
-        st_settings::CursorShape::FilledBox | st_settings::CursorShape::EmptyBox => {
-            (CursorShape::Block, true)
-        }
+        st_settings::CursorShape::Underscore => (CursorShape::Underline, true),
+        st_settings::CursorShape::DoubleUnderscore => (CursorShape::DoubleUnderline, true),
+        st_settings::CursorShape::Vintage => (CursorShape::Vintage(profile.cursor_height), true),
+        st_settings::CursorShape::FilledBox => (CursorShape::Block, true),
+        st_settings::CursorShape::EmptyBox => (CursorShape::EmptyBox, true),
     };
     // A scheme's colours, with those a profile gives of its own before them.
     let colours = |scheme: &str, foreground: Option<st_settings::Color>, background: Option<st_settings::Color>, cursor: Option<st_settings::Color>| {
@@ -976,6 +976,7 @@ pub(crate) fn options_for(settings: &Settings, profile: &Profile) -> TerminalOpt
             st_settings::StretchMode::Uniform => st_gtk::Fit::Contain,
             st_settings::StretchMode::UniformToFill => st_gtk::Fit::Cover,
         },
+        align: (picture.alignment.x, picture.alignment.y),
     };
     TerminalOptions {
         profile: profile.name.clone(),

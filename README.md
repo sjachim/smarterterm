@@ -688,10 +688,11 @@ Keys read so far: `defaultProfile`, `firstWindowPreference`, `restoreScrollback`
 `smarterterm.interpreters`, `smarterterm.agents`, or the name of a program that adds its own); per profile `name`, `guid`, `commandline`, `startingDirectory`,
 `colorScheme`, `font.face`, `font.size`, `font.weight` (a number from 1 to 1000, or `"light"`, `"semi-bold"`, `"bold"`
 and the like), `font.axes` (a variable font's settings, `{ "wght": 550, "slnt": -8 }`), `font.features` (OpenType
-features on or off, `{ "liga": 0, "ss01": 1 }`), `cursorShape`, `historySize`, `shellIntegration`, `closeOnExit`, `hidden`,
+features on or off, `{ "liga": 0, "ss01": 1 }`), `cursorShape` (all six of Windows Terminal's, `"vintage"` with `cursorHeight`, 1 to 100), `historySize`, `shellIntegration`, `closeOnExit`, `hidden`,
 `tabColor` (a colour such as `"#ff8800"`: its tabs carry a dot of it, in the tab row and the sidebar),
 `backgroundImage` (a picture behind the text: a path, `~` allowed) with `backgroundImageOpacity` (0 to 1)
-and `backgroundImageStretchMode` (`"uniformToFill"`, the default, `"uniform"`, `"fill"`, `"none"`),
+and `backgroundImageStretchMode` (`"uniformToFill"`, the default, `"uniform"`, `"fill"`, `"none"`) and
+`backgroundImageAlignment` (`"center"`, the default, an edge such as `"left"` or a corner such as `"bottomRight"`),
 `foreground`, `background` and `cursorColor` (colours of the profile's own, before its scheme's),
 `opacity` (see below),
 `unfocusedAppearance` (see below), `experimental.retroTerminalEffect` (see below),

@@ -240,6 +240,8 @@ pub struct Background {
     /// How much of it shows over the background colour, from 0 to 1.
     pub opacity: f32,
     pub fit: Fit,
+    /// Where it sits in the room left round it: 0 left or top, 0.5 the middle, 1 right or bottom.
+    pub align: (f32, f32),
 }
 
 /// How a background picture is fitted to the terminal.
@@ -256,8 +258,15 @@ pub enum Fit {
 }
 
 impl Fit {
-    /// Where a picture of `picture` size goes in an area of `area` size: x, y, width, height.
+    /// Where a picture of `picture` size goes in an area of `area` size, in the middle: x, y,
+    /// width, height.
     pub fn place(self, picture: (f32, f32), area: (f32, f32)) -> (f32, f32, f32, f32) {
+        self.place_aligned(picture, area, (0.5, 0.5))
+    }
+
+    /// [`place`](Self::place), with the room left round it shared as `align` says (0 puts the
+    /// picture at the left or top, 1 at the right or bottom).
+    pub fn place_aligned(self, picture: (f32, f32), area: (f32, f32), align: (f32, f32)) -> (f32, f32, f32, f32) {
         let (pw, ph) = (picture.0.max(1.0), picture.1.max(1.0));
         let (width, height) = match self {
             Fit::Centre => (pw, ph),
@@ -268,7 +277,7 @@ impl Fit {
                 (pw * scale, ph * scale)
             }
         };
-        ((area.0 - width) / 2.0, (area.1 - height) / 2.0, width, height)
+        ((area.0 - width) * align.0.clamp(0.0, 1.0), (area.1 - height) * align.1.clamp(0.0, 1.0), width, height)
     }
 }
 
@@ -3171,6 +3180,9 @@ mod tests {
         assert_eq!(Fit::Contain.place(picture, area), (0.0, 100.0, 400.0, 200.0));
         // Covering: its sides are cut off.
         assert_eq!(Fit::Cover.place(picture, area), (-200.0, 0.0, 800.0, 400.0));
+        // Aligned to a corner, or an edge, the room left goes to the other side.
+        assert_eq!(Fit::Centre.place_aligned(picture, area, (1.0, 1.0)), (200.0, 300.0, 200.0, 100.0));
+        assert_eq!(Fit::Contain.place_aligned(picture, area, (0.5, 0.0)), (0.0, 0.0, 400.0, 200.0));
     }
 
     #[test]

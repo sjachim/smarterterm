@@ -231,6 +231,9 @@ pub struct Profile {
     pub color_scheme: String,
     pub font: Font,
     pub cursor_shape: CursorShape,
+    /// `cursorHeight`: how much of the cell the `vintage` cursor fills, in percent (1 to 100).
+    /// 25 unless set.
+    pub cursor_height: u8,
     /// Rows of scrollback to keep.
     pub history_size: usize,
     /// Whether smarterterm loads its shell integration into the profile's shell, so that
@@ -326,6 +329,42 @@ pub struct BackgroundImage {
     /// How much of it shows over the background colour: 1 is all of it.
     pub opacity: f64,
     pub stretch: StretchMode,
+    /// `backgroundImageAlignment`: where it sits when it does not fill the pane exactly.
+    pub alignment: Alignment,
+}
+
+/// `backgroundImageAlignment`: where a picture sits in the room left round it, as fractions:
+/// 0 at the left or top, 0.5 in the middle (the default), 1 at the right or bottom.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Alignment {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Default for Alignment {
+    fn default() -> Self {
+        Self { x: 0.5, y: 0.5 }
+    }
+}
+
+impl Alignment {
+    /// Windows Terminal's names: `"center"`, `"left"`, `"top"`, `"right"`, `"bottom"`,
+    /// `"topLeft"`, `"topRight"`, `"bottomLeft"`, `"bottomRight"`.
+    fn parse(name: &str) -> Option<Self> {
+        let (x, y) = match name {
+            "center" => (0.5, 0.5),
+            "left" => (0.0, 0.5),
+            "right" => (1.0, 0.5),
+            "top" => (0.5, 0.0),
+            "bottom" => (0.5, 1.0),
+            "topLeft" => (0.0, 0.0),
+            "topRight" => (1.0, 0.0),
+            "bottomLeft" => (0.0, 1.0),
+            "bottomRight" => (1.0, 1.0),
+            _ => return None,
+        };
+        Some(Self { x, y })
+    }
 }
 
 /// `backgroundImageStretchMode`: how the picture is fitted to the pane.
@@ -900,6 +939,7 @@ struct RawProfile {
     font_face: Option<String>,
     font_size: Option<f64>,
     cursor_shape: Option<CursorShape>,
+    cursor_height: Option<serde_json::Value>,
     history_size: Option<usize>,
     shell_integration: Option<bool>,
     mark_failed_commands: Option<bool>,
@@ -923,6 +963,7 @@ struct RawProfile {
     background_image: Option<String>,
     background_image_opacity: Option<f64>,
     background_image_stretch_mode: Option<StretchMode>,
+    background_image_alignment: Option<String>,
     host_sessions: Option<bool>,
     foreground: Option<String>,
     background: Option<String>,
@@ -948,6 +989,7 @@ struct RawUnfocused {
     background_image: Option<String>,
     background_image_opacity: Option<f64>,
     background_image_stretch_mode: Option<StretchMode>,
+    background_image_alignment: Option<String>,
     opacity: Option<serde_json::Value>,
 }
 
@@ -1195,6 +1237,7 @@ impl RawProfile {
             font_face: self.font_face.or_else(|| base.font_face.clone()),
             font_size: self.font_size.or(base.font_size),
             cursor_shape: self.cursor_shape.or(base.cursor_shape),
+            cursor_height: self.cursor_height.or_else(|| base.cursor_height.clone()),
             history_size: self.history_size.or(base.history_size),
             shell_integration: self.shell_integration.or(base.shell_integration),
             mark_failed_commands: self.mark_failed_commands.or(base.mark_failed_commands),
@@ -1217,6 +1260,7 @@ impl RawProfile {
             background_image: self.background_image.or_else(|| base.background_image.clone()),
             background_image_opacity: self.background_image_opacity.or(base.background_image_opacity),
             background_image_stretch_mode: self.background_image_stretch_mode.or(base.background_image_stretch_mode),
+            background_image_alignment: self.background_image_alignment.or_else(|| base.background_image_alignment.clone()),
             foreground: self.foreground.or_else(|| base.foreground.clone()),
             background: self.background.or_else(|| base.background.clone()),
             cursor_color: self.cursor_color.or_else(|| base.cursor_color.clone()),
@@ -1230,11 +1274,12 @@ impl RawProfile {
     fn resolve(self, machine: &Machine) -> Profile {
         let font = self.font.unwrap_or_default();
         // (Windows Terminal's "desktopWallpaper" has no counterpart here.)
-        let picture = |path: Option<&str>, opacity: Option<f64>, stretch: Option<StretchMode>| {
+        let picture = |path: Option<&str>, opacity: Option<f64>, stretch: Option<StretchMode>, alignment: Option<&str>| {
             path.filter(|path| !path.trim().is_empty() && *path != "desktopWallpaper").map(|path| BackgroundImage {
                 path: expand_home(path.strip_prefix("file://").unwrap_or(path), machine.home.as_deref()),
                 opacity: opacity.unwrap_or(1.0).clamp(0.0, 1.0),
                 stretch: stretch.unwrap_or_default(),
+                alignment: alignment.and_then(Alignment::parse).unwrap_or_default(),
             })
         };
         let color = |text: &Option<String>| text.as_deref().and_then(Color::parse);
@@ -1263,6 +1308,7 @@ impl RawProfile {
                 size: font.size.or(self.font_size).unwrap_or(DEFAULT_FONT_SIZE),
             },
             cursor_shape: self.cursor_shape.unwrap_or(CursorShape::Bar),
+            cursor_height: self.cursor_height.as_ref().and_then(|value| value.as_u64()).filter(|height| (1..=100).contains(height)).map_or(25, |height| height as u8),
             history_size: self.history_size.unwrap_or(DEFAULT_HISTORY),
             shell_integration: self.shell_integration.unwrap_or(true),
             mark_failed_commands: self.mark_failed_commands.unwrap_or(true),
@@ -1289,7 +1335,12 @@ impl RawProfile {
             tmux_session: self.tmux_session.as_ref().and_then(RawTmuxSession::read).filter(|_| ssh.is_some()),
             host_sessions: self.host_sessions == Some(true) && ssh.is_some(),
             tab_color: self.tab_color.as_deref().and_then(Color::parse),
-            background_image: picture(self.background_image.as_deref(), self.background_image_opacity, self.background_image_stretch_mode),
+            background_image: picture(
+                self.background_image.as_deref(),
+                self.background_image_opacity,
+                self.background_image_stretch_mode,
+                self.background_image_alignment.as_deref(),
+            ),
             foreground: color(&self.foreground),
             background: color(&self.background),
             cursor_color: color(&self.cursor_color),
@@ -1308,6 +1359,7 @@ impl RawProfile {
                     unfocused.background_image.as_deref(),
                     unfocused.background_image_opacity.or(self.background_image_opacity),
                     unfocused.background_image_stretch_mode.or(self.background_image_stretch_mode),
+                    unfocused.background_image_alignment.as_deref().or(self.background_image_alignment.as_deref()),
                 ),
             }),
             ssh,
@@ -2058,7 +2110,7 @@ mod tests {
         assert_eq!((own.foreground, own.background, own.cursor_color), (Some(Color(0xee, 0xee, 0xee)), Some(Color(0x10, 0x20, 0x30)), Some(Color(0xff, 0, 0))));
         let unfocused = own.unfocused.unwrap();
         assert_eq!((unfocused.color_scheme, unfocused.foreground, unfocused.background, unfocused.cursor_shape), (None, None, Some(Color(0, 0, 0)), Some(CursorShape::EmptyBox)));
-        assert_eq!(unfocused.background_image, Some(BackgroundImage { path: "/b.png".into(), opacity: 0.4, stretch: StretchMode::default() }));
+        assert_eq!(unfocused.background_image, Some(BackgroundImage { path: "/b.png".into(), opacity: 0.4, stretch: StretchMode::default(), alignment: Alignment::default() }));
         assert_eq!(named("Just dimmer").unfocused, Some(UnfocusedAppearance { foreground: Some(Color(0x77, 0x77, 0x77)), ..Default::default() }));
         // How much of the background hides what is behind the window.
         let see_through = Settings::parse(
@@ -2079,7 +2131,7 @@ mod tests {
         let (machine, dir) = machine_with_ssh("", "picture");
         let settings = Settings::parse(
             r##"{ "profiles": { "defaults": { "backgroundImageOpacity": 0.25 }, "list": [
-            { "name": "Pictured", "commandline": "bash", "backgroundImage": "~/wall.png", "backgroundImageStretchMode": "uniform", "tabColor": "#ff8800" },
+            { "name": "Pictured", "commandline": "bash", "backgroundImage": "~/wall.png", "backgroundImageStretchMode": "uniform", "backgroundImageAlignment": "bottomRight", "tabColor": "#ff8800" },
             { "name": "Loud", "commandline": "bash", "backgroundImage": "/srv/w.jpg", "backgroundImageOpacity": 7 },
             { "name": "Plain", "commandline": "bash" },
             { "name": "Desk", "commandline": "bash", "backgroundImage": "desktopWallpaper" }
@@ -2088,8 +2140,8 @@ mod tests {
         );
         let picture = |name: &str| settings.profiles.iter().find(|p| p.name == name).unwrap().background_image.clone();
         let home = machine.home.clone().unwrap();
-        assert_eq!(picture("Pictured"), Some(BackgroundImage { path: home.join("wall.png"), opacity: 0.25, stretch: StretchMode::Uniform }));
-        assert_eq!(picture("Loud"), Some(BackgroundImage { path: "/srv/w.jpg".into(), opacity: 1.0, stretch: StretchMode::UniformToFill }));
+        assert_eq!(picture("Pictured"), Some(BackgroundImage { path: home.join("wall.png"), opacity: 0.25, stretch: StretchMode::Uniform, alignment: Alignment { x: 1.0, y: 1.0 } }));
+        assert_eq!(picture("Loud"), Some(BackgroundImage { path: "/srv/w.jpg".into(), opacity: 1.0, stretch: StretchMode::UniformToFill, alignment: Alignment::default() }));
         assert_eq!((picture("Plain"), picture("Desk")), (None, None));
         let tab_color = |name: &str| settings.profiles.iter().find(|p| p.name == name).unwrap().tab_color;
         assert_eq!((tab_color("Pictured"), tab_color("Plain")), (Some(Color(255, 136, 0)), None));
@@ -2163,7 +2215,7 @@ mod tests {
                 "defaults": { "font": { "face": "JetBrains Mono", "size": 12 }, "colorScheme": "One Half Dark" },
                 "list": [
                     { "name": "Zsh", "cursorShape": "filledBox", "font": { "size": 14 }, "shellIntegration": false, "markFailedCommands": false, "padding": "4, 2", "scrollbarState": "hidden", "showMarksOnScrollbar": false, "experimental.retroTerminalEffect": true,
-                      "tabTitle": "Z", "suppressApplicationTitle": true, "bellStyle": ["window", "taskbar"], "intenseTextStyle": "bright", "snapOnInput": false },
+                      "tabTitle": "Z", "suppressApplicationTitle": true, "bellStyle": ["window", "taskbar"], "intenseTextStyle": "bright", "snapOnInput": false, "cursorHeight": 40 },
                     { "name": "Bash", "hidden": true },
                     {
                         "guid": "{2c4de342-38b7-51cf-b940-2309a097f518}",
@@ -2214,6 +2266,7 @@ mod tests {
         assert!(!build.retro_effect && zsh.retro_effect, "the retro effect only where asked for");
         assert!(build.snap_on_input && build.tab_title.is_none() && !build.suppress_application_title);
         assert!(build.drag_drop_delimiter == " " && build.answerback.is_empty());
+        assert_eq!((build.cursor_height, zsh.cursor_height), (25, 40));
         assert_eq!((build.bell_style, build.intense_text_style), (BellStyle::default(), IntenseTextStyle::default()));
         assert!(!zsh.snap_on_input && zsh.tab_title.as_deref() == Some("Z") && zsh.suppress_application_title);
         assert_eq!(zsh.bell_style, BellStyle { audible: false, window: true, taskbar: true });

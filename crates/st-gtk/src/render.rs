@@ -330,7 +330,7 @@ impl TerminalView {
         // The picture behind the text, if the profile has one: over the background colour,
         // under everything a program draws.
         if let Some((background, Some(texture))) = imp.background.borrow().as_ref() {
-            let (x, y, width, height) = background.fit.place((texture.width() as f32, texture.height() as f32), (whole.width(), whole.height()));
+            let (x, y, width, height) = background.fit.place_aligned((texture.width() as f32, texture.height() as f32), (whole.width(), whole.height()), background.align);
             snapshot.push_clip(&whole);
             snapshot.push_opacity(f64::from(background.opacity));
             snapshot.append_texture(texture, &graphene::Rect::new(x, y, width, height));
@@ -503,8 +503,9 @@ impl TerminalView {
         }
 
         let color = frame.cursor_color;
-        if !imp.focused.get() {
-            // A hollow block marks where typing would go once the window has focus again.
+        // A hollow block: where typing would go once the window has focus again, or a profile's
+        // `emptyBox`.
+        let outline = |snapshot: &gtk::Snapshot| {
             let t = 1.0;
             for rect in [
                 graphene::Rect::new(x, y, m.width, t),
@@ -514,15 +515,24 @@ impl TerminalView {
             ] {
                 snapshot.append_color(&rgba(color, 0.8), &rect);
             }
+        };
+        if !imp.focused.get() {
+            outline(snapshot);
         } else if imp.blink_visible.get() || !frame.cursor_blinks {
+            let line = (m.height * 0.12).max(2.0);
             let (rect, alpha) = match frame.cursor_shape {
                 CursorShape::Block => (graphene::Rect::new(x, y, m.width, m.height), 0.7),
-                CursorShape::Bar => {
-                    (graphene::Rect::new(x, y, (m.width * 0.15).max(2.0), m.height), 1.0)
+                CursorShape::Bar => (graphene::Rect::new(x, y, (m.width * 0.15).max(2.0), m.height), 1.0),
+                CursorShape::Underline => (graphene::Rect::new(x, y + m.height - line, m.width, line), 1.0),
+                CursorShape::EmptyBox => return outline(snapshot),
+                CursorShape::DoubleUnderline => {
+                    let thin = (m.height * 0.07).max(1.0);
+                    snapshot.append_color(&rgba(color, 1.0), &graphene::Rect::new(x, y + m.height - 3.0 * thin, m.width, thin));
+                    (graphene::Rect::new(x, y + m.height - thin, m.width, thin), 1.0)
                 }
-                CursorShape::Underline => {
-                    let thickness = (m.height * 0.12).max(2.0);
-                    (graphene::Rect::new(x, y + m.height - thickness, m.width, thickness), 1.0)
+                CursorShape::Vintage(percent) => {
+                    let height = (m.height * f32::from(percent.clamp(1, 100)) / 100.0).max(1.0);
+                    (graphene::Rect::new(x, y + m.height - height, m.width, height), 0.85)
                 }
             };
             snapshot.append_color(&rgba(color, alpha), &rect);

@@ -271,6 +271,13 @@ pub enum CursorShape {
     Block,
     Underline,
     Bar,
+    /// The outline of a block (Windows Terminal's `emptyBox`); only from a profile.
+    EmptyBox,
+    /// Two thin lines under the cell (`doubleUnderscore`); only from a profile.
+    DoubleUnderline,
+    /// A block of this many percent of the cell's height, at its bottom (`vintage` with
+    /// `cursorHeight`); only from a profile.
+    Vintage(u8),
 }
 
 /// A cell position that stays valid while output scrolls: `row` counts lines from the start of
