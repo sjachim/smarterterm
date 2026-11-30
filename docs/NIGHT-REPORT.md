@@ -3,6 +3,37 @@
 What happened while Szymon was away. Newest run first. Each entry says what was done, how it was
 verified, what failed or is unverified, and what needs him.
 
+## 2026-11-30 (morning, about three hours while you were out)
+
+You said: work on your own for about three hours, improving things. Before you left: 0.1.8 (tabs
+dropped outside every window, the About box, the retro effect), `cargo clean`, old packages deleted.
+
+**What needs you:**
+- Install the newest package (see the end of this entry for its name) with
+  `sudo apt install ./dist/smarterterm_VERSION_amd64.deb` and restart smarterterm. `cargo clean`
+  emptied `target/`, so packages are kept in `dist/` now (ignored by git).
+- `docs/OPEN-QUESTIONS.md`, two new rows: Windows Terminal's questions before closing several tabs
+  and before a risky paste are on by default; bold text, the bell and word selection keep our
+  defaults where they differ from Windows Terminal's.
+
+**Done:**
+- 0.1.8 (before you left, committed `49ae04b`): a tab let go on the desktop or another program's
+  window gets a window of its own; the About box; `experimental.retroTerminalEffect` (scan lines
+  and a glow, [picture](screenshots/retro-effect.png)).
+- About thirty more of Windows Terminal's settings are read now (they were ignored before). Global:
+  `copyOnSelect`, `wordDelimiters`, `trimPaste`, `warning.multiLinePaste`, `warning.largePaste`,
+  `warning.confirmCloseAllTabs`, `newTabPosition`, `rowsToScroll`, `focusFollowMouse`,
+  `experimental.detectURLs`, `alwaysShowTabs`, `disableAnimations`, `showTerminalTitleInTitlebar`,
+  `tabWidthMode`, `useTabSwitcher`. Per profile: `tabTitle`, `suppressApplicationTitle`,
+  `bellStyle` (a flash of the pane is new), `intenseTextStyle` (bold text in bright colours),
+  `snapOnInput`, `dragDropDelimiter`, `answerbackMessage`,
+  `experimental.repositionCursorWithMouse` (a click on the command being typed moves the cursor
+  there, at the shell's prompt).
+- What changes for you without touching the settings: closing a window with several tabs asks
+  first, and pasting several lines into a program that has not turned on bracketed paste (not a
+  shell at its prompt: `cat`, an old REPL) asks first, as in Windows Terminal. Both are in
+  OPEN-QUESTIONS; `false` turns them off.
+
 ## 2026-11-30 (night): the rest of the parity list
 
 You said: carry on overnight, don't waste time. Work goes on from where the evening left off.

@@ -356,7 +356,17 @@ fn look_of(palette: &ColorPalette, attrs: &CellAttributes, default_bg: Rgb) -> T
 }
 
 fn drawn_colors(palette: &ColorPalette, attrs: &CellAttributes, default_bg: Rgb) -> (Rgb, Option<Rgb>) {
-    let fg: Rgb = palette.resolve_fg(attrs.foreground()).into();
+    drawn_colors_bright(palette, attrs, default_bg, false)
+}
+
+/// [`drawn_colors`], with bold text in one of the first eight colours in its bright variant
+/// when `bold_is_bright`.
+fn drawn_colors_bright(palette: &ColorPalette, attrs: &CellAttributes, default_bg: Rgb, bold_is_bright: bool) -> (Rgb, Option<Rgb>) {
+    let foreground = match attrs.foreground() {
+        ColorAttribute::PaletteIndex(index) if bold_is_bright && index < 8 && attrs.intensity() == Intensity::Bold => ColorAttribute::PaletteIndex(index + 8),
+        other => other,
+    };
+    let fg: Rgb = palette.resolve_fg(foreground).into();
     let bg = match attrs.background() {
         ColorAttribute::Default => None,
         other => Some(Rgb::from(palette.resolve_bg(other))),
@@ -486,11 +496,21 @@ pub struct Options {
     pub scrollback: usize,
     /// Cursor shape, and whether it blinks, until a program asks for something else.
     pub cursor: (CursorShape, bool),
+    /// Bold ("intense") text is drawn in the bold weight of the font.
+    pub intense_bold: bool,
+    /// Bold text in one of the first eight colours is drawn in its bright variant.
+    pub intense_bright: bool,
+    /// What the terminal answers a program that sends ENQ (Windows Terminal's
+    /// `answerbackMessage`); empty for nothing.
+    pub answerback: String,
+    /// Web and file addresses in the text count as links, not only the hyperlinks a program
+    /// makes (Windows Terminal's `experimental.detectURLs`).
+    pub detect_urls: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { palette: None, scrollback: 10_000, cursor: (CursorShape::Block, false) }
+        Self { palette: None, scrollback: 10_000, cursor: (CursorShape::Block, false), intense_bold: true, intense_bright: false, answerback: String::new(), detect_urls: true }
     }
 }
 
@@ -498,11 +518,16 @@ impl Default for Options {
 struct Config {
     scrollback: usize,
     palette: Option<Palette>,
+    answerback: String,
 }
 
 impl TerminalConfiguration for Config {
     fn scrollback_size(&self) -> usize {
         self.scrollback
+    }
+
+    fn enq_answerback(&self) -> String {
+        self.answerback.clone()
     }
 
     fn color_palette(&self) -> ColorPalette {
@@ -757,6 +782,10 @@ pub struct Emulator {
     /// The title the engine starts with, before any program has set one.
     initial_title: String,
     default_cursor: (CursorShape, bool),
+    /// How bold text is drawn: in bold, in bright colours (see [`Options`]).
+    intense: (bool, bool),
+    /// Addresses in the text are links (see [`Options`]).
+    detect_urls: bool,
 }
 
 impl Emulator {
@@ -776,7 +805,7 @@ impl Emulator {
         let to_program = ToProgram(Arc::new(Mutex::new(to_program)));
         let mut term = Terminal::new(
             size.to_terminal_size(),
-            Arc::new(Config { scrollback: options.scrollback, palette: options.palette }),
+            Arc::new(Config { scrollback: options.scrollback, palette: options.palette, answerback: options.answerback }),
             TERM_PROGRAM,
             env!("CARGO_PKG_VERSION"),
             Box::new(to_program.clone()),
@@ -797,14 +826,24 @@ impl Emulator {
             prompt_row: None,
             initial_title,
             default_cursor: options.cursor,
+            intense: (options.intense_bold, options.intense_bright),
+            detect_urls: options.detect_urls,
         }
     }
 
     /// Change the colours, history size and default cursor of a running terminal: what a
     /// changed profile needs. Text already on screen in default or palette colours follows.
     pub fn set_options(&mut self, options: Options) {
-        self.term.set_config(Arc::new(Config { scrollback: options.scrollback, palette: options.palette }));
+        self.term.set_config(Arc::new(Config { scrollback: options.scrollback, palette: options.palette, answerback: options.answerback }));
         self.default_cursor = options.cursor;
+        self.intense = (options.intense_bold, options.intense_bright);
+        self.detect_urls = options.detect_urls;
+    }
+
+    /// Whether the program asked for pastes to be bracketed (it then takes several lines as
+    /// text rather than running them one by one).
+    pub fn bracketed_paste(&self) -> bool {
+        self.term.bracketed_paste_enabled()
     }
 
     /// Feed bytes written by the program. Chunks may split escape sequences anywhere.
@@ -901,6 +940,9 @@ impl Emulator {
             .find(|cell| (cell.cell_index()..cell.cell_index() + cell.width().max(1)).contains(&at.col))
             .and_then(|cell| cell.attrs().hyperlink().map(|link| link.uri().to_string()));
         explicit.or_else(|| {
+            if !self.detect_urls {
+                return None;
+            }
             let (start, end) = self.word_at(at)?;
             let word = self.text_between(start, end);
             // Punctuation that ends a sentence is not part of an address.
@@ -1173,9 +1215,9 @@ impl Emulator {
                             _ => images.push(ImageSlice { col, cols: 1, image, left, top, right, bottom, uncovered }),
                         }
                     }
-                    let (fg, bg) = drawn_colors(&palette, attrs, default_bg);
+                    let (fg, bg) = drawn_colors_bright(&palette, attrs, default_bg, self.intense.1);
                     let style = Style {
-                        bold: attrs.intensity() == Intensity::Bold,
+                        bold: attrs.intensity() == Intensity::Bold && self.intense.0,
                         dim: attrs.intensity() == Intensity::Half,
                         italic: attrs.italic(),
                         // A hyperlink (OSC 8) is underlined so that it can be told from plain text.
@@ -1428,11 +1470,20 @@ impl Emulator {
     /// of letters, digits and the punctuation found in paths, URLs and e-mail addresses; any
     /// other character is a word of its own.
     pub fn word_at(&self, at: Point) -> Option<(Point, Point)> {
+        self.word_at_with(at, None)
+    }
+
+    /// [`word_at`](Self::word_at), with a word ended by white space and by any of `delimiters`
+    /// instead (Windows Terminal's `wordDelimiters`) when they are given.
+    pub fn word_at_with(&self, at: Point, delimiters: Option<&str>) -> Option<(Point, Point)> {
         let line = self.line_at(at.row)?;
         let cells: Vec<(usize, usize, bool)> = line
             .visible_cells()
             .map(|c| {
-                let wordy = c.str().chars().all(|ch| ch.is_alphanumeric() || "_-./~:@%+#?=&".contains(ch));
+                let wordy = match delimiters {
+                    Some(delimiters) => c.str().chars().all(|ch| !ch.is_whitespace() && !delimiters.contains(ch)),
+                    None => c.str().chars().all(|ch| ch.is_alphanumeric() || "_-./~:@%+#?=&".contains(ch)),
+                };
                 (c.cell_index(), c.width().max(1), wordy)
             })
             .collect();
@@ -2209,6 +2260,36 @@ mod tests {
         assert_eq!(word(28), "(", "punctuation outside paths is a word of its own");
         assert_eq!(word(31), "日本語");
         assert_eq!(e.word_at(Point { row: 0, col: 79 }), None, "nothing past the end of the line");
+        // With delimiters of one's own (wordDelimiters), they and white space end a word.
+        let delimited = |col, delimiters| {
+            let (a, b) = e.word_at_with(Point { row: 0, col }, Some(delimiters)).unwrap();
+            e.text_between(a, b)
+        };
+        assert_eq!(delimited(7, "/"), "src", "a slash ends a word now");
+        assert_eq!(delimited(12, "/"), "st-core");
+        assert_eq!(delimited(19, "/:"), "lib.rs");
+        assert_eq!(delimited(1, "/"), "see");
+    }
+
+    #[test]
+    fn bold_text_is_bold_or_bright_as_asked() {
+        let test_palette = || Palette {
+            foreground: Rgb(200, 200, 200),
+            background: Rgb(0, 0, 0),
+            cursor: Rgb(255, 255, 255),
+            ansi: std::array::from_fn(|i| Rgb(i as u8 * 10, 0, 0)),
+        };
+        let mut e = emu();
+        e.set_options(Options { palette: Some(test_palette()), ..Options::default() });
+        e.feed(b"\x1b[1;31mX\x1b[0m");
+        let cell = |e: &Emulator| e.frame(0).rows[0].cells[0].clone();
+        let (bold, red) = (cell(&e).style.bold, cell(&e).fg);
+        assert!(bold, "bold by default");
+        e.set_options(Options { palette: Some(test_palette()), intense_bold: false, intense_bright: true, ..Options::default() });
+        let bright = cell(&e);
+        assert!(!bright.style.bold);
+        assert_eq!(bright.fg, test_palette().ansi[9], "red in its bright variant");
+        assert_ne!(bright.fg, red);
     }
 
     #[test]
@@ -2284,6 +2365,7 @@ mod tests {
             }),
             scrollback: 5,
             cursor: (CursorShape::Bar, true),
+            ..Options::default()
         };
         let mut e = Emulator::with_options(GridSize::new(3, 20), Box::new(std::io::sink()), options);
         e.feed(b"\x1b[31mred\x1b[0m plain \x1b[38;5;196mcube");
@@ -2348,7 +2430,7 @@ mod tests {
             cursor: Rgb(7, 8, 9),
             ansi: [Rgb(200, 10, 10); 16],
         };
-        emulator.set_options(Options { palette: Some(palette), scrollback: 100, cursor: (CursorShape::Bar, true) });
+        emulator.set_options(Options { palette: Some(palette), scrollback: 100, cursor: (CursorShape::Bar, true), ..Options::default() });
         let frame = emulator.frame(0);
         assert_eq!((frame.default_fg, frame.default_bg), (Rgb(1, 2, 3), Rgb(4, 5, 6)));
         // Text that was already there follows: default colour and palette colour alike.

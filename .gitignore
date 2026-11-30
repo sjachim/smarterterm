@@ -7,3 +7,4 @@
 /vendor/**/wta-resume-probe-*/
 # Worktrees and local state of coding agents.
 /.claude/
+/dist/

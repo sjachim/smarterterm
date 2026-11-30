@@ -251,6 +251,25 @@ pub struct Profile {
     /// `experimental.retroTerminalEffect`: scan lines over the text and a glow round it, as an
     /// old screen had. Off unless turned on.
     pub retro_effect: bool,
+    /// `tabTitle`: the tab's title instead of the program's, until the program sets one (or
+    /// for good, with `suppressApplicationTitle`).
+    pub tab_title: Option<String>,
+    /// `suppressApplicationTitle`: titles the program sets are not shown.
+    pub suppress_application_title: bool,
+    /// `bellStyle`: what the bell does.
+    pub bell_style: BellStyle,
+    /// `intenseTextStyle`: how bold ("intense") text is shown.
+    pub intense_text_style: IntenseTextStyle,
+    /// `snapOnInput`: typing scrolls back to the bottom. On unless turned off.
+    pub snap_on_input: bool,
+    /// `dragDropDelimiter`: what goes between the paths of several files dropped on a pane.
+    /// A space unless set.
+    pub drag_drop_delimiter: String,
+    /// `answerbackMessage`: what a program that sends ENQ is answered. Nothing unless set.
+    pub answerback: String,
+    /// `experimental.repositionCursorWithMouse`: a click on the command being typed moves the
+    /// cursor there. Off unless turned on.
+    pub reposition_cursor: bool,
     pub close_on_exit: CloseOnExit,
     /// Where a generated profile came from (for example `smarterterm.shells`); `None` for
     /// profiles written by the user.
@@ -565,6 +584,139 @@ impl CopyFormatting {
     }
 }
 
+/// `bellStyle`: what the bell (BEL) does. Windows Terminal's names are `"audible"`, `"window"`,
+/// `"taskbar"`, `"all"`, `"none"` or a list of the first three; here "taskbar" marks the tab
+/// (and the window, for the desktop, when it is in the background).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BellStyle {
+    /// The desktop's alert sound.
+    pub audible: bool,
+    /// The pane flashes.
+    pub window: bool,
+    /// The tab is marked until it is looked at.
+    pub taskbar: bool,
+}
+
+impl Default for BellStyle {
+    /// A sound and a marked tab, as before the setting was read (Windows Terminal's default is
+    /// the sound alone).
+    fn default() -> Self {
+        Self { audible: true, window: false, taskbar: true }
+    }
+}
+
+impl BellStyle {
+    fn parse(value: &serde_json::Value) -> Option<Self> {
+        let none = Self { audible: false, window: false, taskbar: false };
+        let one = |name: &str| match name {
+            "audible" => Some(Self { audible: true, ..none }),
+            "window" | "visual" => Some(Self { window: true, ..none }),
+            "taskbar" => Some(Self { taskbar: true, ..none }),
+            "all" => Some(Self { audible: true, window: true, taskbar: true }),
+            "none" => Some(none),
+            _ => None,
+        };
+        match value {
+            serde_json::Value::Bool(true) => Some(Self { audible: true, ..none }),
+            serde_json::Value::Bool(false) => Some(none),
+            serde_json::Value::String(name) => one(name),
+            serde_json::Value::Array(names) => names.iter().try_fold(none, |all, name| {
+                let one = one(name.as_str()?)?;
+                Some(Self { audible: all.audible || one.audible, window: all.window || one.window, taskbar: all.taskbar || one.taskbar })
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// `intenseTextStyle`: how text a program marks bold ("intense") is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IntenseTextStyle {
+    /// In the bold weight of the font.
+    pub bold: bool,
+    /// The first eight colours in their bright variants.
+    pub bright: bool,
+}
+
+impl Default for IntenseTextStyle {
+    /// Bold, as before the setting was read and as Ubuntu's Terminal does (Windows Terminal's
+    /// default is `"bright"`).
+    fn default() -> Self {
+        Self { bold: true, bright: false }
+    }
+}
+
+/// How the terminal behaves with the mouse, the clipboard and tabs: Windows Terminal's global
+/// settings of these names.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Interaction {
+    /// `copyOnSelect`: what is selected is copied to the clipboard at once. Off unless turned on.
+    pub copy_on_select: bool,
+    /// `wordDelimiters`: the characters that end a word for a double click (white space always
+    /// does). `None` for our own rule: letters, digits and the punctuation of paths and addresses.
+    pub word_delimiters: Option<String>,
+    /// `trimPaste`: white space at the end of a paste of one line is left out. On unless turned off.
+    pub trim_paste: bool,
+    /// `warning.multiLinePaste`: ask before pasting several lines to a program that has not
+    /// asked for bracketed paste (which would run each line as it came). On unless turned off.
+    pub warn_multi_line_paste: bool,
+    /// `warning.largePaste`: ask before pasting more than [`LARGE_PASTE`] characters. On unless
+    /// turned off.
+    pub warn_large_paste: bool,
+    /// `warning.confirmCloseAllTabs`: ask before closing a window that has more than one tab.
+    /// On unless turned off.
+    pub confirm_close_all_tabs: bool,
+    /// `newTabPosition`: `"afterCurrentTab"` puts a new tab beside the one in use,
+    /// `"afterLastTab"` (the default) at the end.
+    pub new_tab_after_current: bool,
+    /// `rowsToScroll`: rows moved by one step of the wheel; `None` (`"system"`) for the wheel's
+    /// own amount.
+    pub rows_to_scroll: Option<u32>,
+    /// `focusFollowMouse`: the pane under the pointer gets the keyboard. Off unless turned on.
+    pub focus_follows_mouse: bool,
+    /// `experimental.detectURLs`: web and file addresses in the text are links (Ctrl+click),
+    /// not only the hyperlinks programs make. On unless turned off.
+    pub detect_urls: bool,
+    /// `alwaysShowTabs`: the row of tabs under the header bar shows with a single tab too. Off
+    /// unless turned on, as in Ubuntu's Terminal (Windows Terminal's default is on; with the tabs
+    /// in the title bar they always show).
+    pub always_show_tabs: bool,
+    /// `disableAnimations`: no animations in the window. Off unless turned on.
+    pub disable_animations: bool,
+    /// `showTerminalTitleInTitlebar`: the window is titled with the tab's title; without it,
+    /// "smarterterm". On unless turned off.
+    pub terminal_title_in_titlebar: bool,
+    /// `tabWidthMode`: `Some(true)` for tabs that share the row equally (`"equal"`),
+    /// `Some(false)` for tabs as wide as their titles (`"titleLength"`, `"compact"`); `None`
+    /// for the layout's own (equal under the header bar, by title in the title bar).
+    pub equal_tabs: Option<bool>,
+}
+
+/// A paste longer than this many characters is asked about first (`warning.largePaste`), as in
+/// Windows Terminal.
+pub const LARGE_PASTE: usize = 5 * 1024;
+
+impl Default for Interaction {
+    fn default() -> Self {
+        Self {
+            copy_on_select: false,
+            word_delimiters: None,
+            trim_paste: true,
+            warn_multi_line_paste: true,
+            warn_large_paste: true,
+            confirm_close_all_tabs: true,
+            new_tab_after_current: false,
+            rows_to_scroll: None,
+            focus_follows_mouse: false,
+            detect_urls: true,
+            always_show_tabs: false,
+            disable_animations: false,
+            terminal_title_in_titlebar: true,
+            equal_tabs: None,
+        }
+    }
+}
+
 /// Everything read from the settings file, merged with what was found on the machine.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
@@ -622,6 +774,8 @@ pub struct Settings {
     /// `initialCols` and `initialRows`: the size of a new window's first pane, in cells.
     /// `None` leaves the window at its usual size.
     pub initial_size: Option<(u16, u16)>,
+    /// The mouse, the clipboard and tabs (see [`Interaction`]).
+    pub interaction: Interaction,
     /// Problems found while loading, in plain words, for the user to see.
     pub warnings: Vec<String>,
     /// The file could not be read as JSON at all, so none of it is in these settings. While it
@@ -667,6 +821,26 @@ struct RawSettings {
     new_tab_menu: Option<serde_json::Value>,
     initial_cols: Option<serde_json::Value>,
     initial_rows: Option<serde_json::Value>,
+    copy_on_select: Option<bool>,
+    word_delimiters: Option<String>,
+    trim_paste: Option<bool>,
+    #[serde(rename = "warning.multiLinePaste")]
+    warn_multi_line_paste: Option<bool>,
+    #[serde(rename = "warning.largePaste")]
+    warn_large_paste: Option<bool>,
+    #[serde(rename = "warning.confirmCloseAllTabs")]
+    warn_close_all_tabs: Option<bool>,
+    new_tab_position: Option<String>,
+    rows_to_scroll: Option<serde_json::Value>,
+    focus_follow_mouse: Option<bool>,
+    #[serde(rename = "experimental.detectURLs")]
+    detect_urls: Option<bool>,
+    always_show_tabs: Option<bool>,
+    disable_animations: Option<bool>,
+    show_terminal_title_in_titlebar: Option<bool>,
+    tab_width_mode: Option<String>,
+    /// The older name of `tabSwitcherMode`.
+    use_tab_switcher: Option<serde_json::Value>,
     /// Windows Terminal's list of profile generators that are not to run, by their source name.
     #[serde(default)]
     disabled_profile_sources: Vec<String>,
@@ -734,6 +908,15 @@ struct RawProfile {
     show_marks_on_scrollbar: Option<bool>,
     #[serde(rename = "experimental.retroTerminalEffect")]
     retro_terminal_effect: Option<bool>,
+    tab_title: Option<String>,
+    suppress_application_title: Option<bool>,
+    bell_style: Option<serde_json::Value>,
+    intense_text_style: Option<String>,
+    snap_on_input: Option<bool>,
+    drag_drop_delimiter: Option<String>,
+    answerback_message: Option<String>,
+    #[serde(rename = "experimental.repositionCursorWithMouse")]
+    reposition_cursor_with_mouse: Option<bool>,
     close_on_exit: Option<CloseOnExit>,
     tmux_session: Option<RawTmuxSession>,
     tab_color: Option<String>,
@@ -1019,6 +1202,14 @@ impl RawProfile {
             scrollbar_state: self.scrollbar_state.or_else(|| base.scrollbar_state.clone()),
             show_marks_on_scrollbar: self.show_marks_on_scrollbar.or(base.show_marks_on_scrollbar),
             retro_terminal_effect: self.retro_terminal_effect.or(base.retro_terminal_effect),
+            tab_title: self.tab_title.or_else(|| base.tab_title.clone()),
+            suppress_application_title: self.suppress_application_title.or(base.suppress_application_title),
+            bell_style: self.bell_style.or_else(|| base.bell_style.clone()),
+            intense_text_style: self.intense_text_style.or_else(|| base.intense_text_style.clone()),
+            snap_on_input: self.snap_on_input.or(base.snap_on_input),
+            drag_drop_delimiter: self.drag_drop_delimiter.or_else(|| base.drag_drop_delimiter.clone()),
+            answerback_message: self.answerback_message.or_else(|| base.answerback_message.clone()),
+            reposition_cursor_with_mouse: self.reposition_cursor_with_mouse.or(base.reposition_cursor_with_mouse),
             close_on_exit: self.close_on_exit.or(base.close_on_exit),
             tmux_session: self.tmux_session.or_else(|| base.tmux_session.clone()),
             host_sessions: self.host_sessions.or(base.host_sessions),
@@ -1079,6 +1270,20 @@ impl RawProfile {
             scrollbar: !self.scrollbar_state.is_some_and(|state| state.eq_ignore_ascii_case("hidden")),
             marks_on_scrollbar: self.show_marks_on_scrollbar.unwrap_or(true),
             retro_effect: self.retro_terminal_effect.unwrap_or(false),
+            tab_title: self.tab_title.clone().filter(|title| !title.is_empty()),
+            suppress_application_title: self.suppress_application_title.unwrap_or(false),
+            bell_style: self.bell_style.as_ref().and_then(BellStyle::parse).unwrap_or_default(),
+            intense_text_style: match self.intense_text_style.as_deref() {
+                Some("bold") => IntenseTextStyle { bold: true, bright: false },
+                Some("bright") => IntenseTextStyle { bold: false, bright: true },
+                Some("all") => IntenseTextStyle { bold: true, bright: true },
+                Some("none") => IntenseTextStyle { bold: false, bright: false },
+                _ => IntenseTextStyle::default(),
+            },
+            snap_on_input: self.snap_on_input.unwrap_or(true),
+            drag_drop_delimiter: self.drag_drop_delimiter.clone().unwrap_or_else(|| " ".into()),
+            answerback: self.answerback_message.clone().unwrap_or_default(),
+            reposition_cursor: self.reposition_cursor_with_mouse.unwrap_or(false),
             close_on_exit: self.close_on_exit.unwrap_or_default(),
             source: self.source,
             tmux_session: self.tmux_session.as_ref().and_then(RawTmuxSession::read).filter(|_| ssh.is_some()),
@@ -1472,7 +1677,7 @@ impl Settings {
                 CopyFormatting::default()
             }),
         };
-        let tab_switcher_mode = match &raw.tab_switcher_mode {
+        let tab_switcher_mode = match raw.tab_switcher_mode.as_ref().or(raw.use_tab_switcher.as_ref()) {
             None => TabSwitcherMode::default(),
             Some(serde_json::Value::Bool(true)) => TabSwitcherMode::Mru,
             Some(serde_json::Value::Bool(false)) => TabSwitcherMode::Disabled,
@@ -1534,7 +1739,48 @@ impl Settings {
         let restore_layout = restore_layout || keep_running;
 
         let restore_scrollback = raw.restore_scrollback.unwrap_or(true);
-        Settings { profiles, hidden_profiles, default_profile, schemes, key_bindings, agent, restore_layout, restore_scrollback, keep_running, tmux_control_mode, tabs_in_titlebar, launch_mode, tab_switcher_mode, new_tab_menu, initial_size, copy_formatting, startup_actions, quake_height_percent, quake_hide_on_focus_loss, search_web_url, warnings, unparsed, file: None }
+        let interaction = Interaction {
+            copy_on_select: raw.copy_on_select.unwrap_or(false),
+            word_delimiters: raw.word_delimiters.filter(|delimiters| !delimiters.is_empty()),
+            trim_paste: raw.trim_paste.unwrap_or(true),
+            warn_multi_line_paste: raw.warn_multi_line_paste.unwrap_or(true),
+            warn_large_paste: raw.warn_large_paste.unwrap_or(true),
+            confirm_close_all_tabs: raw.warn_close_all_tabs.unwrap_or(true),
+            new_tab_after_current: match raw.new_tab_position.as_deref() {
+                None | Some("afterLastTab") => false,
+                Some("afterCurrentTab") => true,
+                Some(other) => {
+                    warnings.push(format!("\"newTabPosition\": \"{other}\" is not known; use \"afterLastTab\" or \"afterCurrentTab\""));
+                    false
+                }
+            },
+            rows_to_scroll: match &raw.rows_to_scroll {
+                None => None,
+                Some(serde_json::Value::String(system)) if system == "system" => None,
+                Some(value) => match value.as_u64().filter(|rows| (1..=999).contains(rows)) {
+                    Some(rows) => Some(rows as u32),
+                    None => {
+                        warnings.push(format!("\"rowsToScroll\": {value} is not \"system\" or a number of rows from 1 to 999"));
+                        None
+                    }
+                },
+            },
+            focus_follows_mouse: raw.focus_follow_mouse.unwrap_or(false),
+            detect_urls: raw.detect_urls.unwrap_or(true),
+            always_show_tabs: raw.always_show_tabs.unwrap_or(false),
+            disable_animations: raw.disable_animations.unwrap_or(false),
+            terminal_title_in_titlebar: raw.show_terminal_title_in_titlebar.unwrap_or(true),
+            equal_tabs: match raw.tab_width_mode.as_deref() {
+                None => None,
+                Some("equal") => Some(true),
+                Some("titleLength" | "compact") => Some(false),
+                Some(other) => {
+                    warnings.push(format!("\"tabWidthMode\": \"{other}\" is not known; use \"equal\", \"titleLength\" or \"compact\""));
+                    None
+                }
+            },
+        };
+        Settings { profiles, hidden_profiles, default_profile, schemes, key_bindings, agent, restore_layout, restore_scrollback, keep_running, tmux_control_mode, tabs_in_titlebar, launch_mode, tab_switcher_mode, new_tab_menu, initial_size, copy_formatting, startup_actions, quake_height_percent, quake_hide_on_focus_loss, search_web_url, interaction, warnings, unparsed, file: None }
     }
 
     /// Whether any profile lets what is behind the window show through its panes (`opacity`
@@ -1916,7 +2162,8 @@ mod tests {
             "profiles": {
                 "defaults": { "font": { "face": "JetBrains Mono", "size": 12 }, "colorScheme": "One Half Dark" },
                 "list": [
-                    { "name": "Zsh", "cursorShape": "filledBox", "font": { "size": 14 }, "shellIntegration": false, "markFailedCommands": false, "padding": "4, 2", "scrollbarState": "hidden", "showMarksOnScrollbar": false, "experimental.retroTerminalEffect": true },
+                    { "name": "Zsh", "cursorShape": "filledBox", "font": { "size": 14 }, "shellIntegration": false, "markFailedCommands": false, "padding": "4, 2", "scrollbarState": "hidden", "showMarksOnScrollbar": false, "experimental.retroTerminalEffect": true,
+                      "tabTitle": "Z", "suppressApplicationTitle": true, "bellStyle": ["window", "taskbar"], "intenseTextStyle": "bright", "snapOnInput": false },
                     { "name": "Bash", "hidden": true },
                     {
                         "guid": "{2c4de342-38b7-51cf-b940-2309a097f518}",
@@ -1965,6 +2212,14 @@ mod tests {
         assert!(build.mark_failed_commands && !zsh.mark_failed_commands, "on unless turned off, as Zsh does");
         assert!(build.scrollbar && build.marks_on_scrollbar && !zsh.scrollbar && !zsh.marks_on_scrollbar);
         assert!(!build.retro_effect && zsh.retro_effect, "the retro effect only where asked for");
+        assert!(build.snap_on_input && build.tab_title.is_none() && !build.suppress_application_title);
+        assert!(build.drag_drop_delimiter == " " && build.answerback.is_empty());
+        assert_eq!((build.bell_style, build.intense_text_style), (BellStyle::default(), IntenseTextStyle::default()));
+        assert!(!zsh.snap_on_input && zsh.tab_title.as_deref() == Some("Z") && zsh.suppress_application_title);
+        assert_eq!(zsh.bell_style, BellStyle { audible: false, window: true, taskbar: true });
+        assert_eq!(zsh.intense_text_style, IntenseTextStyle { bold: false, bright: true });
+        assert_eq!(BellStyle::parse(&serde_json::json!("none")), Some(BellStyle { audible: false, window: false, taskbar: false }));
+        assert_eq!(BellStyle::parse(&serde_json::json!("all")), Some(BellStyle { audible: true, window: true, taskbar: true }));
         assert_eq!(zsh.padding, Padding { left: 4.0, top: 2.0, right: 4.0, bottom: 2.0 });
         assert_eq!(build.padding, Padding::all(0.0), "a plain number is read too");
         assert_eq!(settings.scheme(&build.color_scheme).background, Color(0x10, 0x10, 0x10));
@@ -2078,6 +2333,38 @@ mod tests {
         assert_eq!(parse(r#"{ "searchWebDefaultQueryUrl": "https://example.org/s?q=%s" }"#).search_web_url, "https://example.org/s?q=%s");
         let wrong = parse(r#"{ "searchWebDefaultQueryUrl": "file:///etc/%s" }"#);
         assert!(wrong.search_web_url == DEFAULT_SEARCH_URL && wrong.warnings.len() == 1);
+        // The mouse, the clipboard and tabs: Windows Terminal's names and defaults.
+        assert_eq!(parse("").interaction, Interaction::default());
+        let set = parse(
+            r#"{ "copyOnSelect": true, "wordDelimiters": " /", "trimPaste": false, "warning.multiLinePaste": false,
+                 "warning.largePaste": false, "warning.confirmCloseAllTabs": false, "newTabPosition": "afterCurrentTab",
+                 "rowsToScroll": 5, "focusFollowMouse": true, "experimental.detectURLs": false, "alwaysShowTabs": true,
+                 "disableAnimations": true, "showTerminalTitleInTitlebar": false, "tabWidthMode": "titleLength" }"#,
+        )
+        .interaction;
+        assert_eq!(
+            set,
+            Interaction {
+                copy_on_select: true,
+                word_delimiters: Some(" /".into()),
+                trim_paste: false,
+                warn_multi_line_paste: false,
+                warn_large_paste: false,
+                confirm_close_all_tabs: false,
+                new_tab_after_current: true,
+                rows_to_scroll: Some(5),
+                focus_follows_mouse: true,
+                detect_urls: false,
+                always_show_tabs: true,
+                disable_animations: true,
+                terminal_title_in_titlebar: false,
+                equal_tabs: Some(false),
+            }
+        );
+        assert_eq!(parse(r#"{ "rowsToScroll": "system" }"#).interaction.rows_to_scroll, None);
+        assert_eq!(parse(r#"{ "useTabSwitcher": true }"#).tab_switcher_mode, TabSwitcherMode::Mru, "the older name");
+        let odd = parse(r#"{ "rowsToScroll": 0, "newTabPosition": "first" }"#);
+        assert!(odd.warnings.len() == 2 && odd.interaction == Interaction::default(), "{:?}", odd.warnings);
         let switcher = |text: &str| parse(text).tab_switcher_mode;
         assert!(switcher("") == TabSwitcherMode::Disabled && switcher(r#"{ "tabSwitcherMode": "mru" }"#) == TabSwitcherMode::Mru && switcher(r#"{ "tabSwitcherMode": true }"#) == TabSwitcherMode::Mru);
         assert!(switcher(r#"{ "tabSwitcherMode": "disabled" }"#) == TabSwitcherMode::Disabled && switcher(r#"{ "tabSwitcherMode": false }"#) == TabSwitcherMode::Disabled);

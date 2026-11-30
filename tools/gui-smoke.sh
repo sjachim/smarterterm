@@ -141,10 +141,14 @@ print(n)"
 }
 
 settings() { # settings [EXTRA-JSON-MEMBERS [MORE-PROFILES]]
+    # The questions before closing several tabs and before a paste are off unless a test is
+    # about them (it then names all three).
+    local quiet='"warning.confirmCloseAllTabs": false, "warning.multiLinePaste": false, "warning.largePaste": false,'
+    case "${1:-}" in *'"warning.'*) quiet= ;; esac
     cat > "$home/.config/smarterterm/settings.json" <<JSON
 { "defaultProfile": "Bash", "acpAgent": "custom:mock",
   "acpCustomCommand": "python3 -I $repo/docs/research/spike-b/mock_acp_agent.py",
-  ${1:-}
+  $quiet ${1:-}
   "profiles": { "list": [ { "name": "Python", "hidden": true }, { "name": "IPython", "hidden": true }${2:-} ] } }
 JSON
 }
@@ -652,6 +656,68 @@ settings '"actions": [ { "command": { "action": "renameWindow", "name": "" }, "k
 sleep 1.5
 x key ctrl+alt+r sleep 0.6
 check "and an empty renameWindow takes it away" is "$(wname)" ""
+settings
+sleep 1.5
+
+# ---- Windows Terminal's settings for the mouse, pastes, titles and new tabs ----
+# copyOnSelect and wordDelimiters: a double click on a path takes one part of it, straight to the clipboard.
+settings '"copyOnSelect": true, "wordDelimiters": " /",'
+sleep 1.5
+echo -n | DISPLAY=:$n xclip -selection clipboard
+x type "clear; for i in \$(seq 20); do echo aaaa/bbbbbbbbbbbbbbbbbbbbbbbb/cccc; done" key Return sleep 0.8
+x click 120 200 click 120 200 sleep 0.6
+check "a double click selects between wordDelimiters and copyOnSelect copies it" is "$(DISPLAY=:$n xclip -o -selection clipboard)" "bbbbbbbbbbbbbbbbbbbbbbbb"
+x click 400 300 sleep 0.2 type "clear" key Return sleep 0.3
+# trimPaste, and the question before several lines go to a program that would run them one by one.
+settings '"warning.confirmCloseAllTabs": false, "warning.multiLinePaste": true, "warning.largePaste": true,'
+sleep 1.5
+x type "cat > $work/pasted" key Return sleep 0.5
+printf 'one-line   ' | DISPLAY=:$n xclip -selection clipboard
+x key ctrl+shift+v sleep 0.5 key Return sleep 0.3
+printf 'first\nsecond\n' | DISPLAY=:$n xclip -selection clipboard
+x key ctrl+shift+v sleep 0.8
+check "a paste of several lines for a program without bracketed paste waits for a yes (warning.multiLinePaste)" is "$(cat "$work/pasted")" "one-line"
+x key Return sleep 0.6 key ctrl+d sleep 0.5
+check "and is pasted after it; a one-line paste loses its trailing blanks (trimPaste)" is "$(cat "$work/pasted" | tr '\n' ' ')" "one-line first second "
+x type "clear" key Return sleep 0.3
+# tabTitle and suppressApplicationTitle.
+tabs_at_first=$(count tabs)
+panes_at_first=" $(pane_ids) "
+home_pane=$(focused_pane)
+settings '"newTabPosition": "afterCurrentTab",' ', { "name": "Titled", "commandline": "bash --norc", "tabTitle": "Fixed title", "suppressApplicationTitle": true }'
+sleep 1.5
+st new-tab -p Titled > /dev/null; sleep 1.5
+x type "printf '\\033]0;from the program\\007'" key Return sleep 0.6
+check "a profile's tabTitle stays when suppressApplicationTitle turns the program's down" is "$(tinfo title)" "Fixed title"
+# newTabPosition: a new tab beside the one in use, not at the end.
+x key ctrl+shift+t sleep 1.2 key ctrl+alt+1 sleep 0.4
+x key ctrl+shift+t sleep 1.2
+where() { st --json list-tabs | python3 -I -c "import sys,json; d=json.load(sys.stdin); d=d['tabs'] if isinstance(d,dict) else d; print([i for i, t in enumerate(d) if t['is_active']][0])"; }
+check "a new tab opens beside the tab in use (newTabPosition)" is "$(where)/$(count tabs)" "1/$((tabs_at_first + 3))"
+# warning.confirmCloseAllTabs (on by default): a window with several tabs asks before closing.
+settings
+sleep 0.5
+cp "$home/.config/smarterterm/settings.json" "$work/settings.saved"
+sed -i 's/"warning.confirmCloseAllTabs": false,//' "$home/.config/smarterterm/settings.json"
+sleep 1.5
+x key alt+F4 sleep 1.2
+check "a window with several tabs asks before it closes (warning.confirmCloseAllTabs)" is "$(kill -0 $app && count tabs)" "$((tabs_at_first + 3))"
+x key Escape sleep 0.6
+cp "$work/settings.saved" "$home/.config/smarterterm/settings.json"
+sleep 1.5
+# Back to the tabs there were, by closing exactly the panes this part opened.
+for pane in $(pane_ids); do
+    case "$panes_at_first" in *" $pane "*) ;; *) st kill-pane -t "$pane" > /dev/null; sleep 0.5 ;; esac
+done
+st focus-pane -t "$home_pane" > /dev/null; sleep 0.4
+x click 300 200 sleep 0.3
+# experimental.repositionCursorWithMouse: a click at the start of the prompt's row moves the
+# cursor back to the start of what is typed (as far as the shell lets it go).
+settings '' ', { "name": "Bash", "experimental.repositionCursorWithMouse": true }'
+sleep 1.5
+x type "clear" key Return sleep 0.5 type "echo xyz" sleep 0.3 click 12 64 sleep 0.4 type "Q" key Return sleep 0.6
+check "a click on the command line moves the cursor there (repositionCursorWithMouse)" screen_has "Qecho"
+x type "clear" key Return sleep 0.3
 settings
 sleep 1.5
 

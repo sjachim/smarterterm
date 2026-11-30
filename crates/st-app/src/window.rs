@@ -258,6 +258,16 @@ pub(crate) fn windows() -> Vec<WindowHandle> {
 /// Read the settings file again and apply it to everything that is open: colours, fonts and
 /// cursors of the terminals (by the name of their profile), the profile menu, the keys and the
 /// command palette. The agent keeps the settings it was started with.
+/// `disableAnimations`: no animations in our windows; without it, the desktop's choice.
+fn apply_animations(settings: &Settings) {
+    let Some(gtk_settings) = gtk::Settings::default() else { return };
+    if settings.interaction.disable_animations {
+        gtk_settings.set_gtk_enable_animations(false);
+    } else {
+        gtk_settings.reset_property("gtk-enable-animations");
+    }
+}
+
 pub fn reload_settings() {
     let settings = Rc::new(Settings::load());
     let contexts: Vec<Rc<Ctx>> = CONTEXTS.with_borrow_mut(|contexts| {
@@ -273,6 +283,7 @@ pub fn reload_settings() {
         return;
     }
     SETTINGS.set(Some(settings.clone()));
+    apply_animations(&settings);
     for ctx in contexts {
         if let Some(window) = ctx.window.upgrade() {
             see_through(&window, &settings);
@@ -973,6 +984,10 @@ pub(crate) fn options_for(settings: &Settings, profile: &Profile) -> TerminalOpt
             palette: colours(&profile.color_scheme, profile.foreground, profile.background, profile.cursor_color),
             scrollback: profile.history_size,
             cursor: cursor_of(profile.cursor_shape),
+            intense_bold: profile.intense_text_style.bold,
+            intense_bright: profile.intense_text_style.bright,
+            answerback: profile.answerback.clone(),
+            detect_urls: settings.interaction.detect_urls,
         },
         // What is not said for a pane without the keyboard is as it is with it.
         unfocused: profile.unfocused.as_ref().map(|unfocused| st_gtk::Unfocused {
@@ -985,6 +1000,10 @@ pub(crate) fn options_for(settings: &Settings, profile: &Profile) -> TerminalOpt
                 ),
                 scrollback: profile.history_size,
                 cursor: cursor_of(unfocused.cursor_shape.unwrap_or(profile.cursor_shape)),
+                intense_bold: profile.intense_text_style.bold,
+                intense_bright: profile.intense_text_style.bright,
+                answerback: profile.answerback.clone(),
+                detect_urls: settings.interaction.detect_urls,
             },
             background: unfocused.background_image.as_ref().or(profile.background_image.as_ref()).map(picture),
             opacity: f32::from(unfocused.opacity.unwrap_or(profile.opacity)) / 100.0,
@@ -997,6 +1016,21 @@ pub(crate) fn options_for(settings: &Settings, profile: &Profile) -> TerminalOpt
         },
         mark_failed_commands: profile.mark_failed_commands,
         retro: profile.retro_effect,
+        behaviour: st_gtk::Behaviour {
+            copy_on_select: settings.interaction.copy_on_select,
+            word_delimiters: settings.interaction.word_delimiters.clone(),
+            trim_paste: settings.interaction.trim_paste,
+            warn_multi_line_paste: settings.interaction.warn_multi_line_paste,
+            warn_large_paste: settings.interaction.warn_large_paste,
+            rows_to_scroll: settings.interaction.rows_to_scroll,
+            focus_follows_mouse: settings.interaction.focus_follows_mouse,
+            snap_on_input: profile.snap_on_input,
+            bell_sound: profile.bell_style.audible,
+            bell_flash: profile.bell_style.window,
+            bell_tells: profile.bell_style.taskbar,
+            drop_delimiter: profile.drag_drop_delimiter.clone(),
+            reposition_cursor: profile.reposition_cursor,
+        },
         scrollbar: profile.scrollbar,
         scrollbar_marks: profile.marks_on_scrollbar,
         copy_html: settings.copy_formatting.html,
@@ -1019,13 +1053,24 @@ fn title_for(pane: &TerminalView) -> String {
     if let Some(name) = named {
         return name;
     }
+    // tabTitle and suppressApplicationTitle of the pane's profile.
+    let settings = current_settings();
+    let profile = pane.profile();
+    let profile = settings.profiles.iter().chain(&settings.hidden_profiles).find(|candidate| candidate.name == profile);
+    let suppressed = profile.is_some_and(|profile| profile.suppress_application_title);
     let title = pane.title();
-    if !title.is_empty() {
+    if !title.is_empty() && !suppressed {
         return title;
     }
     let given = panes::root_of(pane).and_then(|root| GIVEN_TITLES.with_borrow(|titles| titles.get(&tab_id(&root)).cloned()));
     if let Some(given) = given {
         return given;
+    }
+    if let Some(title) = profile.and_then(|profile| profile.tab_title.clone()) {
+        return title;
+    }
+    if let Some(profile) = profile.filter(|_| suppressed) {
+        return profile.name.clone();
     }
     pane.shown_directory()
         .and_then(|dir| dir.file_name().map(|name| name.to_string_lossy().into_owned()))
@@ -1056,8 +1101,14 @@ fn show_title(tabs: &adw::TabView, pane: &TerminalView) {
     if tabs.selected_page().as_ref() == Some(&page)
         && let Some(window) = tabs.root().and_downcast::<gtk::Window>()
     {
-        window.set_title(Some(&title));
+        window.set_title(Some(&window_title_for(&title)));
     }
+}
+
+/// What the window is titled when its tab shows `title`: that, unless
+/// `showTerminalTitleInTitlebar` is off.
+fn window_title_for(title: &str) -> String {
+    if current_settings().interaction.terminal_title_in_titlebar { title.to_string() } else { "smarterterm".to_string() }
 }
 
 /// Start `command` in a new terminal wired to this window's tabs.
@@ -1115,6 +1166,11 @@ pub(crate) fn wire_terminal(tabs: &adw::TabView, pane: &TerminalView) {
                 show_title(&tabs, &pane);
             }
         }
+    ));
+    pane.connect_paste_warning(glib::clone!(
+        #[weak]
+        pane,
+        move |text, warning| confirm_paste(&pane, text, warning)
     ));
     // Broadcast input: what is typed here is typed in the tab's other panes too.
     pane.connect_typed(glib::clone!(
@@ -1446,6 +1502,66 @@ fn confirm_closing_kept(window: &gtk::Window, count: usize) {
         ),
     );
     ask.present(Some(window));
+}
+
+/// Ask before closing a window that has `count` tabs (`warning.confirmCloseAllTabs`).
+fn confirm_closing_tabs(window: &gtk::Window, count: usize) {
+    let ask = adw::AlertDialog::builder()
+        .heading("Close all tabs?")
+        .body(format!("This window has {count} tabs. Their programs end when it closes."))
+        .close_response("keep")
+        .default_response("close")
+        .build();
+    ask.add_responses(&[("keep", "Cancel"), ("close", "Close All")]);
+    ask.set_response_appearance("close", adw::ResponseAppearance::Destructive);
+    ask.connect_response(
+        None,
+        glib::clone!(
+            #[weak]
+            window,
+            move |_, response| {
+                if response == "close" {
+                    CLOSING_ANYWAY.set(true);
+                    window.close();
+                    CLOSING_ANYWAY.set(false);
+                }
+            }
+        ),
+    );
+    ask.present(Some(window));
+}
+
+/// Ask before sending a paste of several lines to a program that would run them one by one,
+/// or a very long one (`warning.multiLinePaste`, `warning.largePaste`).
+fn confirm_paste(pane: &TerminalView, text: String, warning: st_gtk::PasteWarning) {
+    let lines = text.trim_end_matches(['\n', '\r']).lines().count();
+    let body = match (warning.lines, warning.large) {
+        (true, true) => format!("The text has {lines} lines and {} characters. The program here may run each line as it comes.", text.chars().count()),
+        (true, false) => format!("The text has {lines} lines. The program here may run each line as it comes."),
+        _ => format!("The text has {} characters.", text.chars().count()),
+    };
+    let ask = adw::AlertDialog::builder()
+        .heading(if warning.lines { "Paste several lines?" } else { "Paste a lot of text?" })
+        .body(body)
+        .close_response("cancel")
+        .default_response("paste")
+        .build();
+    ask.add_responses(&[("cancel", "Cancel"), ("paste", "Paste")]);
+    ask.set_response_appearance("paste", adw::ResponseAppearance::Suggested);
+    ask.connect_response(
+        None,
+        glib::clone!(
+            #[weak]
+            pane,
+            move |_, response| {
+                if response == "paste" {
+                    pane.paste_text(&text);
+                }
+                pane.grab_focus();
+            }
+        ),
+    );
+    ask.present(Some(pane));
 }
 
 /// The pane of a tab that last had the keyboard.
@@ -1986,7 +2102,11 @@ pub(crate) fn add_page(tabs: &adw::TabView, content: &gtk::Widget, pane: &Termin
         .resize_start_child(true)
         .shrink_start_child(false)
         .build();
-    let page = tabs.append(&container);
+    // newTabPosition: beside the tab in use, or at the end.
+    let page = match tabs.selected_page().filter(|_| current_settings().interaction.new_tab_after_current) {
+        Some(current) => tabs.insert(&container, tabs.page_position(&current) + 1),
+        _ => tabs.append(&container),
+    };
     page.set_title(&title_for(pane));
     show_tab_color(&page, &current_settings());
     pane.add_css_class(ACTIVE);
@@ -3040,7 +3160,8 @@ fn carry_out(ctx: &Ctx, action: Action) -> bool {
             let show = !ctx.sidebar.is_visible();
             ctx.sidebar.set_visible(show);
             // Without the sidebar the tab row is back, unless it shows tabs only when there are several.
-            let several = ctx.tabs.n_pages() > 1 || current_settings().tabs_in_titlebar;
+            let settings_now = current_settings();
+            let several = ctx.tabs.n_pages() > 1 || settings_now.tabs_in_titlebar || settings_now.interaction.always_show_tabs;
             ctx.tab_bar.set_visible(!show && several);
             refresh_sidebar(tabs);
             if show {
@@ -3324,6 +3445,7 @@ fn open_window(
         }
     });
     let settings = &current_settings();
+    apply_animations(settings);
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
     install_style();
 
@@ -3347,7 +3469,7 @@ fn open_window(
     // `showTabsInTitlebar`, Windows Terminal's: tabs from the left of the title bar, "+" and the
     // profile menu after the last tab, then space to drag the window by.
     let (top_bars, tab_bar, window_title): (Vec<gtk::Widget>, adw::TabBar, Option<adw::WindowTitle>) = if settings.tabs_in_titlebar {
-        let tab_bar = adw::TabBar::builder().view(&tabs).autohide(false).expand_tabs(false).build();
+        let tab_bar = adw::TabBar::builder().view(&tabs).autohide(false).expand_tabs(settings.interaction.equal_tabs.unwrap_or(false)).build();
         let strip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         strip.append(&tab_bar);
         strip.append(&new_tab);
@@ -3377,7 +3499,7 @@ fn open_window(
         header.pack_end(&find);
         // Shown only with more than one tab, as `autohide` would, but at once: its sliding in
         // would resize every terminal row by row while a program (screen, say) is starting.
-        let tab_bar = adw::TabBar::builder().view(&tabs).autohide(false).expand_tabs(true).visible(false).build();
+        let tab_bar = adw::TabBar::builder().view(&tabs).autohide(false).expand_tabs(settings.interaction.equal_tabs.unwrap_or(true)).visible(false).build();
         for signal in ["page-attached", "page-detached"] {
             tabs.connect_local(signal, false, glib::clone!(
                 #[weak]
@@ -3387,7 +3509,7 @@ fn open_window(
                 move |values| {
                     let tabs = values[0].get::<adw::TabView>().ok()?;
                     let sidebar = tab_bar.root().and_then(|root| find_named(root.upcast_ref(), "st-sidebar")).is_some_and(|side| side.is_visible());
-                    tab_bar.set_visible(tabs.n_pages() > 1 && !sidebar);
+                    tab_bar.set_visible((tabs.n_pages() > 1 || current_settings().interaction.always_show_tabs) && !sidebar);
                     None
                 }
             ));
@@ -3549,7 +3671,7 @@ fn open_window(
             if let Some(old) = binding.take() {
                 old.unbind();
             }
-            match tabs.selected_page() {
+            match tabs.selected_page().filter(|_| current_settings().interaction.terminal_title_in_titlebar) {
                 Some(page) => {
                     binding.replace(Some(page.bind_property("title", &title, "title").sync_create().build()));
                 }
@@ -3662,7 +3784,7 @@ fn open_window(
         search,
         move |tabs| {
             let Some(page) = tabs.selected_page() else { return };
-            window.set_title(Some(&page.title()));
+            window.set_title(Some(&window_title_for(&page.title())));
             let selected = pane_root(&page).map_or(0, |root| tab_id(&root));
             crate::control::emit("tab_changed", json!({ "tab_id": selected.to_string(), "window_id": window_id(tabs).to_string() }));
             refresh_status(tabs);
@@ -3696,6 +3818,11 @@ fn open_window(
             let last = windows().len() <= 1;
             if last && (!kept.is_empty() || crate::kept::count() > 0) && !CLOSING_ANYWAY.get() {
                 confirm_closing_kept(window.upcast_ref(), kept.len() + crate::kept::count());
+                return glib::Propagation::Stop;
+            }
+            // warning.confirmCloseAllTabs: a window with several tabs asks first.
+            if tabs.n_pages() > 1 && current_settings().interaction.confirm_close_all_tabs && !CLOSING_ANYWAY.get() {
+                confirm_closing_tabs(window.upcast_ref(), tabs.n_pages() as usize);
                 return glib::Propagation::Stop;
             }
             if !last {

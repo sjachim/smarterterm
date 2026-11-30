@@ -302,6 +302,15 @@ impl TerminalView {
                 &[gsk::ColorStop::new(0.0, clear), gsk::ColorStop::new(0.62, clear), gsk::ColorStop::new(0.62, dark), gsk::ColorStop::new(1.0, dark)],
             );
         }
+        // The bell, with `bellStyle` "window": the whole terminal lit up for a moment.
+        if let Some(until) = self.imp().flash_until.get() {
+            if std::time::Instant::now() < until {
+                let whole = graphene::Rect::new(0.0, 0.0, self.width() as f32, self.height() as f32);
+                snapshot.append_color(&rgba(frame.default_fg, 0.25), &whole);
+            } else {
+                self.imp().flash_until.set(None);
+            }
+        }
     }
 
     fn paint_content(&self, snapshot: &gtk::Snapshot, frame: &Frame) {

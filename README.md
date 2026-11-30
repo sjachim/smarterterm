@@ -694,10 +694,25 @@ features on or off, `{ "liga": 0, "ss01": 1 }`), `cursorShape`, `historySize`, `
 and `backgroundImageStretchMode` (`"uniformToFill"`, the default, `"uniform"`, `"fill"`, `"none"`),
 `foreground`, `background` and `cursorColor` (colours of the profile's own, before its scheme's),
 `opacity` (see below),
-`unfocusedAppearance` (see below),
+`unfocusedAppearance` (see below), `experimental.retroTerminalEffect` (see below),
+`tabTitle` (the tab's title until the program sets one) with `suppressApplicationTitle` (the program's titles are not shown),
+`bellStyle` (`"audible"`, `"window"` for a flash of the pane, `"taskbar"` for a marked tab, `"all"`, `"none"`, or a list;
+a sound and a marked tab unless set), `intenseTextStyle` (bold text `"bold"`, the default here, `"bright"` for the
+bright variant of its colour, `"all"` or `"none"`), `snapOnInput` (typing scrolls to the bottom; on unless turned off), `dragDropDelimiter` (what goes between the paths of
+files dropped on a pane; a space), `answerbackMessage` (the answer to a program's ENQ), `experimental.repositionCursorWithMouse` (a click on the
+command being typed moves the cursor there, at the shell's prompt; needs shell integration),
 and for a profile that is an SSH host `tmuxSession` and `hostSessions`; `taskContextEnabled`, `copyFormatting`,
 `launchMode`, `initialCols`, `initialRows`, `startupActions`, `tabSwitcherMode`, `newTabMenu`, `searchWebDefaultQueryUrl`, `quakeHeightPercent`,
-`quakeHideOnFocusLoss`;
+`quakeHideOnFocusLoss`, `copyOnSelect` (a selection goes to the clipboard at once), `wordDelimiters` (what ends a word for a
+double click, with white space; without it a word is letters, digits and the punctuation of paths and addresses),
+`trimPaste` (blanks at the end of a one-line paste are left out; on), `warning.multiLinePaste` (asks before pasting several
+lines to a program that has not turned on bracketed paste, which a shell's prompt has; on), `warning.largePaste` (asks
+before pasting more than 5 KiB; on), `warning.confirmCloseAllTabs` (asks before closing a window with several tabs; on),
+`newTabPosition` (`"afterLastTab"` or `"afterCurrentTab"`), `rowsToScroll` (rows per step of the wheel, or `"system"`),
+`focusFollowMouse` (the pane under the pointer gets the keyboard), `experimental.detectURLs` (addresses in the text open
+with Ctrl+click; on), `alwaysShowTabs` (the row of tabs with a single tab too; off here, as in Ubuntu's Terminal),
+`disableAnimations`, `showTerminalTitleInTitlebar` (off: the window is titled "smarterterm"), `tabWidthMode` (`"equal"`, or
+`"titleLength"` and `"compact"` for tabs as wide as their titles), `useTabSwitcher` (the older name of `tabSwitcherMode`);
 `schemes`; and
 `keybindings` / `actions`, for example `{ "keys": "ctrl+t", "id": "Terminal.OpenNewTab" }`
 (`"id": null` frees a key).

@@ -1,5 +1,5 @@
 # STATE — smarterterm (Intelligent Terminal for Ubuntu, GTK4 + Rust)
-Updated: 2026-11-30 (morning) · by Claude Code (Fable 5.2)
+Updated: 2026-11-30 (late morning) · by Claude Code (Fable 5.2)
 
 ## Goal
 A Linux (Ubuntu first) terminal emulator in Rust + GTK4 that matches Microsoft's Intelligent Terminal
@@ -147,6 +147,12 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
 - 2026-11-23 Rust installed with rustup (stable 1.100) at Szymon's approval; apt's newest is 1.89.
 
 ## Gotchas
+- The smoke test's `settings` turns Windows Terminal's questions (close several tabs, risky
+  pastes) off unless the extra members name a `"warning.…"` key; a part that opens tabs must close
+  exactly those (by pane id), or later parts run in another tab than they expect.
+- After a command, the emulator's semantic zones end with an "output" zone (the blank rows below
+  the prompt), so "the last zone is input" does not mean "at the prompt": the OSC 133 marks do
+  (`typing_command`, between B and the next mark).
 - The smoke test finds rows of the settings window by scrolling to the end of a page and clicking
   where a row then is. A group added to that page moves them, and one step of the wheel is not a
   fixed number of pixels (it follows the height of what scrolls, which a row of tabs changes): find
@@ -418,6 +424,14 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-30 (late morning, unattended) About thirty more Windows Terminal settings read (global:
+  copyOnSelect, wordDelimiters, trimPaste, warning.multiLinePaste/largePaste/confirmCloseAllTabs,
+  newTabPosition, rowsToScroll, focusFollowMouse, experimental.detectURLs, alwaysShowTabs,
+  disableAnimations, showTerminalTitleInTitlebar, tabWidthMode, useTabSwitcher; per profile:
+  tabTitle, suppressApplicationTitle, bellStyle, intenseTextStyle, snapOnInput, dragDropDelimiter,
+  answerbackMessage, experimental.repositionCursorWithMouse). `st_gtk::Behaviour` carries the
+  pane-level ones; `st_settings::Interaction` the global ones. Defaults that differ from Windows
+  Terminal's are in OPEN-QUESTIONS.
 - 2026-11-30 (morning, with Szymon) 0.1.8: a tab let go on the desktop or on another program's
   window gets a window of its own (Szymon found on 0.1.7 that only the shell's bar and other
   windows' tab rows took one; the desktop's icons refuse the drop, see Gotchas), and an About box

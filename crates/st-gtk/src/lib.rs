@@ -39,6 +39,8 @@ const INITIAL_COLS: usize = 80;
 pub const NATURAL_GRID: (usize, usize) = (INITIAL_COLS, INITIAL_ROWS);
 /// Rows of history moved per mouse-wheel step.
 const WHEEL_ROWS: f64 = 3.0;
+/// How long the bell flashes the terminal (`bellStyle` "window").
+const BELL_FLASH: Duration = Duration::from_millis(150);
 /// How long one batch of program output may be processed before the screen is repainted.
 const FEED_BUDGET: Duration = Duration::from_millis(8);
 /// How often the view scrolls while a selection is dragged beyond its top or bottom edge.
@@ -135,6 +137,8 @@ pub struct TerminalOptions {
     /// Scan lines over the text and a glow round it, as an old screen had
     /// (`experimental.retroTerminalEffect`).
     pub retro: bool,
+    /// What the mouse, pastes and the bell do.
+    pub behaviour: Behaviour,
     /// A picture behind the text.
     pub background: Option<Background>,
     /// How much of the background colour is drawn, from 0 to 1: under 1, what is behind the
@@ -145,6 +149,76 @@ pub struct TerminalOptions {
     /// OpenType features for all text, as Pango writes them (`"liga" 0, "ss01" 1`); empty for
     /// the font's own.
     pub font_features: String,
+}
+
+/// What a terminal does with the mouse, pastes and the bell.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Behaviour {
+    /// What is selected is copied to the clipboard at once, not only to the primary selection.
+    pub copy_on_select: bool,
+    /// Characters that end a word for a double click, with white space; `None` for the
+    /// emulator's own rule.
+    pub word_delimiters: Option<String>,
+    /// White space at the end of a one-line paste is left out.
+    pub trim_paste: bool,
+    /// A paste of several lines to a program that has not asked for bracketed paste is asked
+    /// about first (through [`TerminalView::connect_paste_warning`]).
+    pub warn_multi_line_paste: bool,
+    /// A paste longer than [`LARGE_PASTE`] characters is asked about first.
+    pub warn_large_paste: bool,
+    /// Rows moved by a step of the wheel; `None` for the usual three.
+    pub rows_to_scroll: Option<u32>,
+    /// The terminal takes the keyboard when the pointer comes over it.
+    pub focus_follows_mouse: bool,
+    /// Typing scrolls back to the bottom.
+    pub snap_on_input: bool,
+    /// The bell plays the desktop's alert sound.
+    pub bell_sound: bool,
+    /// The bell flashes the terminal.
+    pub bell_flash: bool,
+    /// The bell is passed on to [`TerminalView::connect_attention`] (which marks the tab).
+    pub bell_tells: bool,
+    /// What goes between, and after, the paths of files dropped on the terminal.
+    pub drop_delimiter: String,
+    /// A click on the command line being typed moves the cursor there (with arrow keys), while
+    /// the shell is at its prompt (shell integration tells).
+    pub reposition_cursor: bool,
+}
+
+/// A paste longer than this many characters is asked about first when
+/// [`Behaviour::warn_large_paste`] is on (5 KiB, as in Windows Terminal).
+pub const LARGE_PASTE: usize = 5 * 1024;
+
+impl Default for Behaviour {
+    fn default() -> Self {
+        Self {
+            copy_on_select: false,
+            word_delimiters: None,
+            trim_paste: true,
+            warn_multi_line_paste: true,
+            warn_large_paste: true,
+            rows_to_scroll: None,
+            focus_follows_mouse: false,
+            snap_on_input: true,
+            bell_sound: true,
+            bell_flash: false,
+            bell_tells: true,
+            drop_delimiter: " ".into(),
+            reposition_cursor: false,
+        }
+    }
+}
+
+/// Told of a paste that is to be asked about (see [`TerminalView::connect_paste_warning`]).
+type PasteWarningCallback = Box<dyn Fn(String, PasteWarning)>;
+
+/// Why a paste is asked about before it is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasteWarning {
+    /// It has several lines, and the program has not asked for bracketed paste.
+    pub lines: bool,
+    /// It is longer than [`LARGE_PASTE`] characters.
+    pub large: bool,
 }
 
 /// How a terminal looks while it does not have the keyboard, where that is to differ.
@@ -232,6 +306,7 @@ impl Default for TerminalOptions {
             copy_html: false,
             copy_rtf: false,
             retro: false,
+            behaviour: Behaviour::default(),
             background: None,
             opacity: 1.0,
             unfocused: None,
@@ -314,6 +389,14 @@ mod imp {
         pub(super) copy_rtf: Cell<bool>,
         /// Scan lines and a glow (`retro` of the options).
         pub(super) retro: Cell<bool>,
+        /// What the mouse, pastes and the bell do (`behaviour` of the options).
+        pub(super) behaviour: RefCell<super::Behaviour>,
+        /// The shell is at its prompt, between the prompt's end (OSC 133;B) and the next mark.
+        pub(super) typing_command: Cell<bool>,
+        /// Until when the terminal is drawn flashed, for the bell.
+        pub(super) flash_until: Cell<Option<Instant>>,
+        /// Asked whether a paste is to be sent after all.
+        pub(super) on_paste_warning: RefCell<Option<super::PasteWarningCallback>>,
         /// The font's family, for that HTML.
         pub(super) font_family: RefCell<String>,
         /// The profile's OpenType features (`font_features` of the options).
@@ -492,6 +575,10 @@ mod imp {
                 copy_html: Cell::new(false),
                 copy_rtf: Cell::new(false),
                 retro: Cell::new(false),
+                behaviour: RefCell::new(super::Behaviour::default()),
+                flash_until: Cell::new(None),
+                typing_command: Cell::new(false),
+                on_paste_warning: RefCell::new(None),
                 font_family: RefCell::new(String::new()),
                 font_features: RefCell::new(String::new()),
                 background: RefCell::new(None),
@@ -861,6 +948,7 @@ impl TerminalView {
         imp.copy_html.set(options.copy_html);
         imp.copy_rtf.set(options.copy_rtf);
         imp.retro.set(options.retro);
+        imp.behaviour.replace(options.behaviour.clone());
         // Rows drawn with other features are not this text's picture.
         if imp.font_features.replace(options.font_features.clone()) != options.font_features {
             imp.rows.borrow_mut().clear();
@@ -899,6 +987,7 @@ impl TerminalView {
         imp.copy_html.set(options.copy_html);
         imp.copy_rtf.set(options.copy_rtf);
         imp.retro.set(options.retro);
+        imp.behaviour.replace(options.behaviour.clone());
         // Rows drawn with other features are not this text's picture.
         if imp.font_features.replace(options.font_features.clone()) != options.font_features {
             imp.rows.borrow_mut().clear();
@@ -1088,6 +1177,7 @@ impl TerminalView {
         imp.copy_html.set(options.copy_html);
         imp.copy_rtf.set(options.copy_rtf);
         imp.retro.set(options.retro);
+        imp.behaviour.replace(options.behaviour.clone());
         // Rows drawn with other features are not this text's picture.
         if imp.font_features.replace(options.font_features.clone()) != options.font_features {
             imp.rows.borrow_mut().clear();
@@ -2099,8 +2189,16 @@ impl TerminalView {
                     }
                 }
                 Request::Bell => {
-                    self.error_bell();
-                    if let Some(f) = imp.on_attention.borrow().as_ref() {
+                    let behaviour = imp.behaviour.borrow().clone();
+                    if behaviour.bell_sound {
+                        self.error_bell();
+                    }
+                    if behaviour.bell_flash {
+                        imp.flash_until.set(Some(Instant::now() + BELL_FLASH));
+                        self.queue_draw();
+                        self.redraw_in(BELL_FLASH);
+                    }
+                    if behaviour.bell_tells && let Some(f) = imp.on_attention.borrow().as_ref() {
                         f(None);
                     }
                 }
@@ -2118,6 +2216,8 @@ impl TerminalView {
             } else if mark == "A" {
                 imp.running.set(false);
             }
+            // From the end of the prompt until a command starts, what is typed is a command line.
+            imp.typing_command.set(mark == "B");
             if let Some(f) = imp.on_mark.borrow().as_ref() {
                 f(mark);
             }
@@ -2268,6 +2368,18 @@ impl TerminalView {
         self.add_controller(drag);
 
         let motion = gtk::EventControllerMotion::new();
+        motion.connect_enter(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_, _, _| {
+                // focusFollowMouse: only within a window that is in use, never taking the
+                // keyboard from another program.
+                let active = view.root().and_downcast::<gtk::Window>().is_some_and(|window| window.is_active());
+                if active && view.imp().behaviour.borrow().focus_follows_mouse && !view.has_focus() {
+                    view.grab_focus();
+                }
+            }
+        ));
         motion.connect_motion(glib::clone!(
             #[weak(rename_to = view)]
             self,
@@ -2316,7 +2428,8 @@ impl TerminalView {
             if paths.is_empty() {
                 return false;
             }
-            paths.join(" ") + " "
+            let delimiter = self.imp().behaviour.borrow().drop_delimiter.clone();
+            paths.join(&delimiter) + &delimiter
         } else if let Ok(text) = value.get::<String>() {
             text
         } else {
@@ -2408,7 +2521,10 @@ impl TerminalView {
         self.imp().block.set(false);
         let selection = match n_press {
             1 => None,
-            2 => self.with_emulator(|e| e.word_at(at)).flatten(),
+            2 => {
+                let delimiters = self.imp().behaviour.borrow().word_delimiters.clone();
+                self.with_emulator(|e| e.word_at_with(at, delimiters.as_deref())).flatten()
+            }
             _ => {
                 let last_col = self.imp().grid.get().1.saturating_sub(1);
                 Some((Point { col: 0, ..at }, Point { col: last_col, ..at }))
@@ -2416,6 +2532,7 @@ impl TerminalView {
         };
         self.set_selection(selection);
         self.selection_to_primary();
+        self.copy_if_asked();
     }
 
     fn button_pressed(&self, button: MouseButton, mods: Modifiers, x: f64, y: f64) {
@@ -2503,6 +2620,8 @@ impl TerminalView {
             });
         } else if press.button == MouseButton::Left {
             self.selection_to_primary();
+            self.copy_if_asked();
+            self.reposition_cursor(press);
         } else if press.button == MouseButton::Right
             && let Some(show_menu) = self.imp().on_menu.borrow().as_ref()
         {
@@ -2561,7 +2680,8 @@ impl TerminalView {
                 self.with_emulator(|e| e.mouse(MouseAction::Press, Some(button), col, row, mods));
             }
         } else {
-            let total = imp.wheel.get() - dy * WHEEL_ROWS;
+            let rows_per_step = imp.behaviour.borrow().rows_to_scroll.map_or(WHEEL_ROWS, f64::from);
+            let total = imp.wheel.get() - dy * rows_per_step;
             let rows = total.trunc();
             imp.wheel.set(total - rows);
             self.scroll_by(rows as isize);
@@ -2592,6 +2712,42 @@ impl TerminalView {
     fn selection_to_primary(&self) {
         if let Some(text) = self.selected_text() {
             self.primary_clipboard().set_text(&text);
+        }
+    }
+
+    /// `repositionCursorWithMouse`: a plain click on the row of the command being typed moves
+    /// the cursor to it, by as many Left or Right keys as it takes. Only at the shell's prompt,
+    /// on the live screen, with nothing selected.
+    fn reposition_cursor(&self, press: Press) {
+        let imp = self.imp();
+        if !imp.behaviour.borrow().reposition_cursor
+            || press.mods.ctrl
+            || press.mods.shift
+            || press.mods.alt
+            || imp.selection.get().is_some()
+            || imp.scrolled_back.get() != 0
+            || !imp.typing_command.get()
+            || !self.accepts_input()
+        {
+            return;
+        }
+        let (col, row) = press.cell;
+        self.with_emulator(|e| {
+            let cursor = e.cursor();
+            if e.alt_screen() || cursor.y != row || col == cursor.x {
+                return;
+            }
+            let key = if col > cursor.x { Key::Right } else { Key::Left };
+            for _ in 0..col.abs_diff(cursor.x) {
+                e.key_down(key, Modifiers::default());
+            }
+        });
+    }
+
+    /// With `copyOnSelect`, what was just selected goes to the clipboard as well.
+    fn copy_if_asked(&self) {
+        if self.imp().behaviour.borrow().copy_on_select && self.selected_text().is_some() {
+            self.copy_selection();
         }
     }
 
@@ -2807,7 +2963,9 @@ impl TerminalView {
     fn input_started(&self) {
         let imp = self.imp();
         imp.blink_visible.set(true);
-        imp.scrolled_back.set(0);
+        if imp.behaviour.borrow().snap_on_input {
+            imp.scrolled_back.set(0);
+        }
         self.queue_draw();
     }
 
@@ -2928,13 +3086,50 @@ impl TerminalView {
         let view = self.downgrade();
         clipboard.read_text_async(gtk::gio::Cancellable::NONE, move |text| {
             let (Some(view), Ok(Some(text))) = (view.upgrade(), text) else { return };
-            if !view.accepts_input() {
-                return;
-            }
-            view.with_emulator(|e| e.paste(&text));
-            view.input_started();
-            view.typed(Typed::Paste(text.to_string()));
+            view.paste_checked(text.to_string());
         });
+    }
+
+    /// Paste `text` as the settings say: trimmed if it is one line, and asked about first if it
+    /// has several lines for a program that would run them one by one, or is very long.
+    fn paste_checked(&self, mut text: String) {
+        if !self.accepts_input() {
+            return;
+        }
+        let behaviour = self.imp().behaviour.borrow().clone();
+        if behaviour.trim_paste && !text.trim_end().contains(['\n', '\r']) {
+            text.truncate(text.trim_end().len());
+        }
+        let bracketed = self.with_emulator(|e| e.bracketed_paste()).unwrap_or(false);
+        let warning = PasteWarning {
+            lines: behaviour.warn_multi_line_paste && !bracketed && text.trim_end_matches(['\n', '\r']).contains(['\n', '\r']),
+            large: behaviour.warn_large_paste && text.chars().count() > LARGE_PASTE,
+        };
+        if (warning.lines || warning.large)
+            && let Some(ask) = self.imp().on_paste_warning.borrow().as_ref()
+        {
+            ask(text, warning);
+            return;
+        }
+        self.paste_text(&text);
+    }
+
+    /// Send `text` to the program as a paste, without asking: what a paste that was asked about
+    /// sends once the user says yes.
+    pub fn paste_text(&self, text: &str) {
+        if text.is_empty() || !self.accepts_input() {
+            return;
+        }
+        self.with_emulator(|e| e.paste(text));
+        self.input_started();
+        self.typed(Typed::Paste(text.to_string()));
+    }
+
+    /// Call `f` with a paste that is to be asked about (see [`Behaviour`]) instead of sending
+    /// it; [`paste_text`](Self::paste_text) sends it after all. Without a callback such a paste
+    /// is sent at once.
+    pub fn connect_paste_warning(&self, f: impl Fn(String, PasteWarning) + 'static) {
+        self.imp().on_paste_warning.replace(Some(Box::new(f)));
     }
 }
 
