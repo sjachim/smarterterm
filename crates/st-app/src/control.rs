@@ -315,6 +315,8 @@ fn pane_json(located: &Located) -> Value {
         // The word in the pane's corner, when it has one: "Agent" on the pane the tab's agent looks at.
         "badge": pane.badge().unwrap_or_default(),
         "mark_mode": pane.mark_mode(),
+        "read_only": pane.is_read_only(),
+        "opacity": (pane.opacity() * 100.0).round() as u8,
         "native_agent_provider_id": "",
         "pid": pid.unwrap_or(0),
         "rows": rows,

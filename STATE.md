@@ -30,7 +30,7 @@ itself, hosts without tmux can keep shells through our own helper, `?task` takes
 there is a quake window, and a round of parity features went in (image paste, the sidebar's agent
 filter and recent sessions, scrollback restore, focus mode, pane zoom, broadcast input, snippets,
 mark mode, pane and tab moves, launch size, HTML copy, background images, tab colours).
-501 tests, the 256 checks of `tools/gui-smoke.sh`, the 23 of `tools/ssh-trial.sh`, the 18 of `tools/a11y-check.sh` and the 15 of `tools/wayland-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
+502 tests, the 283 checks of `tools/gui-smoke.sh`, the 23 of `tools/ssh-trial.sh`, the 18 of `tools/a11y-check.sh` and the 15 of `tools/wayland-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -56,8 +56,8 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
    used from here).
 3. The README's "Still missing" list, shorter since the evening of 2026-11-29: an agent's own
    endpoint and key (the helper's credential store, `oo7`/Secret Service), always on top, the
-   blur of `useAcrylic` and a key that changes the opacity, moving a pane into another window,
-   shaders.
+   blur of `useAcrylic`, shaders. Dragging a tab out of every window is written but untested (see
+   Gotchas).
 4. Copilot signed in (no Copilot account here; the sign-in screen and its device code work).
 5. M10: text extents for screen readers once the baseline is GTK 4.16; a maintainer for the package.
 6. M7: a built-in agent's cloud back ends (needs API keys: not for an unattended run).
@@ -147,6 +147,20 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
 - 2026-11-23 Rust installed with rustup (stable 1.100) at Szymon's approval; apt's newest is 1.89.
 
 ## Gotchas
+- On Xvfb there is no window manager to give the keyboard back to a window when another closes:
+  after a test closes a second window, `x focus X Y` gives it to the first, or keys go nowhere
+  useful (here they went to the agent pane, and two agent checks much later failed for it).
+- A tab dragged with synthetic X input on Xvfb (no window manager) leaves its row and never
+  lands: neither in a new window nor back. The drag-out path (`connect_create_window`) is the same
+  `open_empty_window` that "Move the tab to a new window" uses, and the rewiring on arrival
+  (`connect_page_attached`) is what `transfer_page` triggers there, so both are covered that way;
+  the drag itself wants the real desktop.
+- Every callback a pane has is wired by `wire_terminal` with the window's `TabView`, and the
+  widget's `connect_*` replace the one before: a pane or tab that moves to another window must be
+  wired again there (`move_pane_to`, `connect_page_attached`, `restore_kept`).
+- A settings-written action's default palette title must not start with the title of a list
+  action plus a colon: the palette ranks what stands before a colon as a whole title, so
+  "Colour scheme of the pane: Campbell" beat "Colour scheme of the pane…" for the same words.
 - A window that leaves its own background out (`window.smarterterm.translucent`, for a profile
   with `opacity` under 100) takes the header bar's and the tab row's background with it: they
   have none of their own and show the window's. They get `@window_bg_color` back in the style.
@@ -393,6 +407,18 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-30 (night, unattended) Windows Terminal's remaining actions that fit, and windows.
+  `adjustOpacity` (palette, Ctrl+Shift+wheel; Ctrl+wheel is the font size now), `closeOtherPanes`,
+  `quit`, `tabSearch`, `setFocusMode`/`setFullScreen`/`setMaximized`, `toggleReadOnlyMode` (a
+  "Read-only" pill, input turned away with a notice), `restartConnection`, `restoreLastClosed`
+  (the last ten closed tabs and panes, a pane in a tab of its own), `searchWeb` (with
+  `searchWebDefaultQueryUrl`, DuckDuckGo by default), `openCWD`, `exportBuffer` (dialog, or a
+  `path`), `setColorScheme` and a scheme list for the pane (kept over settings reloads), `wt` and
+  `newTab`/`splitPane` with words of their own (`KeyBindings::launches`, `Action::Launch`), and the
+  newer settings format with user ids (`"actions"` with ids, `"keybindings"` binding them).
+  Windows: a pane to another window's tab or a new window, a tab to a new window, tabs dragged
+  between windows or out of them (wiring on arrival). `stctl list-panes` reports `read_only` and
+  `opacity`. Version 0.1.5.
 - 2026-11-30 (night) Translucency. A profile's `"opacity"` (0 to 100, also in
   `unfocusedAppearance`) draws the pane's background colour that much; text, coloured cells and
   the bars stay solid. The terminal widget fills its background with that alpha, and a window

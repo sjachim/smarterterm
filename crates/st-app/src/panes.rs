@@ -150,6 +150,16 @@ pub fn split(existing: &TerminalView, new: &TerminalView, how: Split) {
     slot.set(Some(paned.upcast_ref()));
 }
 
+/// Put `new` where `old` is, with its size; `old` leaves the tree (its program is the caller's).
+pub fn replace(old: &TerminalView, new: &TerminalView) {
+    if let Some(root) = root_of(old) {
+        unzoom(&root);
+    }
+    let Some(slot) = Slot::of(old) else { return };
+    drop_focus(old);
+    slot.set(Some(new.upcast_ref()));
+}
+
 /// Let two panes of a tab change places. Their sizes are those of the places.
 pub fn swap(first: &TerminalView, second: &TerminalView) {
     if first == second {

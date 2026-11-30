@@ -399,6 +399,14 @@ mod imp {
         pub(super) killed: Cell<bool>,
         /// The program has ended and the terminal only shows what is left; Enter dismisses it.
         pub(super) ended: Cell<bool>,
+        /// Nothing typed, pasted or dropped reaches the program (Windows Terminal's read-only mode).
+        pub(super) read_only: Cell<bool>,
+        /// Told when input was turned away because the pane is read-only.
+        pub(super) on_refused: RefCell<Option<FocusCallback>>,
+        /// Told when the pane's opacity was changed from the pane itself (Ctrl+Shift+wheel).
+        pub(super) on_opacity: RefCell<Option<FocusCallback>>,
+        /// Fraction of a wheel step not yet acted on while Ctrl is held.
+        pub(super) zoom_wheel: Cell<f64>,
         /// The search being shown, if the search box is open on this terminal.
         pub(super) search: RefCell<Option<Search>>,
         /// The program's input, shared with a control-mode client it starts.
@@ -464,6 +472,10 @@ mod imp {
                 on_mark: RefCell::new(None),
                 on_menu: RefCell::new(None),
                 on_dismiss: RefCell::new(None),
+                read_only: Cell::new(false),
+                on_refused: RefCell::new(None),
+                on_opacity: RefCell::new(None),
+                zoom_wheel: Cell::new(0.0),
                 on_typed: RefCell::new(None),
                 on_attention: RefCell::new(None),
                 on_status: RefCell::new(None),
@@ -655,6 +667,8 @@ mod imp {
             // Mark mode says so where a badge would be; it is the more pressing thing to know.
             if self.mark.get().is_some() {
                 self.obj().paint_badge(snapshot, "Mark");
+            } else if self.read_only.get() {
+                self.obj().paint_badge(snapshot, "Read-only");
             } else if let Some(badge) = self.badge.borrow().as_deref() {
                 self.obj().paint_badge(snapshot, badge);
             }
@@ -1298,6 +1312,62 @@ impl TerminalView {
     /// Send text to the program as if it had been typed (a carriage return is Enter).
     pub fn send_text(&self, text: &str) {
         self.text_typed(text);
+    }
+
+    /// Turn read-only mode on or off: while it is on, nothing typed, pasted, dropped or sent
+    /// reaches the program, and a pill at the top says so.
+    pub fn set_read_only(&self, on: bool) {
+        self.imp().read_only.set(on);
+        self.queue_draw();
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.imp().read_only.get()
+    }
+
+    /// Call `f` when input is turned away because the pane is read-only.
+    pub fn connect_refused(&self, f: impl Fn() + 'static) {
+        self.imp().on_refused.replace(Some(Box::new(f)));
+    }
+
+    /// Whether input may reach the program; says so to whoever listens when it may not.
+    fn accepts_input(&self) -> bool {
+        if !self.imp().read_only.get() {
+            return true;
+        }
+        if let Some(f) = self.imp().on_refused.borrow().as_ref() {
+            f();
+        }
+        false
+    }
+
+    /// How much of the background colour is drawn now, from 0 to 1.
+    pub fn opacity(&self) -> f32 {
+        self.imp().opacity.get()
+    }
+
+    /// Change how much of the background colour is drawn, in percent: by `amount` with
+    /// `relative`, else to it. Returns the new opacity, from 0 to 100. The pane keeps it while
+    /// it has the keyboard and after; a look of its own for without the keyboard keeps its own.
+    pub fn adjust_opacity(&self, amount: i32, relative: bool) -> u8 {
+        let imp = self.imp();
+        let now = (imp.opacity.get() * 100.0).round() as i32;
+        let wanted = if relative { now + amount } else { amount }.clamp(0, 100);
+        let value = wanted as f32 / 100.0;
+        if let Some(looks) = imp.looks.borrow_mut().as_mut() {
+            looks.2 = value;
+        }
+        let unfocused_own = imp.looks.borrow().as_ref().is_some_and(|looks| looks.3.is_some());
+        if imp.focused.get() || !unfocused_own {
+            imp.opacity.set(value);
+        }
+        self.queue_draw();
+        wanted as u8
+    }
+
+    /// Call `f` when the pane's opacity was changed from the pane itself (Ctrl+Shift+wheel).
+    pub fn connect_opacity_changed(&self, f: impl Fn() + 'static) {
+        self.imp().on_opacity.replace(Some(Box::new(f)));
     }
 
     /// Put the selected text on the clipboard: as plain text, and with `copy_html` and
@@ -2243,6 +2313,9 @@ impl TerminalView {
             return false;
         };
         self.grab_focus();
+        if !self.accepts_input() {
+            return false;
+        }
         self.with_emulator(|e| e.paste(&text));
         self.input_started();
         true
@@ -2446,6 +2519,24 @@ impl TerminalView {
 
     fn wheel_turned(&self, dy: f64, mods: Modifiers) {
         let imp = self.imp();
+        // As in Windows Terminal: Ctrl and the wheel change the font size, Ctrl, Shift and the
+        // wheel the opacity; towards the screen's top is larger, more solid.
+        if mods.ctrl && !mods.alt {
+            let total = imp.zoom_wheel.get() - dy;
+            let steps = total.trunc();
+            imp.zoom_wheel.set(total - steps);
+            if steps != 0.0 {
+                if mods.shift {
+                    self.adjust_opacity(steps as i32 * 5, true);
+                    if let Some(f) = imp.on_opacity.borrow().as_ref() {
+                        f();
+                    }
+                } else {
+                    self.adjust_font_size(steps as i32);
+                }
+            }
+            return;
+        }
         let to_program = self.program_has_mouse(mods)
             || self.with_emulator(|e| e.alt_screen()).unwrap_or(false);
         if to_program {
@@ -2467,7 +2558,8 @@ impl TerminalView {
         }
     }
 
-    fn selected_text(&self) -> Option<String> {
+    /// The selected text, if anything is selected.
+    pub fn selected_text(&self) -> Option<String> {
         let (a, b) = self.imp().selection.get()?;
         let text = self.selection_text(a, b)?;
         (!text.is_empty()).then_some(text)
@@ -2711,7 +2803,7 @@ impl TerminalView {
 
     /// Text finished by the input method: ordinary typing, compose sequences, CJK input.
     fn text_typed(&self, text: &str) {
-        if self.imp().ended.get() {
+        if self.imp().ended.get() || !self.accepts_input() {
             return;
         }
         // Typing is for the program: mark mode is over.
@@ -2738,7 +2830,7 @@ impl TerminalView {
     /// Type here what was typed in another terminal: this terminal's program gets it as it
     /// would from the keyboard, encoded for its own modes. Nobody is told of it in turn.
     pub fn type_input(&self, input: &TypedInput) {
-        if self.imp().ended.get() || self.imp().control.get() {
+        if self.imp().ended.get() || self.imp().control.get() || self.imp().read_only.get() {
             return;
         }
         self.with_emulator(|e| match &input.0 {
@@ -2783,6 +2875,9 @@ impl TerminalView {
             return glib::Propagation::Proceed;
         }
         let Some(key) = key_for(keyval) else { return glib::Propagation::Proceed };
+        if !self.accepts_input() {
+            return glib::Propagation::Stop;
+        }
         // Shift goes along: the character is the shifted one already, but the kitty keyboard
         // protocol reports Shift too. Held down, a key arrives again and again: a repeat.
         let repeat = self.imp().keys_down.borrow_mut().insert(keycode, key).is_some();
@@ -2797,7 +2892,7 @@ impl TerminalView {
     /// releases (the kitty keyboard protocol).
     fn key_released(&self, keycode: u32, state: gdk::ModifierType) {
         let Some(key) = self.imp().keys_down.borrow_mut().remove(&keycode) else { return };
-        if self.imp().ended.get() || self.imp().control.get() {
+        if self.imp().ended.get() || self.imp().control.get() || self.imp().read_only.get() {
             return;
         }
         self.with_emulator(|e| e.key_event(key, modifiers(state), KeyAction::Release));
@@ -2823,6 +2918,9 @@ impl TerminalView {
         let view = self.downgrade();
         clipboard.read_text_async(gtk::gio::Cancellable::NONE, move |text| {
             let (Some(view), Ok(Some(text))) = (view.upgrade(), text) else { return };
+            if !view.accepts_input() {
+                return;
+            }
             view.with_emulator(|e| e.paste(&text));
             view.input_started();
             view.typed(Typed::Paste(text.to_string()));

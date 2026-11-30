@@ -146,13 +146,17 @@ impl CommandPalette {
         let names: Vec<&str> = settings.profiles.iter().map(|p| p.name.as_str()).collect();
         // The texts the user wrote down for typing come after the built-in actions, by their names.
         let typed = (0..settings.key_bindings.snippets().len()).filter_map(|index| u16::try_from(index).ok()).map(Action::SendInput);
+        // So do the actions the settings wrote with words of their own.
+        let launches = (0..settings.key_bindings.launches().len()).filter_map(|index| u16::try_from(index).ok()).map(Action::Launch);
         Action::palette(settings.profiles.len())
             .into_iter()
             .chain(typed)
+            .chain(launches)
             .map(|action| {
                 let key = settings.key_bindings.chord_for(&action).map(|c| c.label()).unwrap_or_default();
                 let title = match action {
                     Action::SendInput(index) => settings.key_bindings.snippets()[usize::from(index)].name.clone(),
+                    Action::Launch(index) => settings.key_bindings.launches()[usize::from(index)].name.clone(),
                     _ => action.title(&names),
                 };
                 (action, title, key)

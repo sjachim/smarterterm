@@ -390,8 +390,32 @@ fn read_api_key(credential_resource: &str, credential_id: &str) -> Result<Option
 
 #[cfg(not(windows))]
 fn read_api_key(credential_resource: &str, credential_id: &str) -> Result<Option<SensitiveString>> {
-    let _ = (credential_resource, credential_id);
-    todo!("spike: Secret Service lookup")
+    // smarterterm: the desktop's Secret Service, with the attributes `service` (the resource)
+    // and `account` (the credential's id).
+    let Some(mut bytes) = crate::linux_compat::secret_service::read(credential_resource, credential_id)
+        .context("failed to read model provider credential from the Secret Service")?
+    else {
+        return Ok(None);
+    };
+    let api_key = std::str::from_utf8(&bytes).map(|value| SensitiveString(value.trim().to_string()));
+    clear_sensitive_bytes(&mut bytes);
+    let api_key = api_key.context("model provider credential is not valid UTF-8")?;
+    if api_key.is_empty() {
+        bail!("model provider credential is empty");
+    }
+    Ok(Some(api_key))
+}
+
+/// smarterterm: reads a key from a private Secret Service set up by
+/// `tools/secret-service-check.sh` (`WTA_SECRET_SERVICE_TEST` names the credential), never a real one.
+#[cfg(all(test, not(windows)))]
+#[test]
+#[ignore = "needs a private Secret Service: tools/secret-service-check.sh"]
+fn api_key_is_read_from_the_secret_service() {
+    let id = std::env::var("WTA_SECRET_SERVICE_TEST").expect("run through tools/secret-service-check.sh");
+    let key = read_api_key("IntelligentTerminal.LocalModelProvider", &id).expect("the Secret Service answers").expect("the key is there");
+    assert_eq!(key.as_str(), "sk-test-not-a-real-key");
+    assert!(read_api_key("IntelligentTerminal.LocalModelProvider", "no-such-credential").expect("the Secret Service answers").is_none());
 }
 
 #[cfg(test)]

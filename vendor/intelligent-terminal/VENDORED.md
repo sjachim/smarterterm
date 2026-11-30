@@ -79,6 +79,13 @@ Why it is here, and what was measured before deciding: `docs/research/spike-b-wt
    through its command-line tool (`"$WT_WTCLI_PATH" --json clipboard-image`, our `stctl`), which
    answers with a file: an image file that was copied, or a PNG the terminal wrote for a copied
    picture (removed once read). The rest (`image_from_path`, the attachment) is upstream's.
+12. A custom model provider's API key from the Secret Service (2026-11-30): the Linux
+    `read_api_key` in `src/custom_model_provider.rs` (a `todo!()` until then) asks the desktop's
+    Secret Service (GNOME Keyring, KWallet) over D-Bus for the secret with the attributes
+    `service` = the credential resource and `account` (or libsecret's `username`) = the
+    credential's id, unlocking the keyring if it has to (`linux_compat::secret_service`; new
+    dependency `zbus` 5, MIT, Linux only). An ignored test reads a key back from a private keyring
+    set up by smarterterm's `tools/secret-service-check.sh`.
 
 ## Building and testing
 

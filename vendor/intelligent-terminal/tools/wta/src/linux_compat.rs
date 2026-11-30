@@ -326,3 +326,78 @@ mod win32_test_dummies {
         OpenProcess Process32FirstW Process32NextW SetConsoleCtrlHandler SetEvent
         SetInformationJobObject TerminateJobObject TerminateProcess WaitForSingleObject);
 }
+
+/// The desktop's Secret Service (GNOME Keyring, KWallet), where Linux keeps what Windows keeps in
+/// Credential Manager: the API keys of custom model providers.
+pub(crate) mod secret_service {
+    use std::collections::HashMap;
+
+    use anyhow::{bail, Context, Result};
+    use zbus::blocking::{Connection, Proxy};
+    use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+
+    const DESTINATION: &str = "org.freedesktop.secrets";
+    /// How long the desktop's question to unlock the keyring may wait for an answer.
+    const UNLOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+    /// The secret stored with the attributes `service` and `account` (keytar's names; libsecret's
+    /// `username` is looked for too), or `None` if there is none. A locked keyring is unlocked,
+    /// which may have the desktop ask for its password.
+    pub(crate) fn read(service: &str, account: &str) -> Result<Option<Vec<u8>>> {
+        let connection = Connection::session().context("no D-Bus session to reach the Secret Service through")?;
+        let secrets = Proxy::new(&connection, DESTINATION, "/org/freedesktop/secrets", "org.freedesktop.Secret.Service")?;
+        let (_, session): (OwnedValue, OwnedObjectPath) = secrets
+            .call("OpenSession", &("plain", Value::from("")))
+            .context("the desktop has no Secret Service (GNOME Keyring or KWallet) running")?;
+        let result = find(&connection, &secrets, &session, service, account);
+        // The session ends either way; what it held was only in this process.
+        if let Ok(proxy) = Proxy::new(&connection, DESTINATION, session.as_str(), "org.freedesktop.Secret.Session") {
+            let _ = proxy.call_method("Close", &());
+        }
+        result
+    }
+
+    fn find(connection: &Connection, secrets: &Proxy<'_>, session: &OwnedObjectPath, service: &str, account: &str) -> Result<Option<Vec<u8>>> {
+        let mut items = (Vec::new(), Vec::new());
+        for name in ["account", "username"] {
+            let attributes = HashMap::from([("service", service), (name, account)]);
+            let (unlocked, locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) = secrets.call("SearchItems", &(attributes,))?;
+            if !unlocked.is_empty() || !locked.is_empty() {
+                items = (unlocked, locked);
+                break;
+            }
+        }
+        let (mut unlocked, locked) = items;
+        if unlocked.is_empty() && !locked.is_empty() {
+            unlocked = unlock(connection, secrets, locked)?;
+        }
+        let Some(item) = unlocked.into_iter().next() else { return Ok(None) };
+        let found: HashMap<OwnedObjectPath, (OwnedObjectPath, Vec<u8>, Vec<u8>, String)> =
+            secrets.call("GetSecrets", &(vec![item.clone()], session))?;
+        Ok(found.into_iter().next().map(|(_, (_, _, value, _))| value))
+    }
+
+    /// Unlock items, answering the desktop's question if it asks one; the items unlocked.
+    fn unlock(connection: &Connection, secrets: &Proxy<'_>, locked: Vec<OwnedObjectPath>) -> Result<Vec<OwnedObjectPath>> {
+        let (unlocked, prompt): (Vec<OwnedObjectPath>, OwnedObjectPath) = secrets.call("Unlock", &(locked.clone(),))?;
+        if prompt.as_str() == "/" {
+            return Ok(unlocked);
+        }
+        let asking = Proxy::new(connection, DESTINATION, prompt.as_str(), "org.freedesktop.Secret.Prompt")?;
+        let mut answers = asking.receive_signal("Completed")?;
+        asking.call_method("Prompt", &("",))?;
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(answers.next());
+        });
+        let Ok(Some(answer)) = receiver.recv_timeout(UNLOCK_WAIT) else {
+            bail!("the keyring was not unlocked in time");
+        };
+        let (dismissed, _): (bool, OwnedValue) = answer.body().deserialize()?;
+        if dismissed {
+            bail!("unlocking the keyring was cancelled");
+        }
+        // The prompt says which were unlocked in a variant; searching again is simpler and sure.
+        Ok(locked)
+    }
+}

@@ -5,6 +5,8 @@
 
 use serde_json::Value;
 
+use crate::startup::{self, Start, StartupAction};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Side {
     Left,
@@ -77,6 +79,13 @@ pub enum Action {
     MovePaneToTab(usize),
     /// List the other tabs for one to be chosen as the pane's new place.
     MovePaneToAnotherTab,
+    /// Move the pane into another window: beside the active pane of its tab at this place, or
+    /// with `u32::MAX` as a tab of its own there. The window by its id (`stctl list-windows`).
+    MovePaneToWindow(u32, u32),
+    /// Move the pane into a new window of its own.
+    MovePaneToNewWindow,
+    /// Move the tab into a new window of its own.
+    MoveTabToNewWindow,
     /// Turn the split the pane is part of: side by side becomes one above the other, and back.
     ToggleSplitOrientation,
     /// Move the tab one place towards the end of the row (`true`) or towards its start.
@@ -167,6 +176,61 @@ pub enum Action {
     /// Change the font size by a number of points.
     AdjustFontSize(i32),
     ResetFontSize,
+    /// Change how much of the active pane's background colour is drawn, in percent: by the
+    /// amount (`true`) or to it (`false`).
+    AdjustOpacity(i8, bool),
+    /// Close every pane of the tab but the active one.
+    CloseOtherPanes,
+    /// Close every window.
+    Quit,
+    /// List the tabs, in the order of the tab row, for one to be chosen.
+    TabSearch,
+    /// Hide or show the title bar and tabs, make the window fill the screen or not, maximise it
+    /// or not: Windows Terminal's `setFocusMode`, `setFullScreen` and `setMaximized`.
+    SetFocusMode(bool),
+    SetFullscreen(bool),
+    SetMaximized(bool),
+    /// Let nothing typed reach the active pane's program, or let it again.
+    ToggleReadOnly,
+    /// Start the active pane's profile anew in its place, ending what runs there.
+    RestartConnection,
+    /// Open again the tab or pane that was closed last, with its profiles and folders.
+    RestoreLastClosed,
+    /// Search the web for the selected text, with the settings' `searchWebDefaultQueryUrl`.
+    SearchWeb,
+    /// Open the active pane's folder with the desktop's file manager.
+    OpenCwd,
+    /// Save everything the active pane holds, history included, to a file chosen in a dialog.
+    ExportBuffer,
+    /// List the colour schemes for one to be given to the active pane.
+    ChooseColorScheme,
+    /// Give the active pane the colour scheme at this place of the settings' list, or with
+    /// `u16::MAX` its profile's own again.
+    SetColorScheme(u16),
+    /// Something written in the settings with words of its own (a command line, a scheme's
+    /// name, an address): the one at this place of [`KeyBindings::launches`].
+    Launch(u16),
+}
+
+/// What an action written in the settings with words of its own does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Launched {
+    /// Open tabs and panes as a start-up command line says (`wt`, and `newTab` or `splitPane`
+    /// with a profile, a folder, a title or a command line).
+    Startup(Vec<StartupAction>),
+    /// Search the web for the selection at this address, `%s` standing for the text.
+    SearchWeb(String),
+    /// Give the active pane this colour scheme.
+    ColorScheme(String),
+    /// Save the active pane's text to this file.
+    ExportBuffer(String),
+}
+
+/// An action written in the settings with words of its own, and what the palette calls it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    pub name: String,
+    pub what: Launched,
 }
 
 impl Action {
@@ -191,6 +255,10 @@ impl Action {
             Action::MovePaneToNewTab => "Terminal.MovePaneToNewTab".into(),
             Action::MovePaneToTab(i) => format!("Terminal.MovePaneToTab{i}"),
             Action::MovePaneToAnotherTab => "Terminal.MovePaneToAnotherTab".into(),
+            Action::MovePaneToWindow(window, u32::MAX) => format!("Terminal.MovePaneToWindow{window}"),
+            Action::MovePaneToWindow(window, tab) => format!("Terminal.MovePaneToWindow{window}Tab{tab}"),
+            Action::MovePaneToNewWindow => "Terminal.MovePaneToNewWindow".into(),
+            Action::MoveTabToNewWindow => "Terminal.MoveTabToNewWindow".into(),
             Action::ShowSuggestions => "Terminal.Suggestions".into(),
             Action::ToggleMarkMode => "Terminal.ToggleMarkMode".into(),
             Action::MoveTab(true) => "Terminal.MoveTabForward".into(),
@@ -242,6 +310,24 @@ impl Action {
             Action::SelectNextOutput => "Terminal.SelectOutputNext".into(),
             Action::AdjustFontSize(d) if *d >= 0 => "Terminal.IncreaseFontSize".into(),
             Action::AdjustFontSize(_) => "Terminal.DecreaseFontSize".into(),
+            Action::AdjustOpacity(amount, true) => format!("Terminal.AdjustOpacityBy{amount}"),
+            Action::AdjustOpacity(amount, false) => format!("Terminal.SetOpacity{amount}"),
+            Action::CloseOtherPanes => "Terminal.CloseOtherPanes".into(),
+            Action::Quit => "Terminal.Quit".into(),
+            Action::TabSearch => "Terminal.TabSearch".into(),
+            Action::SetFocusMode(on) => format!("Terminal.SetFocusMode{}", if *on { "On" } else { "Off" }),
+            Action::SetFullscreen(on) => format!("Terminal.SetFullScreen{}", if *on { "On" } else { "Off" }),
+            Action::SetMaximized(on) => format!("Terminal.SetMaximized{}", if *on { "On" } else { "Off" }),
+            Action::ToggleReadOnly => "Terminal.ToggleReadOnlyMode".into(),
+            Action::RestartConnection => "Terminal.RestartConnection".into(),
+            Action::RestoreLastClosed => "Terminal.RestoreLastClosed".into(),
+            Action::SearchWeb => "Terminal.SearchWeb".into(),
+            Action::OpenCwd => "Terminal.OpenCWD".into(),
+            Action::ExportBuffer => "Terminal.ExportBuffer".into(),
+            Action::ChooseColorScheme => "Terminal.ChooseColorScheme".into(),
+            Action::SetColorScheme(u16::MAX) => "Terminal.ProfileColorScheme".into(),
+            Action::SetColorScheme(index) => format!("Terminal.ColorScheme{index}"),
+            Action::Launch(index) => format!("User.Launch{index}"),
             Action::ResetFontSize => "Terminal.ResetFontSize".into(),
         }
     }
@@ -251,6 +337,9 @@ impl Action {
         // A text of the user's own, by its place in the settings.
         if let Some(index) = id.strip_prefix("User.SendInput") {
             return index.parse().ok().map(Action::SendInput);
+        }
+        if let Some(index) = id.strip_prefix("User.Launch") {
+            return index.parse().ok().map(Action::Launch);
         }
         let rest = id.strip_prefix("Terminal.")?;
         let number = |prefix: &str| rest.strip_prefix(prefix)?.parse::<usize>().ok();
@@ -293,6 +382,8 @@ impl Action {
             "ToggleSplitOrientation" => Action::ToggleSplitOrientation,
             "MovePaneToNewTab" => Action::MovePaneToNewTab,
             "MovePaneToAnotherTab" => Action::MovePaneToAnotherTab,
+            "MovePaneToNewWindow" => Action::MovePaneToNewWindow,
+            "MoveTabToNewWindow" => Action::MoveTabToNewWindow,
             "Suggestions" => Action::ShowSuggestions,
             "ToggleMarkMode" => Action::ToggleMarkMode,
             "MoveTabForward" => Action::MoveTab(true),
@@ -319,6 +410,23 @@ impl Action {
             "SelectOutputPrevious" => Action::SelectPrevOutput,
             "SelectOutputNext" => Action::SelectNextOutput,
             "IncreaseFontSize" => Action::AdjustFontSize(1),
+            "CloseOtherPanes" => Action::CloseOtherPanes,
+            "Quit" => Action::Quit,
+            "TabSearch" => Action::TabSearch,
+            "SetFocusModeOn" => Action::SetFocusMode(true),
+            "SetFocusModeOff" => Action::SetFocusMode(false),
+            "SetFullScreenOn" => Action::SetFullscreen(true),
+            "SetFullScreenOff" => Action::SetFullscreen(false),
+            "SetMaximizedOn" => Action::SetMaximized(true),
+            "SetMaximizedOff" => Action::SetMaximized(false),
+            "ToggleReadOnlyMode" => Action::ToggleReadOnly,
+            "RestartConnection" => Action::RestartConnection,
+            "RestoreLastClosed" => Action::RestoreLastClosed,
+            "SearchWeb" => Action::SearchWeb,
+            "OpenCWD" => Action::OpenCwd,
+            "ExportBuffer" => Action::ExportBuffer,
+            "ChooseColorScheme" => Action::ChooseColorScheme,
+            "ProfileColorScheme" => Action::SetColorScheme(u16::MAX),
             "DecreaseFontSize" => Action::AdjustFontSize(-1),
             "ResetFontSize" => Action::ResetFontSize,
             _ => {
@@ -328,6 +436,19 @@ impl Action {
                     Action::SwitchToTab(i)
                 } else if let Some(i) = number("MovePaneToTab") {
                     Action::MovePaneToTab(i)
+                } else if let Some(place) = rest.strip_prefix("MovePaneToWindow") {
+                    let (window, tab) = place.split_once("Tab").map_or((place, None), |(window, tab)| (window, Some(tab)));
+                    let tab = match tab {
+                        Some(tab) => tab.parse::<u32>().ok().filter(|tab| *tab != u32::MAX)?,
+                        None => u32::MAX,
+                    };
+                    Action::MovePaneToWindow(window.parse().ok()?, tab)
+                } else if let Some(index) = rest.strip_prefix("ColorScheme").and_then(|n| n.parse::<u16>().ok()).filter(|n| *n != u16::MAX) {
+                    Action::SetColorScheme(index)
+                } else if let Some(amount) = rest.strip_prefix("AdjustOpacityBy").and_then(|n| n.parse::<i8>().ok()) {
+                    Action::AdjustOpacity(amount, true)
+                } else if let Some(amount) = rest.strip_prefix("SetOpacity").and_then(|n| n.parse::<i8>().ok()).filter(|n| (0..=100).contains(n)) {
+                    Action::AdjustOpacity(amount, false)
                 } else if let Some(s) = side("DuplicatePane").filter(|s| matches!(s, Side::Right | Side::Down)) {
                     Action::SplitPane(s)
                 } else if let Some(s) = side("ResizePane") {
@@ -347,6 +468,7 @@ impl Action {
         let name = command.as_str().or_else(|| command.get("action")?.as_str())?;
         let text = |key: &str| command.get(key).and_then(Value::as_str);
         let number = |key: &str| command.get(key).and_then(Value::as_i64);
+        let flag = |key: &str| command.get(key).and_then(Value::as_bool);
         Some(match name {
             "newTab" => Action::NewTab(number("index").map(|i| i as usize)),
             "newWindow" => Action::NewWindow,
@@ -370,13 +492,21 @@ impl Action {
             "toggleSplitOrientation" => Action::ToggleSplitOrientation,
             // Windows Terminal moves a pane to the tab at an index; one past the last is a new
             // tab, and so is no index at all.
-            "movePane" => match number("index") {
-                Some(index) if index >= 0 => Action::MovePaneToTab(index as usize),
+            // With `"window"`: "new", or a window's id, where the tab at `index` (else a tab of
+            // its own) takes the pane.
+            "movePane" => match (command.get("window"), number("index").filter(|index| *index >= 0)) {
+                (Some(Value::String(window)), _) if window == "new" => Action::MovePaneToNewWindow,
+                (Some(window), index) if !window.is_null() => {
+                    let window = window.as_u64().or_else(|| window.as_str()?.parse().ok()).and_then(|id| u32::try_from(id).ok())?;
+                    Action::MovePaneToWindow(window, index.and_then(|index| u32::try_from(index).ok()).filter(|index| *index != u32::MAX).unwrap_or(u32::MAX))
+                }
+                (_, Some(index)) => Action::MovePaneToTab(index as usize),
                 _ => Action::MovePaneToNewTab,
             },
             "movePaneToNewTab" => Action::MovePaneToNewTab,
             "markMode" => Action::ToggleMarkMode,
             "showSuggestions" => Action::ShowSuggestions,
+            "moveTab" if text("window") == Some("new") => Action::MoveTabToNewWindow,
             "moveTab" => Action::MoveTab(text("direction") != Some("backward")),
             "closeOtherTabs" => Action::CloseOtherTabs,
             "closeTabsAfter" => Action::CloseTabsAfter,
@@ -432,6 +562,25 @@ impl Action {
             },
             "adjustFontSize" => Action::AdjustFontSize(number("delta")? as i32),
             "resetFontSize" => Action::ResetFontSize,
+            // A change by the amount unless `"relative": false` says to set it.
+            "adjustOpacity" => {
+                let relative = flag("relative").unwrap_or(true);
+                let amount = number("opacity")?;
+                let fits = if relative { (-100..=100).contains(&amount) } else { (0..=100).contains(&amount) };
+                Action::AdjustOpacity(i8::try_from(amount).ok().filter(|_| fits)?, relative)
+            }
+            "closeOtherPanes" => Action::CloseOtherPanes,
+            "quit" => Action::Quit,
+            "tabSearch" => Action::TabSearch,
+            "setFocusMode" => Action::SetFocusMode(flag("isFocusMode").unwrap_or(true)),
+            "setFullScreen" => Action::SetFullscreen(flag("isFullScreen").unwrap_or(true)),
+            "setMaximized" => Action::SetMaximized(flag("isMaximized").unwrap_or(true)),
+            "toggleReadOnlyMode" => Action::ToggleReadOnly,
+            "restartConnection" => Action::RestartConnection,
+            "restoreLastClosed" => Action::RestoreLastClosed,
+            "searchWeb" => Action::SearchWeb,
+            "openCWD" => Action::OpenCwd,
+            "exportBuffer" => Action::ExportBuffer,
             _ => return None,
         })
     }
@@ -465,7 +614,11 @@ impl Action {
             Action::ToggleSplitOrientation => "Turn the split: side by side or one above the other".into(),
             Action::MovePaneToNewTab => "Move the pane to a tab of its own".into(),
             Action::MovePaneToTab(i) => format!("Move the pane to tab {}", i + 1),
-            Action::MovePaneToAnotherTab => "Move the pane to another tab".into(),
+            Action::MovePaneToAnotherTab => "Move the pane to another tab or window".into(),
+            Action::MovePaneToWindow(window, u32::MAX) => format!("Move the pane to window {window}"),
+            Action::MovePaneToWindow(window, tab) => format!("Move the pane to tab {} of window {window}", tab + 1),
+            Action::MovePaneToNewWindow => "Move the pane to a new window".into(),
+            Action::MoveTabToNewWindow => "Move the tab to a new window".into(),
             Action::ShowSuggestions => "Suggestions: commands run here before, and texts to type".into(),
             Action::ToggleMarkMode => "Mark mode: select text with the keyboard".into(),
             Action::MoveTab(true) => "Move the tab to the right".into(),
@@ -517,6 +670,28 @@ impl Action {
             Action::SelectNextOutput => "Select the next command's output".into(),
             Action::AdjustFontSize(d) if *d >= 0 => "Increase font size".into(),
             Action::AdjustFontSize(_) => "Decrease font size".into(),
+            Action::AdjustOpacity(amount, true) if *amount < 0 => format!("More see-through: the pane's opacity {amount}"),
+            Action::AdjustOpacity(amount, true) => format!("More solid: the pane's opacity +{amount}"),
+            Action::AdjustOpacity(amount, false) => format!("The pane's opacity to {amount}"),
+            Action::CloseOtherPanes => "Close the other panes of the tab".into(),
+            Action::Quit => "Quit: close every window".into(),
+            Action::TabSearch => "Search the tabs".into(),
+            Action::SetFocusMode(true) => "Focus mode on".into(),
+            Action::SetFocusMode(false) => "Focus mode off".into(),
+            Action::SetFullscreen(true) => "Full screen on".into(),
+            Action::SetFullscreen(false) => "Full screen off".into(),
+            Action::SetMaximized(true) => "Maximise the window".into(),
+            Action::SetMaximized(false) => "Restore the window from maximised".into(),
+            Action::ToggleReadOnly => "Read-only: let nothing typed reach the pane, or let it again".into(),
+            Action::RestartConnection => "Restart the pane: start its profile anew".into(),
+            Action::RestoreLastClosed => "Reopen the tab or pane closed last".into(),
+            Action::SearchWeb => "Search the web for the selected text".into(),
+            Action::OpenCwd => "Open the pane's folder in the file manager".into(),
+            Action::ExportBuffer => "Save the pane's text to a file".into(),
+            Action::ChooseColorScheme => "Colour scheme of the pane…".into(),
+            Action::SetColorScheme(u16::MAX) => "The profile's own colour scheme".into(),
+            Action::SetColorScheme(index) => format!("Colour scheme {}", index + 1),
+            Action::Launch(index) => format!("Action {} of the settings", index + 1),
             Action::ResetFontSize => "Reset font size".into(),
         }
     }
@@ -581,6 +756,16 @@ impl Action {
             Action::AdjustFontSize(1),
             Action::AdjustFontSize(-1),
             Action::ResetFontSize,
+            Action::AdjustOpacity(-10, true),
+            Action::AdjustOpacity(10, true),
+            Action::TabSearch,
+            Action::RestoreLastClosed,
+            Action::ToggleReadOnly,
+            Action::RestartConnection,
+            Action::ChooseColorScheme,
+            Action::SearchWeb,
+            Action::OpenCwd,
+            Action::ExportBuffer,
             Action::OpenSettings,
             Action::OpenSettingsFile,
         ]);
@@ -592,7 +777,7 @@ impl Action {
         for side in [Side::Left, Side::Right, Side::Up, Side::Down] {
             actions.push(Action::SwapPane(side));
         }
-        actions.extend([Action::ToggleSplitOrientation, Action::MovePaneToNewTab, Action::MovePaneToAnotherTab, Action::MoveTab(false), Action::MoveTab(true), Action::CloseOtherTabs, Action::CloseTabsAfter]);
+        actions.extend([Action::ToggleSplitOrientation, Action::MovePaneToNewTab, Action::MovePaneToAnotherTab, Action::MovePaneToNewWindow, Action::MoveTabToNewWindow, Action::MoveTab(false), Action::MoveTab(true), Action::CloseOtherTabs, Action::CloseTabsAfter, Action::CloseOtherPanes, Action::Quit]);
         actions
     }
 }
@@ -748,7 +933,7 @@ impl KeyChord {
 
 /// Which key does what.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeyBindings(Vec<(KeyChord, Action)>, Vec<Snippet>);
+pub struct KeyBindings(Vec<(KeyChord, Action)>, Vec<Snippet>, Vec<Launch>);
 
 /// A text the user wrote down to have typed (Windows Terminal's `sendInput` action).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -850,7 +1035,7 @@ impl Default for KeyBindings {
                 (chord, action)
             })
             .collect();
-        KeyBindings(bindings, Vec::new())
+        KeyBindings(bindings, Vec::new(), Vec::new())
     }
 }
 
@@ -883,8 +1068,77 @@ impl KeyBindings {
         &self.1
     }
 
-    /// The place of the text `input` among the snippets, adding it if it is new. `None` when
-    /// there are more texts than places.
+    /// The actions the settings wrote with words of their own, in the order they were found:
+    /// [`Action::Launch`] names one by its place here.
+    pub fn launches(&self) -> &[Launch] {
+        &self.2
+    }
+
+    /// The place of `what` among the launches, adding it if it is new.
+    fn launch(&mut self, what: Launched, name: Option<&str>) -> Option<Action> {
+        let shown = || match &what {
+            Launched::Startup(_) => "Open tabs as the settings say".to_string(),
+            Launched::SearchWeb(url) => format!("Search the web: {url}"),
+            // Not "Colour scheme of the pane: …", which would answer for the list of schemes.
+            Launched::ColorScheme(scheme) => format!("{scheme}: the colour scheme for the pane"),
+            Launched::ExportBuffer(path) => format!("Save the pane's text to {path}"),
+        };
+        let at = match self.2.iter().position(|launch| launch.what == what) {
+            Some(at) => at,
+            None => {
+                self.2.push(Launch { name: name.map_or_else(shown, str::to_string), what });
+                self.2.len() - 1
+            }
+        };
+        if let Some(name) = name {
+            self.2[at].name = name.to_string();
+        }
+        u16::try_from(at).ok().map(Action::Launch)
+    }
+
+    /// The action an entry's `command` asks for, for the commands that carry words of their own
+    /// and so need a place in [`launches`](Self::launches) (or among the snippets): `None` for
+    /// every other command, which [`Action::from_command`] reads. `Some(Err)` says what is wrong.
+    fn command_with_words(&mut self, command: &Value, name: Option<&str>) -> Option<Result<Action, String>> {
+        let action = command.get("action").and_then(Value::as_str)?;
+        let text = |key: &str| command.get(key).and_then(Value::as_str).filter(|text| !text.trim().is_empty());
+        let start = || Start {
+            profile: text("profile").map(str::to_string),
+            directory: text("startingDirectory").map(std::path::PathBuf::from),
+            title: text("tabTitle").map(str::to_string),
+            command: text("commandline").and_then(|line| shell_words::split(line).ok()).unwrap_or_default(),
+        };
+        let launched = match action {
+            "sendInput" => {
+                return Some(match text("input") {
+                    Some(input) => self.snippet(input, name).map(Action::SendInput).ok_or_else(|| "there are too many texts to type".to_string()),
+                    None => Err("a \"sendInput\" action needs an \"input\": the text to type".to_string()),
+                });
+            }
+            "newTab" | "splitPane" if start() != Start::default() => {
+                let down = matches!(text("split"), Some("down" | "horizontal"));
+                Launched::Startup(vec![if action == "newTab" { StartupAction::NewTab(start()) } else { StartupAction::SplitPane { down, start: start() } }])
+            }
+            "wt" => {
+                let line = text("commandline")?;
+                // The program's own name may come first, as it does on Windows.
+                let line = ["wt.exe ", "wt "].iter().find_map(|program| line.strip_prefix(program)).unwrap_or(line);
+                match startup::parse(line) {
+                    Ok(actions) => Launched::Startup(actions),
+                    Err(err) => return Some(Err(format!("the \"wt\" command line is not used: {err}"))),
+                }
+            }
+            "searchWeb" => Launched::SearchWeb(text("queryUrl")?.to_string()),
+            "setColorScheme" => match text("colorScheme") {
+                Some(scheme) => Launched::ColorScheme(scheme.to_string()),
+                None => return Some(Err("a \"setColorScheme\" action needs a \"colorScheme\"".to_string())),
+            },
+            "exportBuffer" => Launched::ExportBuffer(text("path")?.to_string()),
+            _ => return None,
+        };
+        self.launch(launched, name).map(Ok)
+    }
+
     fn snippet(&mut self, input: &str, name: Option<&str>) -> Option<u16> {
         // What it is called when it has no name: the text, with what cannot be seen spelled out.
         let shown = || {
@@ -907,25 +1161,45 @@ impl KeyBindings {
 
     /// Apply the `keybindings` and `actions` sections of a settings file on top of these.
     /// Returns a warning for each entry that could not be used.
+    ///
+    /// Both of Windows Terminal's ways are read: an entry with `keys` and a `command` (or the
+    /// `id` of one of its own actions), and the newer one, where `actions` gives commands ids of
+    /// the user's own (`"User.gitStatus"`) and `keybindings` binds keys to those ids.
     pub fn apply(&mut self, keybindings: &[Value], actions: &[Value]) -> Vec<String> {
         let mut warnings = Vec::new();
-        for entry in keybindings.iter().chain(actions) {
-            // A text to type is an action of the user's own making: it is known from here on,
-            // for the command palette, whether or not a key is given to it.
-            let typed = entry.get("command").filter(|command| command.get("action").and_then(Value::as_str) == Some("sendInput"));
-            let typed = match typed {
-                Some(command) => match command.get("input").and_then(Value::as_str).filter(|input| !input.is_empty()) {
-                    Some(input) => match self.snippet(input, entry.get("name").and_then(Value::as_str)) {
-                        Some(index) => Some(Action::SendInput(index)),
-                        None => continue,
-                    },
-                    None => {
-                        warnings.push("a \"sendInput\" action needs an \"input\": the text to type".to_string());
-                        continue;
-                    }
-                },
+        let entries: Vec<&Value> = keybindings.iter().chain(actions).collect();
+        // What each entry's command is: texts to type and actions with words of their own are
+        // known from here on, for the command palette, whether or not a key is given to them.
+        let mut commands: Vec<Option<Option<Action>>> = Vec::with_capacity(entries.len());
+        // Whether what is wrong with an entry's command has been said already.
+        let mut said: Vec<bool> = Vec::with_capacity(entries.len());
+        let mut own: Vec<(String, Action)> = Vec::new();
+        for entry in &entries {
+            let name = entry.get("name").and_then(Value::as_str);
+            let command = entry.get("command").filter(|command| !command.is_null() && command.as_str() != Some("unbound"));
+            let mut told = false;
+            let known = match command {
                 None => None,
+                Some(command) => match self.command_with_words(command, name) {
+                    Some(Ok(action)) => Some(Some(action)),
+                    Some(Err(warning)) => {
+                        warnings.push(warning);
+                        told = true;
+                        Some(None)
+                    }
+                    None => Some(Action::from_command(command)),
+                },
             };
+            if let (Some(Some(action)), Some(Value::String(id))) = (&known, entry.get("id"))
+                && !id.starts_with("Terminal.")
+            {
+                own.retain(|(had, _)| had != id);
+                own.push((id.clone(), *action));
+            }
+            commands.push(known);
+            said.push(told);
+        }
+        for ((entry, known), told) in entries.iter().zip(commands).zip(said) {
             // `keys` is a string, or a list holding one string. Entries without keys only name
             // an action (for the palette) and bind nothing.
             let keys = match entry.get("keys") {
@@ -940,23 +1214,24 @@ impl KeyBindings {
                 warnings.push(format!("the key \"{keys}\" is not one smarterterm can bind"));
                 continue;
             };
-            let action = match (entry.get("id"), entry.get("command")) {
-                _ if typed.is_some() => typed,
+            let action = match (entry.get("id"), entry.get("command"), known) {
+                // A command that was read: what it is.
+                (_, _, Some(Some(action))) => Some(action),
                 // `"id": null` and `"command": "unbound"` free the key.
-                (Some(Value::Null), _) | (_, Some(Value::Null)) => None,
-                (_, Some(Value::String(c))) if c == "unbound" => None,
-                (Some(Value::String(id)), _) => match Action::from_id(id) {
+                (Some(Value::Null), _, _) | (_, Some(Value::Null), _) => None,
+                (_, Some(Value::String(c)), _) if c == "unbound" => None,
+                // A command that could not be used, said already or now.
+                (_, Some(command), Some(None)) => {
+                    if !told {
+                        warnings.push(format!("\"{keys}\" is bound to {command}, which smarterterm does not have"));
+                    }
+                    continue;
+                }
+                (Some(Value::String(id)), _, _) => match own.iter().find(|(had, _)| had == id).map(|(_, action)| *action).or_else(|| Action::from_id(id)) {
                     Some(action) => Some(action),
                     // Windows Terminal has many actions smarterterm lacks; say so once per key.
                     None => {
                         warnings.push(format!("\"{keys}\" is bound to \"{id}\", which smarterterm does not have"));
-                        continue;
-                    }
-                },
-                (_, Some(command)) => match Action::from_command(command) {
-                    Some(action) => Some(action),
-                    None => {
-                        warnings.push(format!("\"{keys}\" is bound to {command}, which smarterterm does not have"));
                         continue;
                     }
                 },
@@ -972,6 +1247,44 @@ impl KeyBindings {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn actions_with_words_of_their_own_and_ids_of_the_users_own() {
+        let mut keys = KeyBindings::default();
+        let warnings = keys.apply(
+            &[json!({ "id": "User.status", "keys": "ctrl+alt+s" }), json!({ "id": "User.zsh", "keys": "ctrl+alt+z" }), json!({ "id": "User.nothing", "keys": "ctrl+alt+n" })],
+            &[
+                json!({ "id": "User.status", "command": { "action": "sendInput", "input": "git status\r" }, "name": "Git status" }),
+                json!({ "id": "User.zsh", "command": { "action": "newTab", "profile": "Zsh", "startingDirectory": "/tmp", "tabTitle": "z" } }),
+                json!({ "command": { "action": "wt", "commandline": "wt new-tab -p Bash ; split-pane -H htop" }, "keys": "ctrl+alt+w", "name": "Work" }),
+                json!({ "command": { "action": "searchWeb", "queryUrl": "https://example.org/?q=%s" }, "keys": "ctrl+alt+q" }),
+                json!({ "command": { "action": "setColorScheme", "colorScheme": "Campbell" }, "keys": "ctrl+alt+c" }),
+                json!({ "command": { "action": "exportBuffer", "path": "~/out.txt" } }),
+                json!({ "command": { "action": "searchWeb" }, "keys": "ctrl+alt+b" }),
+                json!({ "command": { "action": "newTab", "index": 1 }, "keys": "ctrl+alt+i" }),
+                json!({ "command": { "action": "wt", "commandline": "new-tab \"unclosed" }, "keys": "ctrl+alt+x" }),
+                json!({ "command": { "action": "setColorScheme" } }),
+            ],
+        );
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        assert!(warnings[0].contains("\"wt\" command line is not used") && warnings[1].contains("needs a \"colorScheme\"") && warnings[2].contains("\"User.nothing\""));
+        assert_eq!(keys.action_for(&chord("ctrl+alt+s")), Some(Action::SendInput(0)));
+        assert_eq!(keys.snippets()[0].name, "Git status");
+        let launch = |chord_text: &str| match keys.action_for(&chord(chord_text)) {
+            Some(Action::Launch(index)) => keys.launches()[usize::from(index)].clone(),
+            other => panic!("{chord_text}: {other:?}"),
+        };
+        let zsh = Start { profile: Some("Zsh".into()), directory: Some("/tmp".into()), title: Some("z".into()), command: Vec::new() };
+        assert_eq!(launch("ctrl+alt+z").what, Launched::Startup(vec![StartupAction::NewTab(zsh)]));
+        let work = launch("ctrl+alt+w");
+        assert!(work.name == "Work" && matches!(&work.what, Launched::Startup(actions) if actions.len() == 2));
+        assert_eq!(launch("ctrl+alt+q").what, Launched::SearchWeb("https://example.org/?q=%s".into()));
+        assert_eq!(launch("ctrl+alt+c").what, Launched::ColorScheme("Campbell".into()));
+        assert!(keys.launches().iter().any(|launch| launch.what == Launched::ExportBuffer("~/out.txt".into())));
+        assert_eq!(keys.action_for(&chord("ctrl+alt+b")), Some(Action::SearchWeb));
+        assert_eq!(keys.action_for(&chord("ctrl+alt+i")), Some(Action::NewTab(Some(1))));
+        assert_eq!(keys.action_for(&chord("ctrl+alt+x")), None);
+    }
 
     fn chord(text: &str) -> KeyChord {
         KeyChord::parse(text).unwrap()
@@ -1159,7 +1472,33 @@ mod tests {
         }
         assert_eq!(Action::from_command(&json!({ "action": "swapPane", "direction": "up" })), Some(Action::SwapPane(Side::Up)));
         assert_eq!(Action::from_command(&json!({ "action": "movePane", "index": 2 })), Some(Action::MovePaneToTab(2)));
+        assert_eq!(Action::from_command(&json!({ "action": "adjustOpacity", "opacity": -15 })), Some(Action::AdjustOpacity(-15, true)));
+        assert_eq!(Action::from_command(&json!({ "action": "adjustOpacity", "opacity": 70, "relative": false })), Some(Action::AdjustOpacity(70, false)));
+        assert_eq!(Action::from_command(&json!({ "action": "adjustOpacity", "opacity": -5, "relative": false })), None);
+        assert_eq!(Action::from_command(&json!({ "action": "adjustOpacity", "opacity": 300 })), None);
+        assert_eq!(Action::from_command(&json!({ "action": "setFullScreen", "isFullScreen": false })), Some(Action::SetFullscreen(false)));
+        assert_eq!(Action::from_command(&json!({ "action": "setMaximized" })), Some(Action::SetMaximized(true)));
+        assert_eq!(Action::from_command(&json!({ "action": "setFocusMode", "isFocusMode": false })), Some(Action::SetFocusMode(false)));
+        for action in [Action::AdjustOpacity(-10, true), Action::AdjustOpacity(25, true), Action::AdjustOpacity(0, false), Action::AdjustOpacity(100, false),
+            Action::SetFocusMode(true), Action::SetFocusMode(false), Action::SetFullscreen(true), Action::SetFullscreen(false),
+            Action::SetMaximized(true), Action::SetMaximized(false), Action::CloseOtherPanes, Action::Quit, Action::TabSearch,
+            Action::ToggleReadOnly, Action::RestartConnection, Action::RestoreLastClosed] {
+            assert_eq!(Action::from_id(&action.id()), Some(action), "{}", action.id());
+        }
+        for action in [Action::SearchWeb, Action::OpenCwd, Action::ExportBuffer, Action::ChooseColorScheme, Action::SetColorScheme(3), Action::SetColorScheme(u16::MAX), Action::Launch(2)] {
+            assert_eq!(Action::from_id(&action.id()), Some(action), "{}", action.id());
+        }
+                for name in ["closeOtherPanes", "quit", "tabSearch", "toggleReadOnlyMode", "restartConnection", "restoreLastClosed"] {
+            assert!(Action::from_command(&json!(name)).is_some(), "{name}");
+        }
         assert_eq!(Action::from_command(&json!({ "action": "movePane" })), Some(Action::MovePaneToNewTab));
+        assert_eq!(Action::from_command(&json!({ "action": "movePane", "window": "new" })), Some(Action::MovePaneToNewWindow));
+        assert_eq!(Action::from_command(&json!({ "action": "movePane", "window": 3, "index": 1 })), Some(Action::MovePaneToWindow(3, 1)));
+        assert_eq!(Action::from_command(&json!({ "action": "movePane", "window": "2" })), Some(Action::MovePaneToWindow(2, u32::MAX)));
+        assert_eq!(Action::from_command(&json!({ "action": "moveTab", "window": "new" })), Some(Action::MoveTabToNewWindow));
+        for action in [Action::MovePaneToWindow(2, 0), Action::MovePaneToWindow(7, u32::MAX), Action::MovePaneToNewWindow, Action::MoveTabToNewWindow] {
+            assert_eq!(Action::from_id(&action.id()), Some(action), "{}", action.id());
+        }
         assert_eq!(Action::from_command(&json!("movePaneToNewTab")), Some(Action::MovePaneToNewTab));
         assert_eq!(Action::from_command(&json!({ "action": "moveTab", "direction": "backward" })), Some(Action::MoveTab(false)));
         assert_eq!(Action::from_command(&json!({ "action": "moveTab", "direction": "forward" })), Some(Action::MoveTab(true)));

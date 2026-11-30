@@ -18,13 +18,16 @@ pub mod startup;
 
 use std::path::{Path, PathBuf};
 
-pub use actions::{Action, KeyBindings, KeyChord, Side, Snippet};
+pub use actions::{Action, KeyBindings, KeyChord, Launch, Launched, Side, Snippet};
 pub use agent::{AgentSettings, Delegation, KNOWN_AGENTS, KnownAgent, PanePosition, ResolvedAgent, TaskContext};
 pub use newtab::NewTabEntry;
 pub use secrets::{HIDDEN, hide_secrets};
 pub use ssh::{SSH_SOURCE, SshConfig, SshHost};
 
 use serde::Deserialize;
+
+/// Where "Search the web" looks the selection up unless the settings say otherwise.
+pub const DEFAULT_SEARCH_URL: &str = "https://duckduckgo.com/?q=%22%s%22";
 
 /// The scheme used when a profile names none, as in Windows Terminal.
 pub const DEFAULT_SCHEME: &str = "Monokai";
@@ -602,6 +605,9 @@ pub struct Settings {
     /// `quakeHideOnFocusLoss` (our own setting): the quake window goes out of view when
     /// another window gets the keyboard. Off unless turned on.
     pub quake_hide_on_focus_loss: bool,
+    /// `searchWebDefaultQueryUrl`: where "Search the web" looks the selection up, `%s` standing
+    /// for the text. DuckDuckGo unless set (Windows Terminal's is Bing).
+    pub search_web_url: String,
     /// `launchMode`: how a window opens, as in Windows Terminal.
     pub launch_mode: LaunchMode,
     /// `newTabMenu`: what the new-tab menu shows, in its order. Without the setting, every
@@ -651,6 +657,7 @@ struct RawSettings {
     launch_mode: Option<serde_json::Value>,
     quake_height_percent: Option<serde_json::Value>,
     quake_hide_on_focus_loss: Option<bool>,
+    search_web_default_query_url: Option<String>,
     startup_actions: Option<String>,
     copy_formatting: Option<serde_json::Value>,
     tab_switcher_mode: Option<serde_json::Value>,
@@ -1508,11 +1515,19 @@ impl Settings {
             },
         };
         let quake_hide_on_focus_loss = raw.quake_hide_on_focus_loss.unwrap_or(false);
+        let search_web_url = match raw.search_web_default_query_url {
+            Some(url) if url.contains("%s") && (url.starts_with("https://") || url.starts_with("http://")) => url,
+            Some(url) => {
+                warnings.push(format!("\"searchWebDefaultQueryUrl\": \"{url}\" is not used: it has to be a web address with %s for the text"));
+                DEFAULT_SEARCH_URL.to_string()
+            }
+            None => DEFAULT_SEARCH_URL.to_string(),
+        };
         let initial_size = (cols.is_some() || rows.is_some()).then(|| (cols.unwrap_or(DEFAULT_INITIAL_SIZE.0), rows.unwrap_or(DEFAULT_INITIAL_SIZE.1)));
         let restore_layout = restore_layout || keep_running;
 
         let restore_scrollback = raw.restore_scrollback.unwrap_or(true);
-        Settings { profiles, hidden_profiles, default_profile, schemes, key_bindings, agent, restore_layout, restore_scrollback, keep_running, tmux_control_mode, tabs_in_titlebar, launch_mode, tab_switcher_mode, new_tab_menu, initial_size, copy_formatting, startup_actions, quake_height_percent, quake_hide_on_focus_loss, warnings, unparsed, file: None }
+        Settings { profiles, hidden_profiles, default_profile, schemes, key_bindings, agent, restore_layout, restore_scrollback, keep_running, tmux_control_mode, tabs_in_titlebar, launch_mode, tab_switcher_mode, new_tab_menu, initial_size, copy_formatting, startup_actions, quake_height_percent, quake_hide_on_focus_loss, search_web_url, warnings, unparsed, file: None }
     }
 
     /// Whether any profile lets what is behind the window show through its panes (`opacity`
@@ -2051,6 +2066,10 @@ mod tests {
         assert!(!parse("").keep_running);
         assert!(parse("").tmux_control_mode && !parse(r#"{ "tmuxControlMode": false }"#).tmux_control_mode);
         assert!(!parse("").tabs_in_titlebar && parse(r#"{ "showTabsInTitlebar": true }"#).tabs_in_titlebar);
+        assert_eq!(parse("").search_web_url, DEFAULT_SEARCH_URL);
+        assert_eq!(parse(r#"{ "searchWebDefaultQueryUrl": "https://example.org/s?q=%s" }"#).search_web_url, "https://example.org/s?q=%s");
+        let wrong = parse(r#"{ "searchWebDefaultQueryUrl": "file:///etc/%s" }"#);
+        assert!(wrong.search_web_url == DEFAULT_SEARCH_URL && wrong.warnings.len() == 1);
         let switcher = |text: &str| parse(text).tab_switcher_mode;
         assert!(switcher("") == TabSwitcherMode::Disabled && switcher(r#"{ "tabSwitcherMode": "mru" }"#) == TabSwitcherMode::Mru && switcher(r#"{ "tabSwitcherMode": true }"#) == TabSwitcherMode::Mru);
         assert!(switcher(r#"{ "tabSwitcherMode": "disabled" }"#) == TabSwitcherMode::Disabled && switcher(r#"{ "tabSwitcherMode": false }"#) == TabSwitcherMode::Disabled);

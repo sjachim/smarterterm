@@ -25,9 +25,10 @@ cargo build --release -p stctl -p st-session -p stlocal && tools/build-wta.sh --
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 256 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 283 checks
 tools/ssh-trial.sh                       # sessions on a host over real OpenSSH, against a private sshd on this machine
 tools/a11y-check.sh                      # what a screen reader reads, on a private display and bus
+tools/secret-service-check.sh            # the helper reads a provider's key from a private keyring
 tools/wayland-check.sh                   # what only Wayland shows (the quake window coming forward, a see-through pane), under a private headless GNOME Shell
 ```
 
@@ -56,14 +57,21 @@ Keys are Windows Terminal's defaults, and can be changed in the settings file:
 | (no key) | Focus mode: the title bar and the tabs out of the way (`Terminal.ToggleFocusMode`, "Focus Mode" in the menu and the palette) |
 | (no key) | Zoom the pane: it fills the tab, the other panes out of view until asked again or until you split, close or move among them (`Terminal.TogglePaneZoom`) |
 | (no key) | Move the pane to a tab of its own, its program running on (`Terminal.MovePaneToNewTab`) |
-| (no key) | Move the pane to another tab, chosen from a list: it joins that tab beside the pane that was active there, and its own tab closes if it was alone in it (`Terminal.MovePaneToAnotherTab`). A key can name the tab outright, as in Windows Terminal: `{ "command": { "action": "movePane", "index": 0 }, "keys": "ctrl+alt+m" }` for the first tab |
+| (no key) | Move the pane to another tab or window, chosen from a list: it joins that tab beside the pane that was active there, and its own tab closes if it was alone in it, its window with its last tab (`Terminal.MovePaneToAnotherTab`). A key can name the tab outright, as in Windows Terminal: `{ "command": { "action": "movePane", "index": 0 }, "keys": "ctrl+alt+m" }` for the first tab, `"window": 2` for another window (the ids `stctl list-windows` gives), `"window": "new"` for a window of its own |
+| (no key) | Move the pane, or the tab, to a new window of its own (`Terminal.MovePaneToNewWindow`, `Terminal.MoveTabToNewWindow`, Windows Terminal's `moveTab` with `"window": "new"`). A tab can also be dragged from the row of tabs to another window's, or out of every window to get one of its own |
 | (no key) | Swap the pane with the one on a side (`Terminal.SwapPaneLeft` … `Down`), turn a split from side by side to one above the other and back (`Terminal.ToggleSplitOrientation`) |
 | (no key) | Move the tab left or right (`Terminal.MoveTabBackward`, `Terminal.MoveTabForward`), close the other tabs or the tabs to the right (`Terminal.CloseOtherTabs`, `Terminal.CloseTabsAfter`) |
 | (no key) | Broadcast input: what you type or paste in one pane of the tab goes to all its panes, each marked "Broadcast" (`Terminal.ToggleBroadcastInput`) |
 | Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste (also Ctrl+Insert / Shift+Insert) |
 | Ctrl+Shift+A / Ctrl+Shift+K | Select everything / clear the screen and the history |
 | Ctrl+Shift+M | Mark mode: select with the keyboard. A mark starts at the cursor; arrows, Home, End, Page Up and Page Down move it (Ctrl+Home and Ctrl+End to the start and end of everything), with Shift they stretch the selection, Ctrl+A takes everything. Enter or Ctrl+C copies and leaves, Escape leaves, typing leaves and types |
-| Ctrl+Plus / Ctrl+Minus / Ctrl+0 | Font size up / down / reset |
+| Ctrl+Plus / Ctrl+Minus / Ctrl+0 | Font size up / down / reset (also Ctrl and the wheel) |
+| Ctrl+Shift and the wheel | The pane's opacity up or down by 5 (also "More see-through" and "More solid" in the palette, and Windows Terminal's `{ "action": "adjustOpacity", "opacity": -10 }`, relative unless `"relative": false`) |
+| (no key) | Close the other panes of the tab (`Terminal.CloseOtherPanes`); reopen the tab or pane closed last, with its profiles, folders, name and colour, a pane in a tab of its own (`Terminal.RestoreLastClosed`, the last ten are kept) |
+| (no key) | Read-only: nothing typed, pasted or dropped reaches the pane's program, a "Read-only" pill says so (`Terminal.ToggleReadOnlyMode`); restart the pane: its profile started anew in its place (`Terminal.RestartConnection`) |
+| (no key) | Search the tabs by name (`Terminal.TabSearch`); quit, closing every window (`Terminal.Quit`) |
+| (no key) | Search the web for the selected text (`Terminal.SearchWeb`; `"searchWebDefaultQueryUrl"` says where, `%s` for the text, DuckDuckGo unless set); open the pane's folder in the file manager (`Terminal.OpenCWD`); save the pane's text, history included, to a file (`Terminal.ExportBuffer`, or `{ "action": "exportBuffer", "path": "~/pane.txt" }` without asking) |
+| (no key) | A colour scheme for the pane alone, chosen from a list ("Colour scheme of the pane…"), or named: `{ "action": "setColorScheme", "colorScheme": "Campbell" }` |
 | Shift+PageUp/PageDown, Ctrl+Shift+Home/End | Scroll the history |
 | Ctrl+Shift+F | Find in the screen and history: Enter goes to the previous match, Shift+Enter to the next; `Aa` matches case, `.*` reads a regular expression |
 | Ctrl+Shift+Z / Ctrl+Shift+X | Scroll to the previous / next prompt (needs shell integration) |
@@ -197,6 +205,31 @@ cloud agents: Ctrl+Alt+., the card, Enter, the command runs.
 ![Gemma on the local GPU suggesting the fix for a mistyped command](docs/screenshots/local-model-fix.png)
 
 ![Gemma asking before it runs git to answer a question about the code](docs/screenshots/local-model-tools.png)
+
+### An endpoint and key of your own
+
+Copilot and OpenCode can use an OpenAI-compatible endpoint of your own instead of their
+provider's, as upstream's "bring your own key" does: the helper reads `"customModelProviders"`
+from the settings file, and a model of one of them is named `custom:PROVIDER:MODEL`.
+
+```json
+"customModelProviders": [
+    { "id": "openrouter", "apiContract": "openai-compatible", "baseUrl": "https://openrouter.ai/api/v1",
+      "models": [ { "id": "qwen/qwen3.5-9b" } ], "apiKeyCredential": "openrouter-key" }
+]
+```
+
+The key is not written in the file. It is read from the desktop's keyring (GNOME Keyring or
+KWallet, through the Secret Service), as Windows reads Credential Manager, from the secret whose
+`service` is `IntelligentTerminal.LocalModelProvider` and whose `account` is the provider's
+`apiKeyCredential`. Store it once:
+
+```bash
+secret-tool store --label='smarterterm: OpenRouter key' service IntelligentTerminal.LocalModelProvider account openrouter-key
+```
+
+(`secret-tool` is in the package `libsecret-tools`.) A locked keyring is unlocked first, which
+may have the desktop ask for its password.
 
 Ctrl+Shift+/ switches the agent pane to a list of the agent's sessions, newest first, with a
 search (`/`); Esc goes back to the chat. Enter on a session resumes it in a new tab. A session
@@ -657,7 +690,7 @@ and `backgroundImageStretchMode` (`"uniformToFill"`, the default, `"uniform"`, `
 `opacity` (see below),
 `unfocusedAppearance` (see below),
 and for a profile that is an SSH host `tmuxSession` and `hostSessions`; `taskContextEnabled`, `copyFormatting`,
-`launchMode`, `initialCols`, `initialRows`, `startupActions`, `tabSwitcherMode`, `newTabMenu`, `quakeHeightPercent`,
+`launchMode`, `initialCols`, `initialRows`, `startupActions`, `tabSwitcherMode`, `newTabMenu`, `searchWebDefaultQueryUrl`, `quakeHeightPercent`,
 `quakeHideOnFocusLoss`;
 `schemes`; and
 `keybindings` / `actions`, for example `{ "keys": "ctrl+t", "id": "Terminal.OpenNewTab" }`
@@ -747,6 +780,18 @@ so. Other commands of Windows Terminal's (`move-focus`, `swap-pane`, `new-window
 a line with one of them is refused, on the command line with the usage, in the settings with a
 notice.
 
+Windows Terminal's actions that open tabs with words of their own work too: `newTab` and
+`splitPane` with `profile`, `startingDirectory`, `tabTitle` or `commandline`, and `wt` with a
+whole command line in the language above (`{ "action": "wt", "commandline": "new-tab -p Zsh ;
+split-pane -H htop" }`; a split before anything was opened splits the active pane). So does the
+newer way of writing actions, where `"actions"` gives each command an id of your own and
+`"keybindings"` binds keys to those ids:
+
+```json
+"actions": [ { "id": "User.gitStatus", "command": { "action": "sendInput", "input": "git status\r" }, "name": "Git status" } ],
+"keybindings": [ { "id": "User.gitStatus", "keys": "ctrl+alt+g" } ]
+```
+
 A text you want typed for you is an action of your own, Windows Terminal's `sendInput`:
 
 ```json
@@ -821,11 +866,10 @@ Mouse in a terminal:
 
 Still missing, compared with Intelligent Terminal and the Windows Terminal it is built on:
 
-- An agent's own endpoint and key for Copilot and OpenCode (the helper's credential store is not
-  ported; a model on this machine works without one), and Copilot itself untried.
+- Copilot signed in (untried: no account here); a settings-window page for an endpoint and key of
+  your own (the settings file and `secret-tool` do it).
 - Windows: always on top, a quake window pinned to the top edge (a compositor's doing on Wayland).
-- Panes and tabs: moving a pane into another window.
-- Appearance: the blur of `useAcrylic` (the opacity works), changing the opacity with a key, shaders.
+- Appearance: the blur of `useAcrylic` (the opacity works), shaders.
 
 Not affiliated with or endorsed by Microsoft.
 

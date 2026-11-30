@@ -3,6 +3,49 @@
 What happened while Szymon was away. Newest run first. Each entry says what was done, how it was
 verified, what failed or is unverified, and what needs him.
 
+## 2026-11-30 (night): the rest of the parity list
+
+You said: carry on overnight, don't waste time. Work goes on from where the evening left off.
+
+**What needs you:**
+- Install the newest package (`target/deb/`, highest version) and restart smarterterm. You are on
+  0.1.1; nothing from the evening or the night has been tried on your desktop.
+- `docs/OPEN-QUESTIONS.md` has the choices taken for you, newest first.
+
+**Done in the evening (already reported in the chat):** RTF copy, fragments, a tab's own colour,
+the list of tabs on Ctrl+Tab (`tabSwitcherMode`, opt-in), `newTabMenu`, `unfocusedAppearance`
+(0.1.2); a pane moves into another existing tab (0.1.3); a profile's `opacity` (0.1.4).
+
+**Done tonight (0.1.5):**
+- Windows Terminal's actions that were still missing and fit here: the pane's opacity from the
+  palette and with Ctrl+Shift+wheel (Ctrl+wheel is now the font size, as in Windows Terminal and
+  GNOME Terminal), close the other panes, quit, search the tabs, set focus mode / full screen /
+  maximised, read-only panes, restart a pane, reopen the tab or pane closed last, search the web
+  for the selection, open the pane's folder, save the pane's text to a file, a colour scheme for
+  one pane (from a list), `wt` command lines and `newTab`/`splitPane` with a profile, folder,
+  title or command, and the newer settings format where keys are bound to ids of your own.
+- Windows: a pane moves to another window's tab or to a new window, a tab to a new window, and a
+  tab can be dragged between windows' tab rows or out of them.
+- The agent helper reads a custom model provider's API key from your keyring (GNOME Keyring,
+  through the Secret Service), where it used to stop at a `todo!()`. README, "An endpoint and key
+  of your own", says how to store one with `secret-tool`.
+
+**Checked (0.1.5, debug build):** 502 unit tests, clippy, `cargo deny`; the GUI smoke test 283 of
+283 (27 new checks: read-only, opacity, the wheel, closing other panes, reopening, restart, tab
+search, quit, the web search and folder through a stand-in opener that is checked first so that
+no real browser can start, exportBuffer, a pane's scheme, user ids, `wt`, panes and tabs into
+other windows); `tools/ssh-trial.sh` 23 of 23 against a private sshd; `tools/wayland-check.sh` 15
+of 15; `tools/a11y-check.sh` 18 of 18; the new `tools/secret-service-check.sh` (the helper reading
+a key back from a private GNOME Keyring).
+
+**Not done or not verified:**
+- Dragging a tab out of a window: written, but synthetic mouse drags on Xvfb never complete, so
+  only "Move the tab to a new window" (the same code once the drag ends) is checked.
+- The keyring read was checked against a private, unlocked GNOME Keyring; the path where your
+  keyring is locked and GNOME asks for its password, and a whole Copilot or OpenCode session on a
+  provider of your own, were not tried.
+- None of tonight's work has been seen on your desktop.
+
 ## 2026-11-29 (night): hosts in tmux every time, our own helper on a host, task context, quake mode, agent gaps
 
 You said: work on options 1, 2 and 3, quake mode, then the next items, until about 9:00.

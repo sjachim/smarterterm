@@ -511,6 +511,119 @@ st screenshot -o "$work/glass.png" >/dev/null
 check "and the other profiles' panes are not" is "$(convert "$work/glass.png" -depth 8 txt:- | grep -c ',12[78])')" 0
 check "back to one tab" is "$(count tabs)/$(count panes)" "1/1"
 
+# ---- read-only, opacity keys, closing the other panes, reopening, restarting, tab search ----
+pane=$(focused_pane)
+palette "read-only" 1
+x type "echo typed-while-read-only" key Return sleep 0.6
+check "a read-only pane lets nothing typed through, and says why" \
+    sh -c "[ $(pinfo "$pane" read_only) = True ] && [ $(lines_of "$pane" typed-while-read-only) = 0 ] && grep -q 'This pane is read-only' '$work/events.jsonl'"
+palette "read-only" 1
+x type "echo typed-again" key Return sleep 0.6
+check "and lets it through again when turned off" is "$(pinfo "$pane" read_only)/$(lines_of "$pane" typed-again)" "False/1"
+palette "more see-through" 1
+check "the pane's opacity is changed from the command palette (adjustOpacity)" is "$(pinfo "$pane" opacity)" 90
+x hold Control_L hold Shift_L click 400 300 4 release Shift_L release Control_L sleep 0.5
+check "and with Ctrl, Shift and the wheel" is "$(pinfo "$pane" opacity)" 95
+st screenshot -o "$work/dimmed.png" >/dev/null
+check "which the background shows" test "$(convert "$work/dimmed.png" -depth 8 txt:- | grep -c ',24[123])')" -gt 50000
+palette "more solid" 1
+check "back to solid, as far as it goes" is "$(pinfo "$pane" opacity)" 100
+cols=$(cols_of "$pane")
+x hold Control_L click 400 300 4 click 400 300 4 release Control_L sleep 0.8
+check "Ctrl and the wheel make the font larger" test "$(cols_of "$pane")" -lt "$cols"
+palette "reset font size" 0.8
+check "and it comes back to the profile's" is "$(cols_of "$pane")" "$cols"
+# Three panes, two of them closed at once; then opened again, the latest first.
+x type "cd /tmp" key Return sleep 0.3 key alt+shift+plus sleep 1.2 key alt+shift+minus sleep 1.2
+third=$(focused_pane)
+check "three panes" is "$(count panes)" 3
+palette "close the other panes" 1
+check "close the other panes leaves only the active one" is "$(count panes)/$(focused_pane)" "1/$third"
+palette "reopen" 1.5
+check "a closed pane is opened again, in a tab of its own, in its folder" is "$(count tabs)/$(pinfo "$(focused_pane)" cwd)" "2//tmp"
+x key ctrl+shift+w sleep 0.8
+palette "reopen" 1.5
+check "and so is a tab closed with its last pane" is "$(count tabs)/$(pinfo "$(focused_pane)" cwd)" "2//tmp"
+x key ctrl+shift+w sleep 0.8
+check "back to one tab and pane" is "$(count tabs)/$(count panes)" "1/1"
+# A pane started anew in its place.
+before=$(focused_pane)
+x type "echo before-restart" key Return sleep 0.4
+palette "restart the pane" 1.5
+after=$(focused_pane)
+check "restart starts the pane's profile anew in its place" \
+    sh -c "[ '$after' != '$before' ] && [ $(count panes) = 1 ] && [ $(lines_of "$after" before-restart) = 0 ]"
+# The tabs listed for one to be chosen.
+x key ctrl+shift+t sleep 1.2 key ctrl+alt+1 sleep 0.6
+palette "search the tabs" 1
+x key Down sleep 0.3 key Return sleep 0.6
+check "search the tabs lists them, the one in view chosen first" is "$(count tabs)/$(position)" "2/1"
+x key ctrl+shift+w sleep 0.8
+
+# ---- the web, the folder, the pane's text to a file, a pane's own scheme, wt, ids of one's own ----
+# A stand-in for the desktop's opener of web addresses and folders: it writes down what it was
+# given. Nothing is opened, and checked first, so that no real browser is ever started.
+mkdir -p "$home/.local/share/applications"
+printf '#!/bin/sh\nprintf "%%s\\n" "$1" >> "%s/opened.log"\n' "$work" > "$work/bin/fake-open"
+chmod +x "$work/bin/fake-open"
+printf '[Desktop Entry]\nType=Application\nName=Stand-in opener\nExec=%s/bin/fake-open %%u\nMimeType=x-scheme-handler/https;x-scheme-handler/http;inode/directory;\nNoDisplay=true\n' "$work" \
+    > "$home/.local/share/applications/st-fake-open.desktop"
+printf '[Default Applications]\nx-scheme-handler/https=st-fake-open.desktop\nx-scheme-handler/http=st-fake-open.desktop\ninode/directory=st-fake-open.desktop\n' > "$home/.config/mimeapps.list"
+opener() { HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" gio mime "$1" 2>/dev/null | head -1; }
+if [ "$(opener x-scheme-handler/https | grep -c st-fake-open)$(opener inode/directory | grep -c st-fake-open)" != 11 ]; then
+    echo "the stand-in opener is not the one the desktop would use; stopping before anything is opened" >&2; exit 1
+fi
+settings "\"actions\": [ { \"command\": { \"action\": \"exportBuffer\", \"path\": \"$work/exported.txt\" }, \"keys\": \"ctrl+alt+e\" }, { \"command\": { \"action\": \"setColorScheme\", \"colorScheme\": \"Campbell\" }, \"keys\": \"ctrl+alt+k\" }, { \"command\": { \"action\": \"wt\", \"commandline\": \"wt new-tab --title from-wt ; split-pane -H\" }, \"keys\": \"ctrl+alt+y\" }, { \"id\": \"User.hello\", \"command\": { \"action\": \"sendInput\", \"input\": \"echo hello-by-id\\r\" } } ], \"keybindings\": [ { \"id\": \"User.hello\", \"keys\": \"ctrl+alt+h\" } ],"
+sleep 1.5
+pane=$(focused_pane)
+x type "cd /tmp ; echo find-me-on-the-web" key Return sleep 0.5 key ctrl+shift+o sleep 0.4
+palette "search the web" 1.5
+check "search the web looks the selection up (searchWeb)" grep -qx 'https://duckduckgo.com/?q=%22find-me-on-the-web%22' "$work/opened.log"
+palette "open the pane's folder" 1.5
+check "the pane's folder is handed to the file manager (openCWD)" grep -qxE '(file://)?/tmp' "$work/opened.log"
+x key ctrl+alt+e sleep 0.8
+check "the pane's text goes to a file (exportBuffer)" grep -qx 'find-me-on-the-web' "$work/exported.txt"
+x key ctrl+alt+k sleep 0.8
+st screenshot -o "$work/scheme.png" >/dev/null
+check "a pane is given a colour scheme of its own (setColorScheme)" test "$(convert "$work/scheme.png" -depth 8 txt:- | grep -c '(12,12,12,255)')" -gt 100000
+palette "colour scheme of the pane" 1
+x type "profile's own" sleep 0.3 key Return sleep 0.8
+st screenshot -o "$work/scheme.png" >/dev/null
+check "and its profile's again, chosen from the list" test "$(convert "$work/scheme.png" -depth 8 txt:- | grep -c '(39,40,34,255)')" -gt 100000
+x key ctrl+alt+h sleep 0.6
+check "a key bound to an action by an id of one's own (the newer settings format)" is "$(lines_of "$pane" hello-by-id)" 1
+x key ctrl+alt+y sleep 2
+check "a wt command line opens what it says (wt)" is "$(count tabs)/$(tinfo title)/$(tab_panes | wc -w)" "2/from-wt/2"
+x key ctrl+shift+w sleep 0.8 key ctrl+shift+w sleep 0.8
+check "back to one tab" is "$(count tabs)/$(count panes)" "1/1"
+x type "cd" key Return sleep 0.3   # back to the home folder, which later checks start from
+rm -f "$home/.config/mimeapps.list"
+settings
+sleep 1.5
+
+# ---- panes and tabs into other windows ----
+win_of() { st --json list-panes | python3 -I -c "import sys,json; print([p['window_id'] for p in json.load(sys.stdin)['panes'] if p['session_id']=='$1'][0])"; }
+first=$(focused_pane)
+x key alt+shift+plus sleep 1.2
+moving=$(focused_pane)
+x type "echo going-places" key Return sleep 0.4
+palette "move the pane to a new window" 1.5
+check "a pane moves to a new window of its own, its program running" \
+    sh -c "[ $(count windows) = 2 ] && [ $(win_of "$moving") != $(win_of "$first") ] && [ $(lines_of "$moving" going-places) = 1 ]"
+x focus 300 200 sleep 0.4
+palette "move the pane to another tab or window" 1
+x key Return sleep 1.5
+check "and back into the first window's tab, which the emptied window leaves with" \
+    is "$(count windows)/$(win_of "$moving")/$(count panes)" "1/$(win_of "$first")/2"
+st kill-pane -t "$moving" >/dev/null; sleep 0.6
+x key ctrl+shift+t sleep 1.2
+second=$(focused_pane)
+palette "move the tab to a new window" 1.5
+check "a tab moves to a new window" sh -c "[ $(count windows) = 2 ] && [ $(win_of "$second") != $(win_of "$first") ]"
+st kill-pane -t "$second" >/dev/null; sleep 1
+check "which closes with its last pane" is "$(count windows)/$(count tabs)" "1/1"
+x focus 300 200 sleep 0.4   # the keyboard back to the first window, as a window manager would give it
+
 # ---- settings reload ----
 settings '"keybindings": [ { "keys": "ctrl+shift+e", "id": "Terminal.DuplicatePaneRight" } ],'
 sleep 1.5
