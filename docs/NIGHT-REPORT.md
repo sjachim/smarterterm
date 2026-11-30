@@ -43,7 +43,9 @@ a key back from a private GNOME Keyring).
 **Checked (0.1.6, debug build):** 503 unit tests, clippy, `cargo deny`; the smoke test 287 of 287
 (4 new: the settings window's endpoints, "Use", "Add", the bin); `tools/secret-service-check.sh`:
 smarterterm stores a key in a private GNOME Keyring, the helper reads it back, `secret-tool`
-finds it.
+finds it. The vendored helper's own suite: 3,028 of 3,124 pass (3,025 at the import), its
+custom-provider tests all of them; the 89 failures are in Windows-only areas, as before.
+**Checked (0.1.6, release build, the package's):** the smoke test 287 of 287.
 
 **Not done or not verified:**
 - Dragging a tab out of a window: written, but synthetic mouse drags on Xvfb never complete, so

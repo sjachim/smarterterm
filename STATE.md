@@ -35,7 +35,8 @@ builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (inclu
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
 (WTA) is vendored in `vendor/intelligent-terminal/` and builds and runs on Linux (3,025 of its 3,121
-tests pass at the import; not re-run since the two small changes of 2026-11-24). Branch `m5-wta-vendor` (off `m2-tabs-panes`),
+tests passed at the import; 3,028 of 3,124 on 2026-11-30, with 7 ignored and 89 failing in
+Windows-only areas: hook installers, Windows paths, the coordinator, session discovery). Branch `m5-wta-vendor` (off `m2-tabs-panes`),
 all committed; no `main` branch and no remote yet. Unattended runs are logged in `docs/NIGHT-REPORT.md`,
 with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 

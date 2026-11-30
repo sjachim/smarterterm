@@ -249,6 +249,9 @@ impl AgentSettings {
                     return Err(format!("{} is selected but the `{}` command is not installed", agent.name, agent.program));
                 }
                 if agent.local {
+                    if model.is_some_and(|model| model.starts_with("custom:")) {
+                        return Err(format!("{} runs a model Ollama has, not one of an endpoint of your own: set \"acpModel\" to an Ollama model, or choose Copilot or OpenCode as the agent", agent.name));
+                    }
                     let model = model.ok_or_else(|| {
                         format!("{} needs \"acpModel\" in the settings: an Ollama model that can call tools, such as gemma4:26b (`ollama list` shows yours)", agent.name)
                     })?;
@@ -471,6 +474,11 @@ mod tests {
         // A model of Copilot's own still goes on its command line, and is no custom model.
         let plain = AgentSettings { model: Some("gpt-5".into()), ..own.clone() }.resolve(&machine).unwrap();
         assert!(plain.command.ends_with("--model gpt-5") && plain.custom_model().is_none());
+        // The local model cannot take one: it says so instead of starting with a model Ollama lacks.
+        let (machine_local, dir_local) = machine_with(&["ollama"]);
+        let local = AgentSettings { agent: Some("ollama".into()), ..own.clone() }.resolve(&machine_local);
+        assert!(local.unwrap_err().contains("not one of an endpoint of your own"));
+        std::fs::remove_dir_all(dir_local).unwrap();
         // A task in a tab does not hand the program the endpoint's model either.
         let delegated = own.delegate(&machine, "fix it", None).unwrap();
         assert!(!delegated.args.iter().any(|arg| arg.starts_with("custom:")), "{:?}", delegated.args);
