@@ -45,6 +45,8 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 
 ## Next
 What is left after the night of 2026-11-29 (done items are under "Done (recent)"):
+0. Szymon: install `dist/smarterterm_0.1.10_amd64.deb` (target/ was cleaned; packages live in
+   `dist/` now) and answer the two OPEN-QUESTIONS rows of 2026-11-30 late morning.
 1. Szymon: try on the real desktop what the night added (list in `docs/NIGHT-REPORT.md`, newest
    entry): a `tmuxSession` profile for a real host coming back by itself, quake mode with a key bound
    to `stctl quake`, Alt+V in the agent pane with a real agent, the sidebar's agent sessions,

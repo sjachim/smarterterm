@@ -9,9 +9,10 @@ You said: work on your own for about three hours, improving things. Before you l
 dropped outside every window, the About box, the retro effect), `cargo clean`, old packages deleted.
 
 **What needs you:**
-- Install the newest package (see the end of this entry for its name) with
-  `sudo apt install ./dist/smarterterm_VERSION_amd64.deb` and restart smarterterm. `cargo clean`
-  emptied `target/`, so packages are kept in `dist/` now (ignored by git).
+- Install 0.1.10: `sudo apt install ./dist/smarterterm_0.1.10_amd64.deb`, then close every
+  smarterterm window (the quake one too) and start it again; the About box in the menu shows the
+  version. `cargo clean` emptied `target/` (about 60 GB freed, 93 GB free now), so packages are kept
+  in `dist/` from now on (ignored by git); the older packages are gone.
 - `docs/OPEN-QUESTIONS.md`, two new rows: Windows Terminal's questions before closing several tabs
   and before a risky paste are on by default; bold text, the bell and word selection keep our
   defaults where they differ from Windows Terminal's.
@@ -33,6 +34,15 @@ dropped outside every window, the About box, the retro effect), `cargo clean`, o
   (with `cursorHeight`) drawn as Windows Terminal draws them (before, each was the nearest common
   shape); `adjustIndistinguishableColors` (text a colour too close to its background drawn
   lighter or darker).
+- Verified on the 0.1.10 release build (the package's): smoke test 296/296 (new checks for copy on
+  select, word delimiters, the paste question and trimming, a fixed tab title, the new-tab position,
+  the close question, cursor repositioning), `tools/wayland-check.sh` 18/18, `tools/a11y-check.sh`
+  20/20, `cargo deny` clean, about 506 unit tests, clippy clean. The retro effect and the new cursor
+  shapes were looked at in screenshots on a private display. Commits `62d85dd` (0.1.9), `530b204`,
+  `4b04f50`, `ba80436` (0.1.10); nothing pushed.
+- Not verified: the bell's flash, `focusFollowMouse`, `rowsToScroll`, `disableAnimations`,
+  `alwaysShowTabs`, `tabWidthMode` and `answerbackMessage` have unit tests for their settings but no
+  check that drives them in the window.
 - What changes for you without touching the settings: closing a window with several tabs asks
   first, and pasting several lines into a program that has not turned on bracketed paste (not a
   shell at its prompt: `cat`, an old REPL) asks first, as in Windows Terminal. Both are in
