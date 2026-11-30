@@ -48,6 +48,8 @@ thread_local! {
     static GIVEN_TITLES: RefCell<std::collections::HashMap<u32, String>> = RefCell::new(std::collections::HashMap::new());
     /// Names the user gave tabs, by tab id. Such a name stays whatever the programs do.
     static TAB_NAMES: RefCell<std::collections::HashMap<u32, String>> = RefCell::new(std::collections::HashMap::new());
+    /// Names the user gave windows, by window id.
+    static WINDOW_NAMES: RefCell<std::collections::HashMap<u64, String>> = RefCell::new(std::collections::HashMap::new());
     /// Colour schemes given to single panes, by pane id: they go before the profile's.
     static PANE_SCHEMES: RefCell<std::collections::HashMap<String, String>> = RefCell::new(std::collections::HashMap::new());
     /// The next window opened is to have no tab of its own: it is made to take a tab or a pane
@@ -451,6 +453,54 @@ fn restart_pane(tabs: &adw::TabView, settings: &Settings, pane: &TerminalView) -
     true
 }
 
+/// The name the user gave a window, if any.
+pub(crate) fn window_name(id: u64) -> Option<String> {
+    WINDOW_NAMES.with_borrow(|names| names.get(&id).cloned())
+}
+
+/// Give a window a name, shown under the tab's title in the header bar, or with an empty one
+/// take its name away.
+fn set_window_name(ctx: &Ctx, name: &str) {
+    let id = window_id(&ctx.tabs);
+    let name = name.trim();
+    WINDOW_NAMES.with_borrow_mut(|names| if name.is_empty() { names.remove(&id) } else { names.insert(id, name.to_string()) });
+    if let Some(title) = &ctx.window_title {
+        title.set_subtitle(name);
+    }
+    crate::control::emit("window_renamed", json!({ "window_id": id.to_string(), "name": name }));
+}
+
+/// Ask for a name for the window.
+fn rename_window(ctx: &Rc<Ctx>) {
+    let current = window_name(window_id(&ctx.tabs)).unwrap_or_default();
+    let entry = gtk::Entry::builder().text(current.as_str()).placeholder_text("A name for this window").activates_default(true).build();
+    let dialog = adw::AlertDialog::builder()
+        .heading("Rename window")
+        .body("Shown under the tab's title, and in the lists that name windows. Leave it empty for none.")
+        .extra_child(&entry)
+        .default_response("rename")
+        .close_response("cancel")
+        .build();
+    dialog.add_responses(&[("cancel", "Cancel"), ("rename", "Rename")]);
+    dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
+    dialog.connect_response(None, glib::clone!(
+        #[weak]
+        ctx,
+        #[weak]
+        entry,
+        move |_, response| {
+            if response == "rename" {
+                set_window_name(&ctx, &entry.text());
+            }
+            if let Some(pane) = active_pane(&ctx.tabs) {
+                panes::focus_later(&pane);
+            }
+        }
+    ));
+    dialog.present(ctx.window.upgrade().as_ref());
+    entry.grab_focus();
+}
+
 /// Open a window with no tab, for a tab or a pane to be moved into; its tabs.
 fn open_empty_window(app: &adw::Application) -> Option<adw::TabView> {
     OPEN_EMPTY.set(true);
@@ -604,6 +654,10 @@ fn run_launch(ctx: &Ctx, settings: &Settings, pane: Option<TerminalView>, launch
                 return false;
             }
             set_pane_scheme(settings, &pane, Some(scheme));
+            true
+        }
+        Launched::WindowName(name) => {
+            set_window_name(ctx, name);
             true
         }
         Launched::ExportBuffer(path) => {
@@ -2139,6 +2193,9 @@ struct Ctx {
     sidebar: gtk::Box,
     palette: Rc<CommandPalette>,
     search: Rc<SearchBar>,
+    /// The header bar's title, which shows the window's name under the tab's (none with the
+    /// tabs in the title bar).
+    window_title: Option<adw::WindowTitle>,
     /// The palette is open as the list of tabs that the keys for the next and the previous tab
     /// walk through: letting go of their Ctrl or Alt chooses.
     switching: Cell<bool>,
@@ -2594,7 +2651,8 @@ fn carry_out(ctx: &Ctx, action: Action) -> bool {
                     if pane_root(&page).is_some_and(|root| panes::terminals(&root).iter().any(crate::tmux::owns)) {
                         continue;
                     }
-                    rows.push((Action::MovePaneToWindow(window, position as u32), page.title().to_string(), format!("window {window}, tab {}", position + 1)));
+                    let named = window_name(handle.id).unwrap_or_else(|| format!("window {window}"));
+                    rows.push((Action::MovePaneToWindow(window, position as u32), page.title().to_string(), format!("{named}, tab {}", position + 1)));
                 }
             }
             rows.push((Action::MovePaneToNewWindow, "A new window".to_string(), String::new()));
@@ -2765,6 +2823,11 @@ fn carry_out(ctx: &Ctx, action: Action) -> bool {
             if !reopen_closed(tabs, settings) {
                 toast(&ctx.toasts, "Nothing closed to reopen", 3);
                 return false;
+            }
+        }
+        Action::RenameWindow => {
+            if let Some(ctx) = CONTEXTS.with_borrow(|contexts| contexts.iter().filter_map(std::rc::Weak::upgrade).find(|other| other.tabs == ctx.tabs)) {
+                rename_window(&ctx);
             }
         }
         Action::SearchWeb => {
@@ -3385,7 +3448,7 @@ fn open_window(
         window.add_css_class("tabs-in-titlebar");
     }
     // The header bar's title is the tab's, as in Ubuntu's Terminal.
-    if let Some(title) = window_title {
+    if let Some(title) = window_title.clone() {
         let binding: Rc<RefCell<Option<glib::Binding>>> = Rc::default();
         tabs.connect_selected_page_notify(move |tabs| {
             if let Some(old) = binding.take() {
@@ -3581,6 +3644,7 @@ fn open_window(
         sidebar: side.clone(),
         palette: palette.clone(),
         search: search.clone(),
+        window_title: window_title.clone(),
         switching: Cell::new(false),
         chord_held: Cell::new(false),
         recent: RefCell::new(Vec::new()),

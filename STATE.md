@@ -30,7 +30,7 @@ itself, hosts without tmux can keep shells through our own helper, `?task` takes
 there is a quake window, and a round of parity features went in (image paste, the sidebar's agent
 filter and recent sessions, scrollback restore, focus mode, pane zoom, broadcast input, snippets,
 mark mode, pane and tab moves, launch size, HTML copy, background images, tab colours).
-503 tests, the 287 checks of `tools/gui-smoke.sh`, the 23 of `tools/ssh-trial.sh`, the 18 of `tools/a11y-check.sh` and the 15 of `tools/wayland-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
+503 tests, the 289 checks of `tools/gui-smoke.sh`, the 23 of `tools/ssh-trial.sh`, the 18 of `tools/a11y-check.sh` and the 15 of `tools/wayland-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -413,6 +413,9 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-30 (early morning, unattended) A window's name (0.1.7): `Terminal.OpenWindowRenamer` and
+  `renameWindow` with a name (a launch); shown as the header bar's subtitle (not with the tabs in
+  the title bar), in `stctl list-windows` (`name`) and in the pane-move list.
 - 2026-11-30 (night, unattended) Endpoints of one's own end to end (0.1.6). The helper reads a
   provider's key from the Secret Service (vendored local change 12); smarterterm passes a model
   `custom:PROVIDER:MODEL` as the helper's `--custom-model-selection` (it was not passed at all

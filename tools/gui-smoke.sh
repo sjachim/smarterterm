@@ -643,6 +643,18 @@ x click 746 57 sleep 0.8   # (Escape would go nowhere: the focus went with the r
 settings
 sleep 1.5
 
+# ---- a window's name ----
+wname() { st --json list-windows | python3 -I -c "import sys,json; d=json.load(sys.stdin); d=d['windows'] if isinstance(d,dict) else d; print(d[0]['name'])"; }
+palette "rename window" 1
+x type "night shift" key Return sleep 0.8
+check "a window is given a name (openWindowRenamer)" is "$(wname)" "night shift"
+settings '"actions": [ { "command": { "action": "renameWindow", "name": "" }, "keys": "ctrl+alt+r" } ],'
+sleep 1.5
+x key ctrl+alt+r sleep 0.6
+check "and an empty renameWindow takes it away" is "$(wname)" ""
+settings
+sleep 1.5
+
 # ---- settings reload ----
 settings '"keybindings": [ { "keys": "ctrl+shift+e", "id": "Terminal.DuplicatePaneRight" } ],'
 sleep 1.5

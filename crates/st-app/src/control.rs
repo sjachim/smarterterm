@@ -520,6 +520,7 @@ fn handle(method: &str, params: &Value) -> Outcome {
                     json!({
                         "window_id": w.id,
                         "title": w.window.title().map(|t| t.to_string()).unwrap_or_default(),
+                        "name": window::window_name(w.id).unwrap_or_default(),
                         // (A window out of view still says it is active.)
                         "is_focused": w.window.is_active() && w.window.is_visible(),
                         "is_visible": w.window.is_visible(),

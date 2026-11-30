@@ -23,7 +23,9 @@ You said: carry on overnight, don't waste time. Work goes on from where the even
 the list of tabs on Ctrl+Tab (`tabSwitcherMode`, opt-in), `newTabMenu`, `unfocusedAppearance`
 (0.1.2); a pane moves into another existing tab (0.1.3); a profile's `opacity` (0.1.4).
 
-**Done tonight (0.1.5, then 0.1.6):**
+**Done tonight (0.1.5, 0.1.6, then 0.1.7):**
+- 0.1.7: a window can be given a name ("Rename window", Windows Terminal's `renameWindow`),
+  shown under the tab's title and in the list of where a pane can move.
 - Windows Terminal's actions that were still missing and fit here: the pane's opacity from the
   palette and with Ctrl+Shift+wheel (Ctrl+wheel is now the font size, as in Windows Terminal and
   GNOME Terminal), close the other panes, quit, search the tabs, set focus mode / full screen /

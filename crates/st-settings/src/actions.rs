@@ -196,6 +196,9 @@ pub enum Action {
     RestartConnection,
     /// Open again the tab or pane that was closed last, with its profiles and folders.
     RestoreLastClosed,
+    /// Give the window a name, or with an empty one take it away (Windows Terminal's
+    /// `openWindowRenamer`).
+    RenameWindow,
     /// Search the web for the selected text, with the settings' `searchWebDefaultQueryUrl`.
     SearchWeb,
     /// Open the active pane's folder with the desktop's file manager.
@@ -224,6 +227,8 @@ pub enum Launched {
     ColorScheme(String),
     /// Save the active pane's text to this file.
     ExportBuffer(String),
+    /// Give the window this name (an empty one takes its name away).
+    WindowName(String),
 }
 
 /// An action written in the settings with words of its own, and what the palette calls it.
@@ -321,6 +326,7 @@ impl Action {
             Action::ToggleReadOnly => "Terminal.ToggleReadOnlyMode".into(),
             Action::RestartConnection => "Terminal.RestartConnection".into(),
             Action::RestoreLastClosed => "Terminal.RestoreLastClosed".into(),
+            Action::RenameWindow => "Terminal.OpenWindowRenamer".into(),
             Action::SearchWeb => "Terminal.SearchWeb".into(),
             Action::OpenCwd => "Terminal.OpenCWD".into(),
             Action::ExportBuffer => "Terminal.ExportBuffer".into(),
@@ -422,6 +428,7 @@ impl Action {
             "ToggleReadOnlyMode" => Action::ToggleReadOnly,
             "RestartConnection" => Action::RestartConnection,
             "RestoreLastClosed" => Action::RestoreLastClosed,
+            "OpenWindowRenamer" => Action::RenameWindow,
             "SearchWeb" => Action::SearchWeb,
             "OpenCWD" => Action::OpenCwd,
             "ExportBuffer" => Action::ExportBuffer,
@@ -578,6 +585,7 @@ impl Action {
             "toggleReadOnlyMode" => Action::ToggleReadOnly,
             "restartConnection" => Action::RestartConnection,
             "restoreLastClosed" => Action::RestoreLastClosed,
+            "openWindowRenamer" => Action::RenameWindow,
             "searchWeb" => Action::SearchWeb,
             "openCWD" => Action::OpenCwd,
             "exportBuffer" => Action::ExportBuffer,
@@ -685,6 +693,7 @@ impl Action {
             Action::ToggleReadOnly => "Read-only: let nothing typed reach the pane, or let it again".into(),
             Action::RestartConnection => "Restart the pane: start its profile anew".into(),
             Action::RestoreLastClosed => "Reopen the tab or pane closed last".into(),
+            Action::RenameWindow => "Rename window".into(),
             Action::SearchWeb => "Search the web for the selected text".into(),
             Action::OpenCwd => "Open the pane's folder in the file manager".into(),
             Action::ExportBuffer => "Save the pane's text to a file".into(),
@@ -763,6 +772,7 @@ impl Action {
             Action::ToggleReadOnly,
             Action::RestartConnection,
             Action::ChooseColorScheme,
+            Action::RenameWindow,
             Action::SearchWeb,
             Action::OpenCwd,
             Action::ExportBuffer,
@@ -1082,6 +1092,7 @@ impl KeyBindings {
             // Not "Colour scheme of the pane: …", which would answer for the list of schemes.
             Launched::ColorScheme(scheme) => format!("{scheme}: the colour scheme for the pane"),
             Launched::ExportBuffer(path) => format!("Save the pane's text to {path}"),
+            Launched::WindowName(name) => format!("Name the window \u{201c}{name}\u{201d}"),
         };
         let at = match self.2.iter().position(|launch| launch.what == what) {
             Some(at) => at,
@@ -1134,6 +1145,11 @@ impl KeyBindings {
                 None => return Some(Err("a \"setColorScheme\" action needs a \"colorScheme\"".to_string())),
             },
             "exportBuffer" => Launched::ExportBuffer(text("path")?.to_string()),
+            // Without a name it is the dialog that asks for one.
+            "renameWindow" => match command.get("name").and_then(Value::as_str) {
+                Some(name) => Launched::WindowName(name.trim().to_string()),
+                None => return Some(Ok(Action::RenameWindow)),
+            },
             _ => return None,
         };
         self.launch(launched, name).map(Ok)
@@ -1264,6 +1280,8 @@ mod tests {
                 json!({ "command": { "action": "newTab", "index": 1 }, "keys": "ctrl+alt+i" }),
                 json!({ "command": { "action": "wt", "commandline": "new-tab \"unclosed" }, "keys": "ctrl+alt+x" }),
                 json!({ "command": { "action": "setColorScheme" } }),
+                json!({ "command": { "action": "renameWindow", "name": " work " }, "keys": "ctrl+alt+r" }),
+                json!({ "command": { "action": "renameWindow" }, "keys": "ctrl+alt+u" }),
             ],
         );
         assert_eq!(warnings.len(), 3, "{warnings:?}");
@@ -1284,6 +1302,8 @@ mod tests {
         assert_eq!(keys.action_for(&chord("ctrl+alt+b")), Some(Action::SearchWeb));
         assert_eq!(keys.action_for(&chord("ctrl+alt+i")), Some(Action::NewTab(Some(1))));
         assert_eq!(keys.action_for(&chord("ctrl+alt+x")), None);
+        assert_eq!(launch("ctrl+alt+r").what, Launched::WindowName("work".into()));
+        assert_eq!(keys.action_for(&chord("ctrl+alt+u")), Some(Action::RenameWindow));
     }
 
     fn chord(text: &str) -> KeyChord {
@@ -1485,7 +1505,7 @@ mod tests {
             Action::ToggleReadOnly, Action::RestartConnection, Action::RestoreLastClosed] {
             assert_eq!(Action::from_id(&action.id()), Some(action), "{}", action.id());
         }
-        for action in [Action::SearchWeb, Action::OpenCwd, Action::ExportBuffer, Action::ChooseColorScheme, Action::SetColorScheme(3), Action::SetColorScheme(u16::MAX), Action::Launch(2)] {
+        for action in [Action::RenameWindow, Action::SearchWeb, Action::OpenCwd, Action::ExportBuffer, Action::ChooseColorScheme, Action::SetColorScheme(3), Action::SetColorScheme(u16::MAX), Action::Launch(2)] {
             assert_eq!(Action::from_id(&action.id()), Some(action), "{}", action.id());
         }
                 for name in ["closeOtherPanes", "quit", "tabSearch", "toggleReadOnlyMode", "restartConnection", "restoreLastClosed"] {

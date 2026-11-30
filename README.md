@@ -25,7 +25,7 @@ cargo build --release -p stctl -p st-session -p stlocal && tools/build-wta.sh --
 cargo run --release -p st-app            # runs $SHELL
 cargo run --release -p st-app -- -e htop # runs a program
 cargo test --workspace
-tools/gui-smoke.sh                       # the whole app on a private display, 287 checks
+tools/gui-smoke.sh                       # the whole app on a private display, 289 checks
 tools/ssh-trial.sh                       # sessions on a host over real OpenSSH, against a private sshd on this machine
 tools/a11y-check.sh                      # what a screen reader reads, on a private display and bus
 tools/secret-service-check.sh            # the helper reads a provider's key from a private keyring
@@ -70,6 +70,7 @@ Keys are Windows Terminal's defaults, and can be changed in the settings file:
 | (no key) | Close the other panes of the tab (`Terminal.CloseOtherPanes`); reopen the tab or pane closed last, with its profiles, folders, name and colour, a pane in a tab of its own (`Terminal.RestoreLastClosed`, the last ten are kept) |
 | (no key) | Read-only: nothing typed, pasted or dropped reaches the pane's program, a "Read-only" pill says so (`Terminal.ToggleReadOnlyMode`); restart the pane: its profile started anew in its place (`Terminal.RestartConnection`) |
 | (no key) | Search the tabs by name (`Terminal.TabSearch`); quit, closing every window (`Terminal.Quit`) |
+| (no key) | Rename the window: a name shown under the tab's title in the header bar and in the lists that name windows, such as where a pane can move (`Terminal.OpenWindowRenamer`, or `{ "action": "renameWindow", "name": "work" }`) |
 | (no key) | Search the web for the selected text (`Terminal.SearchWeb`; `"searchWebDefaultQueryUrl"` says where, `%s` for the text, DuckDuckGo unless set); open the pane's folder in the file manager (`Terminal.OpenCWD`); save the pane's text, history included, to a file (`Terminal.ExportBuffer`, or `{ "action": "exportBuffer", "path": "~/pane.txt" }` without asking) |
 | (no key) | A colour scheme for the pane alone, chosen from a list ("Colour scheme of the pane…"), or named: `{ "action": "setColorScheme", "colorScheme": "Campbell" }` |
 | Shift+PageUp/PageDown, Ctrl+Shift+Home/End | Scroll the history |
