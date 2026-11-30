@@ -944,6 +944,14 @@ pub(crate) fn with_control_socket(mut command: Command) -> Command {
     command
 }
 
+fn adjust_colors(setting: st_settings::AdjustColors) -> st_gtk::AdjustColors {
+    match setting {
+        st_settings::AdjustColors::Never => st_gtk::AdjustColors::Never,
+        st_settings::AdjustColors::Indexed => st_gtk::AdjustColors::Indexed,
+        st_settings::AdjustColors::Always => st_gtk::AdjustColors::Always,
+    }
+}
+
 /// How a profile's terminals look: its font, colour scheme, history size and cursor.
 pub(crate) fn options_for(settings: &Settings, profile: &Profile) -> TerminalOptions {
     let rgb = |c: st_settings::Color| Rgb(c.0, c.1, c.2);
@@ -989,6 +997,7 @@ pub(crate) fn options_for(settings: &Settings, profile: &Profile) -> TerminalOpt
             intense_bright: profile.intense_text_style.bright,
             answerback: profile.answerback.clone(),
             detect_urls: settings.interaction.detect_urls,
+            adjust_colors: adjust_colors(profile.adjust_colors),
         },
         // What is not said for a pane without the keyboard is as it is with it.
         unfocused: profile.unfocused.as_ref().map(|unfocused| st_gtk::Unfocused {
@@ -1005,6 +1014,7 @@ pub(crate) fn options_for(settings: &Settings, profile: &Profile) -> TerminalOpt
                 intense_bright: profile.intense_text_style.bright,
                 answerback: profile.answerback.clone(),
                 detect_urls: settings.interaction.detect_urls,
+                adjust_colors: adjust_colors(profile.adjust_colors),
             },
             background: unfocused.background_image.as_ref().or(profile.background_image.as_ref()).map(picture),
             opacity: f32::from(unfocused.opacity.unwrap_or(profile.opacity)) / 100.0,

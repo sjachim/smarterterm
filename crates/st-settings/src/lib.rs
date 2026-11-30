@@ -234,6 +234,11 @@ pub struct Profile {
     /// `cursorHeight`: how much of the cell the `vintage` cursor fills, in percent (1 to 100).
     /// 25 unless set.
     pub cursor_height: u8,
+    /// `adjustIndistinguishableColors`: `"never"` or `"automatic"` (the default; Windows Terminal
+    /// adjusts with it only in its high-contrast mode), `"indexed"` (the colour
+    /// scheme's colours are drawn lighter or darker when they can hardly be told from their
+    /// background) or `"always"` (every colour).
+    pub adjust_colors: AdjustColors,
     /// Rows of scrollback to keep.
     pub history_size: usize,
     /// Whether smarterterm loads its shell integration into the profile's shell, so that
@@ -623,6 +628,16 @@ impl CopyFormatting {
     }
 }
 
+/// `adjustIndistinguishableColors`: which text colours are changed when they can hardly be told
+/// from their background.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AdjustColors {
+    #[default]
+    Never,
+    Indexed,
+    Always,
+}
+
 /// `bellStyle`: what the bell (BEL) does. Windows Terminal's names are `"audible"`, `"window"`,
 /// `"taskbar"`, `"all"`, `"none"` or a list of the first three; here "taskbar" marks the tab
 /// (and the window, for the desktop, when it is in the background).
@@ -940,6 +955,7 @@ struct RawProfile {
     font_size: Option<f64>,
     cursor_shape: Option<CursorShape>,
     cursor_height: Option<serde_json::Value>,
+    adjust_indistinguishable_colors: Option<serde_json::Value>,
     history_size: Option<usize>,
     shell_integration: Option<bool>,
     mark_failed_commands: Option<bool>,
@@ -1238,6 +1254,7 @@ impl RawProfile {
             font_size: self.font_size.or(base.font_size),
             cursor_shape: self.cursor_shape.or(base.cursor_shape),
             cursor_height: self.cursor_height.or_else(|| base.cursor_height.clone()),
+            adjust_indistinguishable_colors: self.adjust_indistinguishable_colors.or_else(|| base.adjust_indistinguishable_colors.clone()),
             history_size: self.history_size.or(base.history_size),
             shell_integration: self.shell_integration.or(base.shell_integration),
             mark_failed_commands: self.mark_failed_commands.or(base.mark_failed_commands),
@@ -1308,6 +1325,12 @@ impl RawProfile {
                 size: font.size.or(self.font_size).unwrap_or(DEFAULT_FONT_SIZE),
             },
             cursor_shape: self.cursor_shape.unwrap_or(CursorShape::Bar),
+            adjust_colors: match &self.adjust_indistinguishable_colors {
+                Some(serde_json::Value::String(mode)) if mode == "indexed" => AdjustColors::Indexed,
+                Some(serde_json::Value::String(mode)) if mode == "always" => AdjustColors::Always,
+                Some(serde_json::Value::Bool(true)) => AdjustColors::Indexed,
+                _ => AdjustColors::Never,
+            },
             cursor_height: self.cursor_height.as_ref().and_then(|value| value.as_u64()).filter(|height| (1..=100).contains(height)).map_or(25, |height| height as u8),
             history_size: self.history_size.unwrap_or(DEFAULT_HISTORY),
             shell_integration: self.shell_integration.unwrap_or(true),
@@ -2215,7 +2238,7 @@ mod tests {
                 "defaults": { "font": { "face": "JetBrains Mono", "size": 12 }, "colorScheme": "One Half Dark" },
                 "list": [
                     { "name": "Zsh", "cursorShape": "filledBox", "font": { "size": 14 }, "shellIntegration": false, "markFailedCommands": false, "padding": "4, 2", "scrollbarState": "hidden", "showMarksOnScrollbar": false, "experimental.retroTerminalEffect": true,
-                      "tabTitle": "Z", "suppressApplicationTitle": true, "bellStyle": ["window", "taskbar"], "intenseTextStyle": "bright", "snapOnInput": false, "cursorHeight": 40 },
+                      "tabTitle": "Z", "suppressApplicationTitle": true, "bellStyle": ["window", "taskbar"], "intenseTextStyle": "bright", "snapOnInput": false, "cursorHeight": 40, "adjustIndistinguishableColors": "always" },
                     { "name": "Bash", "hidden": true },
                     {
                         "guid": "{2c4de342-38b7-51cf-b940-2309a097f518}",
@@ -2267,6 +2290,7 @@ mod tests {
         assert!(build.snap_on_input && build.tab_title.is_none() && !build.suppress_application_title);
         assert!(build.drag_drop_delimiter == " " && build.answerback.is_empty());
         assert_eq!((build.cursor_height, zsh.cursor_height), (25, 40));
+        assert_eq!((build.adjust_colors, zsh.adjust_colors), (AdjustColors::Never, AdjustColors::Always));
         assert_eq!((build.bell_style, build.intense_text_style), (BellStyle::default(), IntenseTextStyle::default()));
         assert!(!zsh.snap_on_input && zsh.tab_title.as_deref() == Some("Z") && zsh.suppress_application_title);
         assert_eq!(zsh.bell_style, BellStyle { audible: false, window: true, taskbar: true });

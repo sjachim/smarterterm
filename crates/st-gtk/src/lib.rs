@@ -21,7 +21,7 @@ use gtk::{gdk, glib, gsk, pango};
 
 use st_core::{Emulator, GridSize, Key, KeyAction, Modifiers, MouseAction, MouseButton, Point, Request};
 pub use st_core::FailedCommand;
-pub use st_core::{CursorShape, Options as EmulatorOptions, Palette, ProgramState, ProgramStatus, Rgb, SearchQuery};
+pub use st_core::{AdjustColors, CursorShape, Options as EmulatorOptions, Palette, ProgramState, ProgramStatus, Rgb, SearchQuery};
 use st_core::{Match, SEARCH_MATCH_LIMIT, TextAttributes, UnderlineKind};
 use st_pty::{Command, Pty, PtyGeometry, Spawned};
 

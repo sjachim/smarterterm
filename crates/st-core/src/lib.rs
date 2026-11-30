@@ -513,11 +513,62 @@ pub struct Options {
     /// Web and file addresses in the text count as links, not only the hyperlinks a program
     /// makes (Windows Terminal's `experimental.detectURLs`).
     pub detect_urls: bool,
+    /// Text whose colour is too close to its background's is drawn lighter or darker
+    /// (Windows Terminal's `adjustIndistinguishableColors`).
+    pub adjust_colors: AdjustColors,
+}
+
+/// Which text colours are changed when they can hardly be told from their background.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AdjustColors {
+    /// None: colours are drawn as asked for.
+    #[default]
+    Never,
+    /// Those of the colour scheme (the 16 colours and the default foreground), not colours a
+    /// program gives exactly.
+    Indexed,
+    /// All of them.
+    Always,
+}
+
+/// The contrast below which [`AdjustColors`] changes a colour: WCAG's ratio of the lighter
+/// colour's luminance to the darker's, from 1 (the same) to 21 (black on white).
+const MIN_CONTRAST: f32 = 1.6;
+
+fn luminance(c: Rgb) -> f32 {
+    let channel = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if v <= 0.039_28 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * channel(c.0) + 0.7152 * channel(c.1) + 0.0722 * channel(c.2)
+}
+
+fn contrast(a: Rgb, b: Rgb) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// `fg` moved towards white on a dark background, or black on a light one, until it can be
+/// told from `bg`.
+fn distinguishable(fg: Rgb, bg: Rgb) -> Rgb {
+    if contrast(fg, bg) >= MIN_CONTRAST {
+        return fg;
+    }
+    let towards = if luminance(bg) > 0.18 { 0.0 } else { 255.0 };
+    let mix = |v: u8, t: f32| (f32::from(v) + (towards - f32::from(v)) * t).round() as u8;
+    let mut amount = 0.2;
+    loop {
+        let moved = Rgb(mix(fg.0, amount), mix(fg.1, amount), mix(fg.2, amount));
+        if contrast(moved, bg) >= MIN_CONTRAST || amount >= 1.0 {
+            return moved;
+        }
+        amount += 0.1;
+    }
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { palette: None, scrollback: 10_000, cursor: (CursorShape::Block, false), intense_bold: true, intense_bright: false, answerback: String::new(), detect_urls: true }
+        Self { palette: None, scrollback: 10_000, cursor: (CursorShape::Block, false), intense_bold: true, intense_bright: false, answerback: String::new(), detect_urls: true, adjust_colors: AdjustColors::Never }
     }
 }
 
@@ -793,6 +844,8 @@ pub struct Emulator {
     intense: (bool, bool),
     /// Addresses in the text are links (see [`Options`]).
     detect_urls: bool,
+    /// Which colours too close to their background are changed (see [`Options`]).
+    adjust_colors: AdjustColors,
 }
 
 impl Emulator {
@@ -835,6 +888,7 @@ impl Emulator {
             default_cursor: options.cursor,
             intense: (options.intense_bold, options.intense_bright),
             detect_urls: options.detect_urls,
+            adjust_colors: options.adjust_colors,
         }
     }
 
@@ -845,6 +899,7 @@ impl Emulator {
         self.default_cursor = options.cursor;
         self.intense = (options.intense_bold, options.intense_bright);
         self.detect_urls = options.detect_urls;
+        self.adjust_colors = options.adjust_colors;
     }
 
     /// Whether the program asked for pastes to be bracketed (it then takes several lines as
@@ -1222,7 +1277,18 @@ impl Emulator {
                             _ => images.push(ImageSlice { col, cols: 1, image, left, top, right, bottom, uncovered }),
                         }
                     }
-                    let (fg, bg) = drawn_colors_bright(&palette, attrs, default_bg, self.intense.1);
+                    let (mut fg, bg) = drawn_colors_bright(&palette, attrs, default_bg, self.intense.1);
+                    let adjust = match self.adjust_colors {
+                        AdjustColors::Never => false,
+                        AdjustColors::Always => true,
+                        AdjustColors::Indexed => matches!(
+                            if attrs.reverse() { attrs.background() } else { attrs.foreground() },
+                            ColorAttribute::PaletteIndex(_) | ColorAttribute::Default
+                        ),
+                    };
+                    if adjust {
+                        fg = distinguishable(fg, bg.unwrap_or(default_bg));
+                    }
                     let style = Style {
                         bold: attrs.intensity() == Intensity::Bold && self.intense.0,
                         dim: attrs.intensity() == Intensity::Half,
@@ -2276,6 +2342,29 @@ mod tests {
         assert_eq!(delimited(12, "/"), "st-core");
         assert_eq!(delimited(19, "/:"), "lib.rs");
         assert_eq!(delimited(1, "/"), "see");
+    }
+
+    #[test]
+    fn indistinguishable_colours_are_adjusted_when_asked() {
+        let palette = Palette {
+            foreground: Rgb(200, 200, 200),
+            background: Rgb(30, 30, 30),
+            cursor: Rgb(255, 255, 255),
+            ansi: std::array::from_fn(|_| Rgb(40, 40, 40)),
+        };
+        let mut e = emu();
+        e.set_options(Options { palette: Some(palette.clone()), ..Options::default() });
+        e.feed(b"\x1b[30mA\x1b[38;2;35;35;35mB\x1b[0m");
+        let colours = |e: &Emulator| (e.frame(0).rows[0].cells[0].fg, e.frame(0).rows[0].cells[1].fg);
+        assert_eq!(colours(&e), (Rgb(40, 40, 40), Rgb(35, 35, 35)), "as asked for by default");
+        e.set_options(Options { palette: Some(palette.clone()), adjust_colors: AdjustColors::Indexed, ..Options::default() });
+        let (a, b) = colours(&e);
+        assert!(contrast(a, Rgb(30, 30, 30)) >= MIN_CONTRAST && a.0 > 40, "a scheme colour is lightened: {a:?}");
+        assert_eq!(b, Rgb(35, 35, 35), "an exact colour is left alone with indexed");
+        e.set_options(Options { palette: Some(palette), adjust_colors: AdjustColors::Always, ..Options::default() });
+        assert!(contrast(colours(&e).1, Rgb(30, 30, 30)) >= MIN_CONTRAST);
+        // Already readable text stays as it is.
+        assert_eq!(distinguishable(Rgb(200, 200, 200), Rgb(30, 30, 30)), Rgb(200, 200, 200));
     }
 
     #[test]
