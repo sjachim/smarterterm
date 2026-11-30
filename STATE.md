@@ -1,5 +1,5 @@
 # STATE — smarterterm (Intelligent Terminal for Ubuntu, GTK4 + Rust)
-Updated: 2026-11-30 (night) · by Claude Code (Fable 5.2)
+Updated: 2026-11-30 (morning) · by Claude Code (Fable 5.2)
 
 ## Goal
 A Linux (Ubuntu first) terminal emulator in Rust + GTK4 that matches Microsoft's Intelligent Terminal
@@ -57,8 +57,7 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
    used from here).
 3. The README's "Still missing" list, shorter since the evening of 2026-11-29: an agent's own
    endpoint and key (the helper's credential store, `oo7`/Secret Service), always on top, the
-   blur of `useAcrylic`, shaders. Dragging a tab out of every window is written but untested (see
-   Gotchas).
+   blur of `useAcrylic`, shaders.
 4. Copilot signed in (no Copilot account here; the sign-in screen and its device code work).
 5. M10: text extents for screen readers once the baseline is GTK 4.16; a maintainer for the package.
 6. M7: a built-in agent's cloud back ends (needs API keys: not for an unattended run).
@@ -157,10 +156,16 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
   after a test closes a second window, `x focus X Y` gives it to the first, or keys go nowhere
   useful (here they went to the agent pane, and two agent checks much later failed for it).
 - A tab dragged with synthetic X input on Xvfb (no window manager) leaves its row and never
-  lands: neither in a new window nor back. The drag-out path (`connect_create_window`) is the same
-  `open_empty_window` that "Move the tab to a new window" uses, and the rewiring on arrival
-  (`connect_page_attached`) is what `transfer_page` triggers there, so both are covered that way;
-  the drag itself wants the real desktop.
+  lands. Real drags are done in `tools/wayland-check.sh`: the headless shell's remote-desktop
+  session moves its pointer (`NotifyPointerMotionRelative`, not accelerated) and presses buttons.
+  Put the pointer in a known place from the bottom right corner: pushed into the top left corner,
+  or into the left edge, it opens the overview.
+- Where a dragged tab lands is decided by libadwaita (its tab rows, and a drop target on every
+  `TabView` that takes a tab on a window's terminal) and by GTK's report of the end: on Wayland a
+  drop refused by another program's window comes as `cancel(Error)`, the same as Escape, and only a
+  drop on no surface (the shell's bar) gives the tab a window. A window that takes no drops at all
+  (a bare GTK 3 or 4 window) counts as such a drop; one that takes only files, as the desktop's
+  icons do, refuses it. `watch_tab_drags` turns that refusal into a new window.
 - Every callback a pane has is wired by `wire_terminal` with the window's `TabView`, and the
   widget's `connect_*` replace the one before: a pane or tab that moves to another window must be
   wired again there (`move_pane_to`, `connect_page_attached`, `restore_kept`).
@@ -413,6 +418,12 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-11-30 (morning, with Szymon) 0.1.8: a tab let go on the desktop or on another program's
+  window gets a window of its own (Szymon found on 0.1.7 that only the shell's bar and other
+  windows' tab rows took one; the desktop's icons refuse the drop, see Gotchas), and an About box
+  (`Terminal.OpenAboutDialog`, `openAbout`, in the menu and the palette), and Windows Terminal's
+  `experimental.retroTerminalEffect` (scan lines and a glow, plain GSK nodes, any renderer). Three real drags in
+  `tools/wayland-check.sh` (18 checks), the About box in `tools/a11y-check.sh` (20 checks).
 - 2026-11-30 (early morning, unattended) A window's name (0.1.7): `Terminal.OpenWindowRenamer` and
   `renameWindow` with a name (a launch); shown as the header bar's subtitle (not with the tabs in
   the title bar), in `stctl list-windows` (`name`) and in the pane-move list.

@@ -248,6 +248,9 @@ pub struct Profile {
     /// `showMarksOnScrollbar`: failed commands marked on the scrollbar as well. On unless turned
     /// off (Windows Terminal's is off, but its marks are every prompt; ours only failures).
     pub marks_on_scrollbar: bool,
+    /// `experimental.retroTerminalEffect`: scan lines over the text and a glow round it, as an
+    /// old screen had. Off unless turned on.
+    pub retro_effect: bool,
     pub close_on_exit: CloseOnExit,
     /// Where a generated profile came from (for example `smarterterm.shells`); `None` for
     /// profiles written by the user.
@@ -729,6 +732,8 @@ struct RawProfile {
     padding: Option<RawPadding>,
     scrollbar_state: Option<String>,
     show_marks_on_scrollbar: Option<bool>,
+    #[serde(rename = "experimental.retroTerminalEffect")]
+    retro_terminal_effect: Option<bool>,
     close_on_exit: Option<CloseOnExit>,
     tmux_session: Option<RawTmuxSession>,
     tab_color: Option<String>,
@@ -1013,6 +1018,7 @@ impl RawProfile {
             padding: self.padding.or_else(|| base.padding.clone()),
             scrollbar_state: self.scrollbar_state.or_else(|| base.scrollbar_state.clone()),
             show_marks_on_scrollbar: self.show_marks_on_scrollbar.or(base.show_marks_on_scrollbar),
+            retro_terminal_effect: self.retro_terminal_effect.or(base.retro_terminal_effect),
             close_on_exit: self.close_on_exit.or(base.close_on_exit),
             tmux_session: self.tmux_session.or_else(|| base.tmux_session.clone()),
             host_sessions: self.host_sessions.or(base.host_sessions),
@@ -1072,6 +1078,7 @@ impl RawProfile {
             padding: self.padding.and_then(|p| p.read()).unwrap_or_default(),
             scrollbar: !self.scrollbar_state.is_some_and(|state| state.eq_ignore_ascii_case("hidden")),
             marks_on_scrollbar: self.show_marks_on_scrollbar.unwrap_or(true),
+            retro_effect: self.retro_terminal_effect.unwrap_or(false),
             close_on_exit: self.close_on_exit.unwrap_or_default(),
             source: self.source,
             tmux_session: self.tmux_session.as_ref().and_then(RawTmuxSession::read).filter(|_| ssh.is_some()),
@@ -1909,7 +1916,7 @@ mod tests {
             "profiles": {
                 "defaults": { "font": { "face": "JetBrains Mono", "size": 12 }, "colorScheme": "One Half Dark" },
                 "list": [
-                    { "name": "Zsh", "cursorShape": "filledBox", "font": { "size": 14 }, "shellIntegration": false, "markFailedCommands": false, "padding": "4, 2", "scrollbarState": "hidden", "showMarksOnScrollbar": false },
+                    { "name": "Zsh", "cursorShape": "filledBox", "font": { "size": 14 }, "shellIntegration": false, "markFailedCommands": false, "padding": "4, 2", "scrollbarState": "hidden", "showMarksOnScrollbar": false, "experimental.retroTerminalEffect": true },
                     { "name": "Bash", "hidden": true },
                     {
                         "guid": "{2c4de342-38b7-51cf-b940-2309a097f518}",
@@ -1957,6 +1964,7 @@ mod tests {
         assert!(build.shell_integration, "on unless turned off");
         assert!(build.mark_failed_commands && !zsh.mark_failed_commands, "on unless turned off, as Zsh does");
         assert!(build.scrollbar && build.marks_on_scrollbar && !zsh.scrollbar && !zsh.marks_on_scrollbar);
+        assert!(!build.retro_effect && zsh.retro_effect, "the retro effect only where asked for");
         assert_eq!(zsh.padding, Padding { left: 4.0, top: 2.0, right: 4.0, bottom: 2.0 });
         assert_eq!(build.padding, Padding::all(0.0), "a plain number is read too");
         assert_eq!(settings.scheme(&build.color_scheme).background, Color(0x10, 0x10, 0x10));

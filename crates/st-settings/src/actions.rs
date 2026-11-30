@@ -115,6 +115,8 @@ pub enum Action {
     OpenSettingsFile,
     /// Open the settings window.
     OpenSettings,
+    /// Show the About box: the version, the licence and what is used from others.
+    OpenAbout,
     /// Show the tabs as a list down the left side, with what each is doing, or go back to
     /// the tab strip.
     ToggleSidebar,
@@ -282,6 +284,7 @@ impl Action {
             Action::OpenNewTabDropdown => "Terminal.OpenNewTabDropdown".into(),
             Action::OpenSettingsFile => "Terminal.OpenSettingsFile".into(),
             Action::OpenSettings => "Terminal.OpenSettingsUI".into(),
+            Action::OpenAbout => "Terminal.OpenAboutDialog".into(),
             Action::ToggleSidebar => "Terminal.ToggleSidebar".into(),
             Action::Copy => "Terminal.CopyToClipboard".into(),
             Action::Paste => "Terminal.PasteFromClipboard".into(),
@@ -374,6 +377,7 @@ impl Action {
             "OpenNewTabDropdown" => Action::OpenNewTabDropdown,
             "OpenSettingsFile" => Action::OpenSettingsFile,
             "OpenSettingsUI" => Action::OpenSettings,
+            "OpenAboutDialog" => Action::OpenAbout,
             "ToggleSidebar" => Action::ToggleSidebar,
             "CopyToClipboard" => Action::Copy,
             "PasteFromClipboard" => Action::Paste,
@@ -529,6 +533,7 @@ impl Action {
             "openNewTabDropdown" => Action::OpenNewTabDropdown,
             "openSettings" if text("target").is_none_or(|t| t == "settingsFile") => Action::OpenSettingsFile,
             "openSettings" if text("target") == Some("settingsUI") => Action::OpenSettings,
+            "openAbout" => Action::OpenAbout,
             "toggleSidebar" => Action::ToggleSidebar,
             "copy" => Action::Copy,
             "paste" => Action::Paste,
@@ -645,6 +650,7 @@ impl Action {
             Action::OpenNewTabDropdown => "Show the profile menu".into(),
             Action::OpenSettingsFile => "Open the settings file".into(),
             Action::OpenSettings => "Settings".into(),
+            Action::OpenAbout => "About smarterterm".into(),
             Action::ToggleSidebar => "Show or hide the sidebar".into(),
             Action::Copy => "Copy".into(),
             Action::Paste => "Paste".into(),
@@ -778,6 +784,7 @@ impl Action {
             Action::ExportBuffer,
             Action::OpenSettings,
             Action::OpenSettingsFile,
+            Action::OpenAbout,
         ]);
         // The rarer ones last: among actions that answer what was typed equally well, the
         // palette offers the earlier one first, and "close" should not start with the action

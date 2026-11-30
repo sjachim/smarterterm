@@ -132,6 +132,9 @@ pub struct TerminalOptions {
     pub copy_html: bool,
     /// A copy also offers the text as Rich Text Format, with the same looks.
     pub copy_rtf: bool,
+    /// Scan lines over the text and a glow round it, as an old screen had
+    /// (`experimental.retroTerminalEffect`).
+    pub retro: bool,
     /// A picture behind the text.
     pub background: Option<Background>,
     /// How much of the background colour is drawn, from 0 to 1: under 1, what is behind the
@@ -228,6 +231,7 @@ impl Default for TerminalOptions {
             scrollbar_marks: true,
             copy_html: false,
             copy_rtf: false,
+            retro: false,
             background: None,
             opacity: 1.0,
             unfocused: None,
@@ -308,6 +312,8 @@ mod imp {
         pub(super) copy_html: Cell<bool>,
         /// A copy also offers Rich Text Format (`copy_rtf` of the options).
         pub(super) copy_rtf: Cell<bool>,
+        /// Scan lines and a glow (`retro` of the options).
+        pub(super) retro: Cell<bool>,
         /// The font's family, for that HTML.
         pub(super) font_family: RefCell<String>,
         /// The profile's OpenType features (`font_features` of the options).
@@ -485,6 +491,7 @@ mod imp {
                 mark_failed: Cell::new(true),
                 copy_html: Cell::new(false),
                 copy_rtf: Cell::new(false),
+                retro: Cell::new(false),
                 font_family: RefCell::new(String::new()),
                 font_features: RefCell::new(String::new()),
                 background: RefCell::new(None),
@@ -853,6 +860,7 @@ impl TerminalView {
         imp.mark_failed.set(options.mark_failed_commands);
         imp.copy_html.set(options.copy_html);
         imp.copy_rtf.set(options.copy_rtf);
+        imp.retro.set(options.retro);
         // Rows drawn with other features are not this text's picture.
         if imp.font_features.replace(options.font_features.clone()) != options.font_features {
             imp.rows.borrow_mut().clear();
@@ -890,6 +898,7 @@ impl TerminalView {
         imp.mark_failed.set(options.mark_failed_commands);
         imp.copy_html.set(options.copy_html);
         imp.copy_rtf.set(options.copy_rtf);
+        imp.retro.set(options.retro);
         // Rows drawn with other features are not this text's picture.
         if imp.font_features.replace(options.font_features.clone()) != options.font_features {
             imp.rows.borrow_mut().clear();
@@ -1078,6 +1087,7 @@ impl TerminalView {
         imp.mark_failed.set(options.mark_failed_commands);
         imp.copy_html.set(options.copy_html);
         imp.copy_rtf.set(options.copy_rtf);
+        imp.retro.set(options.retro);
         // Rows drawn with other features are not this text's picture.
         if imp.font_features.replace(options.font_features.clone()) != options.font_features {
             imp.rows.borrow_mut().clear();

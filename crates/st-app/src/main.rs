@@ -3,6 +3,7 @@
 //! Usage: `smarterterm [-e PROGRAM [ARGS...] | --quake | new-tab … ; split-pane …]`. Without
 //! any of them the first tab runs the default profile.
 
+mod about;
 mod agent;
 mod control;
 mod hosted;
@@ -26,7 +27,7 @@ use gtk::{gio, glib};
 
 use st_pty::Command;
 
-const APP_ID: &str = "dev.smarterterm.Smarterterm";
+pub(crate) const APP_ID: &str = "dev.smarterterm.Smarterterm";
 
 /// The program for the first tab: what follows `-e`, if anything.
 const USAGE: &str = "usage: smarterterm [-e PROGRAM [ARGS...] | --quake | COMMANDS]

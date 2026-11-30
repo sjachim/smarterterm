@@ -76,15 +76,15 @@ Rust comes from rustup (`~/.cargo/bin`; run `. ~/.cargo/env` in a shell that pre
   machine, static, for every musl Linux target rustup has (`aarch64-unknown-linux-musl` is installed
   here); into `target/host-helpers`, which the app in a checkout and `tools/build-deb.sh` both use.
   Run it before building a package, after a change to `st-session`, `st-core` or `st-pty`.
-- `tools/wayland-check.sh` — what only a Wayland compositor shows (15 checks): the quake window asked
-  for from another program, and shown and hidden many times in a row, and a window behind seen through a pane with an `opacity`, under a private headless GNOME
+- `tools/wayland-check.sh` — what only a Wayland compositor shows (18 checks): the quake window asked
+  for from another program, and shown and hidden many times in a row, a window behind seen through a pane with an `opacity`, and a tab dragged out onto another program's window (a real drag through the compositor's pointer), under a private headless GNOME
   Shell with its own D-Bus session, runtime directory and virtual keyboard. Xvfb cannot stand in for
-  this. Run it after a change to how windows are shown, hidden or brought forward, or to how a window's or a pane's background is drawn.
+  this. Run it after a change to how windows are shown, hidden or brought forward, or to how a window's or a pane's background is drawn, or to tab dragging.
 - `tools/secret-service-check.sh` — an endpoint's API key through the Secret Service: a private
   GNOME Keyring in a private D-Bus session (own home, runtime directory and password); smarterterm's
   ignored test stores a key (`st-app/src/secrets.rs`), the helper's reads it back, `secret-tool`
   finds it. Run it after a change to how keys are stored or read.
-- `tools/a11y-check.sh [display]` — what a screen reader reads, sees selected and is told of the text's look (AT-SPI, 18 checks), on a private Xvfb display inside a private
+- `tools/a11y-check.sh [display]` — what a screen reader reads, sees selected and is told of the text's look (AT-SPI, 20 checks; also the About box), on a private Xvfb display inside a private
   D-Bus session whose only service is the accessibility bus. Never use a plain `dbus-run-session` for
   such tests: its standard service directories start portals, gvfs and the keyring with the real
   `XDG_RUNTIME_DIR`, which reach the user's desktop session.

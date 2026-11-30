@@ -188,6 +188,33 @@ check("select all gives the whole screen as selected", selections() == [(0, coun
 notices = act("click", "200", "220")
 check("a click selects nothing again, and the screen reader is told", selections() == [] and told(notices), (selections(), notices))
 
+# ---- the About box ----
+def labels(node, out, depth=0):
+    """The names of everything under a node: a label's name is its text."""
+    if node is None or depth > 80:
+        return out
+    out.append(node.get_name() or "")
+    for i in range(node.get_child_count()):
+        labels(node.get_child_at_index(i), out, depth + 1)
+    return out
+
+def app_labels():
+    desktop = Atspi.get_desktop(0)
+    found = []
+    for i in range(desktop.get_child_count()):
+        app = desktop.get_child_at_index(i)
+        if app and "smarterterm" in (app.get_name() or "").lower():
+            labels(app, found)
+    return found
+
+version = sys.argv[3]
+act("key", "ctrl+shift+p", "sleep", "0.5", "type", "about smarterterm", "sleep", "0.4", "key", "Return", wait=1.5)
+seen = app_labels()
+check("the About box (openAbout) shows the program's name and version", "smarterterm" in seen and version in seen,
+      [name for name in seen if name][:12])
+act("key", "Escape", wait=1)
+check("and Escape closes it", version not in app_labels())
+
 print(f"{checks - failed} of {checks} checks passed")
 sys.exit(1 if failed else 0)
 PY
@@ -201,7 +228,7 @@ sleep 1
 sleep 3
 DISPLAY=:$n python3 -I "$repo/tools/xtest.py" click 300 200 sleep 0.3 type "echo hello-a11y" key Return sleep 1 \\
   type "sh ~/look.sh" key Return sleep 1.5
-/usr/bin/python3 -I "$work/read.py" :$n "$repo/tools/xtest.py" 2>&1; result=\$?
+/usr/bin/python3 -I "$work/read.py" :$n "$repo/tools/xtest.py" "$("$bin/smarterterm" --version | cut -d" " -f2)" 2>&1; result=\$?
 kill \$app; sleep 0.5; kill \$xvfb
 exit \$result
 SH

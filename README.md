@@ -58,7 +58,7 @@ Keys are Windows Terminal's defaults, and can be changed in the settings file:
 | (no key) | Zoom the pane: it fills the tab, the other panes out of view until asked again or until you split, close or move among them (`Terminal.TogglePaneZoom`) |
 | (no key) | Move the pane to a tab of its own, its program running on (`Terminal.MovePaneToNewTab`) |
 | (no key) | Move the pane to another tab or window, chosen from a list: it joins that tab beside the pane that was active there, and its own tab closes if it was alone in it, its window with its last tab (`Terminal.MovePaneToAnotherTab`). A key can name the tab outright, as in Windows Terminal: `{ "command": { "action": "movePane", "index": 0 }, "keys": "ctrl+alt+m" }` for the first tab, `"window": 2` for another window (the ids `stctl list-windows` gives), `"window": "new"` for a window of its own |
-| (no key) | Move the pane, or the tab, to a new window of its own (`Terminal.MovePaneToNewWindow`, `Terminal.MoveTabToNewWindow`, Windows Terminal's `moveTab` with `"window": "new"`). A tab can also be dragged from the row of tabs to another window's, or out of every window to get one of its own |
+| (no key) | Move the pane, or the tab, to a new window of its own (`Terminal.MovePaneToNewWindow`, `Terminal.MoveTabToNewWindow`, Windows Terminal's `moveTab` with `"window": "new"`). A tab can also be dragged to another window's tabs or terminal to join it, or let go anywhere outside our windows (the desktop, another program) to get one of its own |
 | (no key) | Swap the pane with the one on a side (`Terminal.SwapPaneLeft` … `Down`), turn a split from side by side to one above the other and back (`Terminal.ToggleSplitOrientation`) |
 | (no key) | Move the tab left or right (`Terminal.MoveTabBackward`, `Terminal.MoveTabForward`), close the other tabs or the tabs to the right (`Terminal.CloseOtherTabs`, `Terminal.CloseTabsAfter`) |
 | (no key) | Broadcast input: what you type or paste in one pane of the tab goes to all its panes, each marked "Broadcast" (`Terminal.ToggleBroadcastInput`) |
@@ -79,6 +79,7 @@ Keys are Windows Terminal's defaults, and can be changed in the settings file:
 | Ctrl+Shift+O / Ctrl+Shift+L | Select what the previous / next command printed (needs shell integration) |
 | Ctrl+Shift+S | Sidebar: the tabs as a list at the left, each with its state (running, failed, idle, what the agent is doing), directory and git branch; "Agents" in its header keeps only the tabs an agent works in |
 | Ctrl+, | Settings window: start-up, appearance, the agent, each profile's own settings, and a list of all keys |
+| (no key) | The About box: the version, the licence and what is used from others, with versions to copy into a bug report (`Terminal.OpenAboutDialog`, Windows Terminal's `openAbout`; also in the menu) |
 | Ctrl+Shift+, | Open the settings file (created from a template if missing) |
 | Ctrl+Shift+. | Show or hide the agent pane (also the button at the left of the status bar) |
 | Ctrl+Shift+I | Move the keyboard between the agent pane and the terminal |
@@ -726,6 +727,11 @@ window with no such profile is as opaque as ever. The desktop does the blending,
 compositor (GNOME on Wayland or X11 has one). There is no blur: `useAcrylic` is read and
 changes nothing.
 
+`"experimental.retroTerminalEffect": true` in a profile draws its panes as an old screen: a dark
+scan line every third pixel and a soft glow round the text, as in Windows Terminal
+([a picture](docs/screenshots/retro-effect.png)). Windows Terminal's own pixel shaders
+(`experimental.pixelShaderPath`) are HLSL for Direct3D and are not read.
+
 One tab can be given a colour of its own, whatever its profile says: "Tab colour" in the command
 palette (`Terminal.OpenTabColorPicker`) or "Colour…" in a tab's right-click menu offers a dozen
 and takes any other as `#RRGGBB`; "The Profile's Own" goes back. The colour is remembered with
@@ -873,7 +879,8 @@ Still missing, compared with Intelligent Terminal and the Windows Terminal it is
 
 - Copilot signed in (untried: no account here).
 - Windows: always on top, a quake window pinned to the top edge (a compositor's doing on Wayland).
-- Appearance: the blur of `useAcrylic` (the opacity works), shaders.
+- Appearance: the blur of `useAcrylic` (the opacity works), pixel shaders of one's own (the retro
+  effect works).
 
 Not affiliated with or endorsed by Microsoft.
 

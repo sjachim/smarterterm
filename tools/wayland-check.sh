@@ -73,6 +73,106 @@ total = picture.get_width() * picture.get_height()
 print(*(round(10 * n / total) for n in (red, half, black)))
 PY
 
+# The compositor's pointer and keyboard, driven through the same remote-desktop interface.
+cat > "$work/input.py" <<'PY'
+# Drive the compositor's pointer and keyboard: commands from the arguments, in order.
+#   to X Y       put the pointer at X, Y (from the top left corner)
+#   glide X Y    move it there in small steps, as a hand would
+#   down / up    the left button;  esc  the Escape key;  wait S  seconds
+import sys, time
+from gi.repository import Gio, GLib
+name, base = "org.gnome.Mutter.RemoteDesktop", "/org/gnome/Mutter/RemoteDesktop"
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+session = bus.call_sync(name, base, name, "CreateSession", None, GLib.VariantType("(o)"), 0, -1, None).unpack()[0]
+call = lambda method, args: bus.call_sync(name, session, name + ".Session", method, args, None, 0, -1, None)
+call("Start", None)
+at = [0.0, 0.0]
+WIDTH, HEIGHT = 1600, 900
+def move(dx, dy):
+    call("NotifyPointerMotionRelative", GLib.Variant("(dd)", (dx, dy)))
+    at[0] += dx; at[1] += dy
+args = sys.argv[1:]
+while args:
+    word = args.pop(0)
+    if word == "to":
+        x, y = float(args.pop(0)), float(args.pop(0))
+        # From the bottom right corner: the pointer pushed into the left edge opens the overview.
+        call("NotifyPointerMotionRelative", GLib.Variant("(dd)", (10000.0, 10000.0)))
+        time.sleep(0.05)
+        at[:] = [float(WIDTH - 1), float(HEIGHT - 1)]
+        while abs(at[0] - x) > 0.5 or abs(at[1] - y) > 0.5:
+            move(max(-50, min(50, x - at[0])), max(-50, min(50, y - at[1]))); time.sleep(0.01)
+    elif word == "glide":
+        x, y = float(args.pop(0)), float(args.pop(0))
+        steps = int(max(abs(x - at[0]), abs(y - at[1])) / 8) + 1
+        dx, dy = (x - at[0]) / steps, (y - at[1]) / steps
+        for _ in range(steps):
+            move(dx, dy); time.sleep(0.012)
+    elif word in ("down", "up"):
+        call("NotifyPointerButton", GLib.Variant("(ib)", (272, word == "down")))
+    elif word == "esc":
+        for down in (True, False):
+            call("NotifyKeyboardKeycode", GLib.Variant("(ub)", (1, down)))
+    elif word == "wait":
+        time.sleep(float(args.pop(0)))
+    time.sleep(0.05)
+call("Stop", None)
+PY
+
+cat > "$work/find.py" <<'PY'
+# Where things are on the screen: a picture taken by the shell (as shot.py in wayland-check.sh),
+# then the middle of the pixels of colour 1, and a point of colour 2 at least 60 pixels from
+# anything else, the closest such to the bottom left corner.
+import sys
+from gi.repository import Gio, GLib
+gi = __import__("gi"); gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+loop = GLib.MainLoop()
+Gio.bus_own_name_on_connection(bus, "org.gnome.Screenshot", Gio.BusNameOwnerFlags.NONE, lambda *a: loop.quit(), None)
+GLib.timeout_add_seconds(5, loop.quit)
+loop.run()
+path = sys.argv[1]
+bus.call_sync("org.gnome.Shell.Screenshot", "/org/gnome/Shell/Screenshot", "org.gnome.Shell.Screenshot", "Screenshot",
+              GLib.Variant("(bbs)", (False, False, path)), None, 0, -1, None)
+p = GdkPixbuf.Pixbuf.new_from_file(path)
+data, n, row, w, h = p.get_pixels(), p.get_n_channels(), p.get_rowstride(), p.get_width(), p.get_height()
+px = lambda x, y: tuple(data[y * row + x * n: y * row + x * n + 3])
+near = lambda c, want: all(abs(a - b) < 40 for a, b in zip(c, want))
+hexc = lambda s: tuple(int(s[i:i + 2], 16) for i in (1, 3, 5))
+one, two = hexc(sys.argv[2]), hexc(sys.argv[3])
+xs, ys = [], []
+for y in range(0, h):
+    for x in range(0, w):
+        if near(px(x, y), one):
+            xs.append(x); ys.append(y)
+if not xs:
+    sys.exit("none of colour one")
+print(sum(xs) // len(xs), sum(ys) // len(ys), end=" ")
+for d in range(60, min(w, h) // 2, 10):
+    x, y = d, h - d
+    if all(near(px(x + a, y + b), two) for a in (-60, 0, 60) for b in (-60, 0, 60) if 0 <= x + a < w and 0 <= y + b < h):
+        print(x, y); break
+else:
+    print("-1 -1")
+PY
+
+cat > "$work/foreign.py" <<'PY'
+# Another program's window, blue and maximised, that takes no drops: as the desktop's icons are
+# (a GTK 3 program; a GTK 4 window takes any drop as a drop on the bare desktop).
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, Gdk
+css = Gtk.CssProvider(); css.load_from_data(b"window { background: #0000ff; }")
+window = Gtk.Window(title="other")
+Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, 900)
+window.connect("destroy", Gtk.main_quit)
+# It takes files, as the desktop does, and so turns down a tab.
+window.drag_dest_set(Gtk.DestDefaults.ALL, [Gtk.TargetEntry.new("text/uri-list", 0, 0)], Gdk.DragAction.COPY | Gdk.DragAction.MOVE)
+window.maximize(); window.show_all()
+Gtk.main()
+PY
+
 cat > "$work/inner.sh" <<'INNER'
 bin=$1; work=$2
 checks=0; failed=0
@@ -161,10 +261,58 @@ filling front '#000000' 100
 sleep 2.5
 check "and with the opacity set back to 100 it is hidden, without a restart" "$(colours solid)" "0 0 9"
 
+# A tab dragged out of a window: dropped on another program's window that turns it down, as the
+# desktop's icons do (they take files), it gets a window of its own; Escape, or a drop on its own
+# window, keeps it in that window. A real drag through the compositor: Xvfb cannot do this one.
+kill $first $second 2>/dev/null; sleep 1
+mkdir -p "$work/tabs/smarterterm"
+echo '{ "restoreLayout": false, "defaultProfile": "One", "profiles": { "list": [
+ { "name": "One", "commandline": "/bin/bash --norc", "tabColor": "#00ff00", "background": "#000000" },
+ { "name": "Two", "commandline": "/bin/bash --norc", "tabColor": "#ff00ff", "background": "#000000" } ] } }' > "$work/tabs/smarterterm/settings.json"
+/usr/bin/python3 -I "$work/foreign.py" > "$work/foreign.log" 2>&1 &
+foreign=$!
+sleep 2
+two_tabs() { # a window with the tabs of profiles One and Two, the second chosen
+    XDG_CONFIG_HOME="$work/tabs" "$bin/smarterterm" > "$work/other.log" 2>&1 & second=$!
+    sleep 3
+    SMARTERTERM_SOCKET="$XDG_RUNTIME_DIR/smarterterm/$second.sock" "$bin/stctl" new-tab -p Two > /dev/null
+    sleep 1.5
+}
+tabs_now() { # the windows, and the profiles of each one's tabs in order
+    SMARTERTERM_SOCKET="$XDG_RUNTIME_DIR/smarterterm/$second.sock" "$bin/stctl" --json list-panes | /usr/bin/python3 -I -c "
+import sys, json
+d = json.load(sys.stdin); d = d.get('panes', d) if isinstance(d, dict) else d
+windows = {}
+for pane in d:
+    windows.setdefault(pane['window_id'], []).append(pane['profile'])
+print(' | '.join(' '.join(tabs) for _, tabs in sorted(windows.items())))"
+}
+drag() { # drag COLOUR WHERE...: from the tab marked with the colour, then the pointer's steps
+    read -r tx ty bx by < <(/usr/bin/python3 -I "$work/find.py" "$work/tabs.png" "$1" '#0000ff' 2>> "$work/shot.log")
+    shift
+    local steps=()
+    for step in "$@"; do
+        step=${step//TX/$tx}; step=${step//TY/$ty}; step=${step//BX/$bx}; step=${step//BY/$by}
+        steps+=("$step")
+    done
+    /usr/bin/python3 -I "$work/input.py" to "$tx" "$ty" wait 0.3 down glide $((tx + 10)) $((ty + 10)) "${steps[@]}" wait 0.4 up 2>> "$work/shot.log"
+    sleep 2
+}
+two_tabs
+drag '#ff00ff' glide BX BY
+check "a tab dropped on another program's window that turns it down gets a window of its own" "$(tabs_now)" "One | Two"
+kill $second 2>/dev/null; sleep 1; two_tabs
+drag '#ff00ff' glide TX 300 wait 0.4 esc wait 0.3
+check "Escape over its window keeps it there" "$(tabs_now)" "One Two"
+kill $second 2>/dev/null; sleep 1; two_tabs
+drag '#00ff00' glide TX 400
+check "dropped on its window's terminal it stays in that window, as the last tab" "$(tabs_now)" "Two One"
+kill $second $foreign 2>/dev/null; sleep 1
+
 kill $first $second $keyboard 2>/dev/null; sleep 1; kill $shell 2>/dev/null; wait 2>/dev/null
 if [ "$failed" != 0 ]; then
     grep -v '^$' "$work/shot.log" 2>/dev/null | tail -5
-    for log in quake other shell; do echo "--- $log.log"; grep -v '^$' "$work/$log.log" | tail -15 | cut -c1-240; done
+    for log in quake other foreign shell; do echo "--- $log.log"; grep -v '^$' "$work/$log.log" | tail -15 | cut -c1-240; done
 fi
 echo
 echo "$checks checks, $failed failed"

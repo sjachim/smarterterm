@@ -509,6 +509,98 @@ fn open_empty_window(app: &adw::Application) -> Option<adw::TabView> {
     windows().last().map(|handle| handle.tabs.clone())
 }
 
+/// A tab that libadwaita is dragging, as our windows see it: where the pointer was last, so that
+/// when the drag is refused it is known whether that was over one of our windows.
+#[derive(Default)]
+struct TabDrag {
+    drag: glib::WeakRef<gdk::Drag>,
+    /// The pointer is over one of our windows.
+    inside: bool,
+    /// It was last seen close to that window's edge.
+    near_edge: bool,
+    /// When it left our windows.
+    left: Option<std::time::Instant>,
+}
+
+thread_local! {
+    static TAB_DRAG: RefCell<TabDrag> = RefCell::default();
+}
+
+/// How close to a window's edge the pointer counts as on its way out.
+const DRAG_EDGE: f64 = 40.0;
+
+/// Let a tab dropped outside every window get a window of its own, wherever that is.
+///
+/// libadwaita gives the tab a window only when the drop lands on no surface at all: on Wayland
+/// the shell's own bar, on X11 the bare root window. A drop on the desktop (whose icons are a
+/// window of their own) or on another program's window is refused there, and GTK reports a
+/// refused drop as it reports Escape, so the tab went back to its row. Here a tab refused while
+/// the pointer was away from our windows is moved to a new window. Over our windows libadwaita
+/// decides: on another window's tabs or terminals the tab joins that window, and Escape, or a
+/// drop on its own window, leaves it where it was.
+fn watch_tab_drags(window: &adw::ApplicationWindow) {
+    let motion = gtk::DropControllerMotion::new();
+    motion.connect_enter(follow_tab_drag);
+    motion.connect_motion(follow_tab_drag);
+    motion.connect_leave(|_| {
+        TAB_DRAG.with_borrow_mut(|state| {
+            if state.inside {
+                state.inside = false;
+                state.left = Some(std::time::Instant::now());
+            }
+        })
+    });
+    window.add_controller(motion);
+}
+
+fn follow_tab_drag(motion: &gtk::DropControllerMotion, x: f64, y: f64) {
+    let Some(drag) = motion.drop().and_then(|drop| drop.drag()) else { return };
+    if !drag.formats().contains_type(adw::TabPage::static_type()) {
+        return;
+    }
+    let Some(widget) = motion.widget() else { return };
+    let (width, height) = (f64::from(widget.width()), f64::from(widget.height()));
+    let near_edge = x < DRAG_EDGE || y < DRAG_EDGE || x > width - DRAG_EDGE || y > height - DRAG_EDGE;
+    TAB_DRAG.with_borrow_mut(|state| {
+        if state.drag.upgrade().as_ref() != Some(&drag) {
+            *state = TabDrag::default();
+            state.drag.set(Some(&drag));
+            // After libadwaita's own handler, which has put the tab back in its row by then.
+            drag.connect_cancel(tab_drag_refused);
+        }
+        state.inside = true;
+        state.near_edge = near_edge;
+        state.left = None;
+    });
+}
+
+fn tab_drag_refused(drag: &gdk::Drag, reason: gdk::DragCancelReason) {
+    let over_ours = TAB_DRAG.with_borrow_mut(|state| {
+        // Escape over a window can look like the pointer leaving it, just before: not if it
+        // was well inside a moment ago.
+        let just_left_from_inside = !state.near_edge && state.left.is_some_and(|left| left.elapsed() < std::time::Duration::from_millis(150));
+        let over = state.inside || just_left_from_inside;
+        *state = TabDrag::default();
+        over
+    });
+    // No target at all: libadwaita has given the tab a window already.
+    if reason == gdk::DragCancelReason::NoTarget || over_ours {
+        return;
+    }
+    let Some(page) = drag.content().value(adw::TabPage::static_type()).ok().and_then(|value| value.get::<adw::TabPage>().ok()) else { return };
+    glib::idle_add_local_once(move || {
+        let Some(tabs) = page.child().ancestor(adw::TabView::static_type()).and_downcast::<adw::TabView>() else { return };
+        if tabs.n_pages() < 2 {
+            return;
+        }
+        let Some(to) = app_of(&tabs).and_then(|app| open_empty_window(&app)) else { return };
+        tabs.transfer_page(&page, &to, 0);
+        if let Some(window) = to.root().and_downcast::<gtk::Window>() {
+            window.present();
+        }
+    });
+}
+
 /// The application a tab view's window belongs to.
 fn app_of(tabs: &adw::TabView) -> Option<adw::Application> {
     tabs.root().and_downcast::<gtk::Window>()?.application().and_downcast()
@@ -904,6 +996,7 @@ pub(crate) fn options_for(settings: &Settings, profile: &Profile) -> TerminalOpt
             st_settings::CloseOnExit::Never => KeepOpen::Always,
         },
         mark_failed_commands: profile.mark_failed_commands,
+        retro: profile.retro_effect,
         scrollbar: profile.scrollbar,
         scrollbar_marks: profile.marks_on_scrollbar,
         copy_html: settings.copy_formatting.html,
@@ -2928,6 +3021,7 @@ fn carry_out(ctx: &Ctx, action: Action) -> bool {
                 crate::prefs::show(&window, settings, move || open_settings_file(weak.upgrade().as_ref()));
             }
         }
+        Action::OpenAbout => crate::about::show(ctx.window.upgrade().as_ref()),
         Action::RenameTab => rename_tab(ctx),
         Action::TabColor => choose_tab_color(ctx, None),
         Action::CloseTab => {
@@ -3024,6 +3118,7 @@ fn main_menu() -> gio::Menu {
     let settings = gio::Menu::new();
     item(&settings, "Preferences", Action::OpenSettings);
     item(&settings, "Open Settings File", Action::OpenSettingsFile);
+    item(&settings, "About smarterterm", Action::OpenAbout);
     menu.append_section(None, &settings);
     menu
 }
@@ -3548,6 +3643,7 @@ fn open_window(
     tabs.connect_page_detached(|tabs, _, _| refresh_sidebar(tabs));
     // A tab dragged out of every window gets one of its own.
     tabs.connect_create_window(|tabs| app_of(tabs).and_then(|app| open_empty_window(&app)));
+    watch_tab_drags(&window);
     // The last tab takes the window with it.
     tabs.connect_n_pages_notify(glib::clone!(
         #[weak]

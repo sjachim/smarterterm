@@ -60,6 +60,11 @@ pub(crate) fn failed_mark_x(m: CellMetrics, left_padding: f32) -> f32 {
     if left_padding >= width + 2.0 { ((left_padding - width) / 2.0).floor() - left_padding } else { 0.0 }
 }
 
+/// The retro effect's scan lines: one dark line in every so many pixels.
+const RETRO_LINES: f32 = 3.0;
+/// How strong the retro effect's glow round the text is.
+const RETRO_GLOW: f64 = 0.7;
+
 fn rgba(c: Rgb, alpha: f32) -> gdk::RGBA {
     gdk::RGBA::new(c.0 as f32 / 255.0, c.1 as f32 / 255.0, c.2 as f32 / 255.0, alpha)
 }
@@ -283,6 +288,23 @@ impl Pen<'_> {
 
 impl TerminalView {
     pub(crate) fn paint(&self, snapshot: &gtk::Snapshot, frame: &Frame) {
+        snapshot.save();
+        self.paint_content(snapshot, frame);
+        snapshot.restore();
+        if self.imp().retro.get() {
+            // Scan lines over everything, as on an old screen: a dark line every third pixel.
+            let whole = graphene::Rect::new(0.0, 0.0, self.width() as f32, self.height() as f32);
+            let (clear, dark) = (gdk::RGBA::new(0.0, 0.0, 0.0, 0.0), gdk::RGBA::new(0.0, 0.0, 0.0, 0.32));
+            snapshot.append_repeating_linear_gradient(
+                &whole,
+                &graphene::Point::new(0.0, 0.0),
+                &graphene::Point::new(0.0, RETRO_LINES),
+                &[gsk::ColorStop::new(0.0, clear), gsk::ColorStop::new(0.62, clear), gsk::ColorStop::new(0.62, dark), gsk::ColorStop::new(1.0, dark)],
+            );
+        }
+    }
+
+    fn paint_content(&self, snapshot: &gtk::Snapshot, frame: &Frame) {
         let imp = self.imp();
         let m = self.cell_metrics();
         let font = imp.font.borrow();
@@ -316,6 +338,10 @@ impl TerminalView {
         let mut cache = imp.rows.borrow_mut();
         let mut rows_on_screen = Vec::with_capacity(frame.rows.len());
         let mut images_on_screen = Vec::new();
+        // The rows are drawn apart, to be drawn twice with the retro effect; what lies over them
+        // (the selection) after them.
+        let text = gtk::Snapshot::new();
+        let mut over: Vec<(gdk::RGBA, graphene::Rect)> = Vec::new();
 
         for (y, row) in frame.rows.iter().enumerate() {
             let top = y as f32 * m.height;
@@ -340,10 +366,10 @@ impl TerminalView {
                 &*cache.entry(key).or_insert_with(|| pen.row(row, &mut textures))
             };
             if let Some(node) = node {
-                snapshot.save();
-                snapshot.translate(&graphene::Point::new(0.0, top));
-                snapshot.append_node(node);
-                snapshot.restore();
+                text.save();
+                text.translate(&graphene::Point::new(0.0, top));
+                text.append_node(node);
+                text.restore();
             }
 
             if let Some((start, end)) = selection {
@@ -358,18 +384,27 @@ impl TerminalView {
                         (if session_row == start.row { start.col } else { 0 }, if session_row == end.row { end.col.min(last_col) } else { last_col })
                     };
                     if first <= last {
-                        snapshot.append_color(
-                            &rgba(frame.default_fg, 0.3),
-                            &graphene::Rect::new(
-                                first as f32 * m.width,
-                                top,
-                                (last - first + 1) as f32 * m.width,
-                                m.height,
-                            ),
-                        );
+                        over.push((
+                            rgba(frame.default_fg, 0.3),
+                            graphene::Rect::new(first as f32 * m.width, top, (last - first + 1) as f32 * m.width, m.height),
+                        ));
                     }
                 }
             }
+        }
+        if let Some(node) = text.to_node() {
+            if imp.retro.get() {
+                // The glow: the same text again under it, blurred and fainter.
+                snapshot.push_opacity(RETRO_GLOW);
+                snapshot.push_blur(f64::from(m.height) * 0.2);
+                snapshot.append_node(&node);
+                snapshot.pop();
+                snapshot.pop();
+            }
+            snapshot.append_node(&node);
+        }
+        for (color, rect) in over {
+            snapshot.append_color(&color, &rect);
         }
 
         // Commands that failed: a thin bar along the left edge, from the prompt to the end of
