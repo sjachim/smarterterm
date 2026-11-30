@@ -8,16 +8,17 @@ verified, what failed or is unverified, and what needs him.
 You said: carry on overnight, don't waste time. Work goes on from where the evening left off.
 
 **What needs you:**
-- Install `target/deb/smarterterm_0.1.6_amd64.deb` (`sudo apt install ./target/deb/smarterterm_0.1.6_amd64.deb`)
+- Install `target/deb/smarterterm_0.1.7_amd64.deb` (`sudo apt install ./target/deb/smarterterm_0.1.7_amd64.deb`)
   and restart smarterterm, quake window included. You are on 0.1.1: nothing from the evening or
-  the night has been tried on your desktop. 0.1.2 to 0.1.5 were never installed and need not be.
+  the night has been tried on your desktop. 0.1.2 to 0.1.6 were never installed and need not be.
 - `docs/OPEN-QUESTIONS.md` has the choices taken for you, newest first; tonight's five: the web
   search engine (DuckDuckGo), Ctrl+wheel as font size, where a reopened pane comes back, where a
   provider's key is kept, and what the endpoints page writes.
 - Things worth a minute on the desktop: drag a tab out of the window (untested here), Ctrl+Shift
   with the wheel over a pane, "Reopen the tab or pane closed last" after Ctrl+Shift+W, and, if you
   have an OpenAI-compatible key, "Endpoints of your own" with OpenCode.
-- Commits `089d1a7`, `02890d8`, `587a990` on `m5-wta-vendor`; nothing pushed.
+- Commits `089d1a7` (0.1.5), `02890d8` (0.1.6), `587a990`, `78268c9` (0.1.7) on `m5-wta-vendor`;
+  nothing pushed.
 
 **Done in the evening (already reported in the chat):** RTF copy, fragments, a tab's own colour,
 the list of tabs on Ctrl+Tab (`tabSwitcherMode`, opt-in), `newTabMenu`, `unfocusedAppearance`
@@ -54,6 +55,9 @@ a key back from a private GNOME Keyring).
 smarterterm stores a key in a private GNOME Keyring, the helper reads it back, `secret-tool`
 finds it. The vendored helper's own suite: 3,028 of 3,124 pass (3,025 at the import), its
 custom-provider tests all of them; the 89 failures are in Windows-only areas, as before.
+**Checked (0.1.7):** the smoke test 289 of 289 on the debug build (2 new: a window's name), and
+289 of 289 on the release build the package holds; `tools/wayland-check.sh` 15 of 15 and
+`tools/a11y-check.sh` 18 of 18 on the release build.
 **Checked (0.1.6, release build, the package's):** the smoke test 287 of 287 (twice: before the
 Ollama guard of `587a990` and again on the package as it now is), `tools/wayland-check.sh` 15 of 15,
 `tools/a11y-check.sh` 18 of 18.
