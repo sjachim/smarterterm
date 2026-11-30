@@ -2,6 +2,13 @@
 
 Decisions Szymon made or accepted that outlive the current work. Newest first.
 
+- 2026-11-30 — **A tab dragged out of the window opens where GNOME puts it**, not under the
+  pointer. Under Wayland with GNOME 46 a program cannot place its own windows, and Mutter 46 lacks
+  xdg-toplevel-drag; a GNOME Shell extension that moves the window was offered and declined.
+  Revisit when the baseline's Mutter supports xdg-toplevel-drag (smarterterm would then need its
+  own code for it, since GTK does not use it).
+  Why: Szymon chose to leave it rather than ask users to enable an extension.
+
 - 2026-11-29 — **Nothing specific to Szymon's own setup goes into what may be shared**: no names
   or addresses of his machines, key files, home paths or his own settings in code, tests,
   scripts, the README or commit messages; the notes (`STATE.md`, `docs/`) speak of "a host", "a
