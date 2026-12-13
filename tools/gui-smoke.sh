@@ -582,7 +582,7 @@ sleep 1.5
 pane=$(focused_pane)
 x type "cd /tmp ; echo find-me-on-the-web" key Return sleep 0.5 key ctrl+shift+o sleep 0.4
 palette "search the web" 1.5
-check "search the web looks the selection up (searchWeb)" grep -qx 'https://duckduckgo.com/?q=%22find-me-on-the-web%22' "$work/opened.log"
+check "search the web looks the selection up (searchWeb)" grep -qx 'https://www.google.com/search?q=%22find-me-on-the-web%22' "$work/opened.log"
 palette "open the pane's folder" 1.5
 check "the pane's folder is handed to the file manager (openCWD)" grep -qxE '(file://)?/tmp' "$work/opened.log"
 x key ctrl+alt+e sleep 0.8

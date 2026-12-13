@@ -54,6 +54,7 @@
 
 pub mod inline_image;
 pub mod markdown;
+pub mod sparkline;
 pub mod tty;
 
 use std::fmt;

@@ -1,0 +1,15 @@
+[package]
+name = "stspark"
+description = "Show a sparkline, a chart the size of a word, inline in the terminal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+st-rich = { path = "../st-rich" }
+
+[dev-dependencies]
+base64.workspace = true
+png.workspace = true

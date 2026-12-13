@@ -2,6 +2,15 @@
 
 Decisions Szymon made or accepted that outlive the current work. Newest first.
 
+- 2026-12-13 — **Open questions of 2026-11-29/30 answered; all but one as defaulted.** Kept: the
+  questions before closing several tabs and before a multi-line or large paste are on; smarterterm's
+  own defaults for bold, the bell, double-click words and the tab row win over Windows Terminal's;
+  a reopened pane comes back in a tab of its own; Ctrl+Tab goes to the next tab at once; a restored
+  window's scrollback is written to disk (only with `persistedWindowLayout`); a `tmuxSession` host
+  is looked for for a day; Ctrl+wheel changes the font size. Changed: "Search the web" uses
+  Google (`https://www.google.com/search?q=%22%s%22`) when the settings name no engine.
+  Why: Szymon's answers.
+
 - 2026-11-30 — **A tab dragged out of the window opens where GNOME puts it**, not under the
   pointer. Under Wayland with GNOME 46 a program cannot place its own windows, and Mutter 46 lacks
   xdg-toplevel-drag; a GNOME Shell extension that moves the window was offered and declined.

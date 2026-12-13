@@ -3,12 +3,12 @@
 # the icon into ~/.local/share. Nothing is written outside your home directory and no root is
 # needed. `tools/install-local.sh --uninstall` removes exactly what it installed.
 #
-# Build first:  cargo build --release -p st-app -p stctl -p stex -p stmd -p st-session -p stlocal && tools/build-wta.sh --release
+# Build first:  cargo build --release -p st-app -p stctl -p stex -p stmd -p stspark -p st-session -p stlocal && tools/build-wta.sh --release
 set -eu
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 bin="${XDG_BIN_HOME:-$HOME/.local/bin}"
 share="${XDG_DATA_HOME:-$HOME/.local/share}"
-programs="smarterterm stctl stex stmd sthost stlocal"
+programs="smarterterm stctl stex stmd stspark sthost stlocal"
 id=dev.smarterterm.Smarterterm
 
 if [ "${1:-}" = "--uninstall" ]; then

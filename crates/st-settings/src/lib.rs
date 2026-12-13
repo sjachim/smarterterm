@@ -27,7 +27,7 @@ pub use ssh::{SSH_SOURCE, SshConfig, SshHost};
 use serde::Deserialize;
 
 /// Where "Search the web" looks the selection up unless the settings say otherwise.
-pub const DEFAULT_SEARCH_URL: &str = "https://duckduckgo.com/?q=%22%s%22";
+pub const DEFAULT_SEARCH_URL: &str = "https://www.google.com/search?q=%22%s%22";
 
 /// The scheme used when a profile names none, as in Windows Terminal.
 pub const DEFAULT_SCHEME: &str = "Monokai";

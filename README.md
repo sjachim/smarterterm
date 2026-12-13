@@ -384,6 +384,29 @@ package. Letters those fonts lack, such as ł, ę and ą inside `\text{…}`, ar
 the system and left out if it has none; name a font that has them with
 `RATEX_UNICODE_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf`.
 
+### Sparklines
+
+![Sparklines drawn by stspark: a line, bars, a three-row chart, block characters and a live chart](docs/screenshots/sparklines.png)
+
+`stspark` draws a row of numbers as a chart the size of a word, an inline image as `stex` prints
+formulas, so it can sit in a line of text:
+
+```bash
+stspark 3 5 4 8 6 9 7 12                              # a line, a dot on the last value
+stspark --bars 3 5 4 8 6 9 7 12                       # bars
+echo "load $(stspark -n 3 5 4 8 6 9)"                 # in a line of text (-n: no newline)
+seq 100 | awk '{print sin($1/8)}' | stspark --rows 3 --width 40   # from a pipe, three rows tall
+stspark --text 3 5 4 8 6 9                            # ▁▃▂▇▅█: block characters, for any terminal
+vmstat 1 | awk '{print $15; fflush()}' | stspark -f --width 30    # live: redrawn in place
+stspark --png chart.png --min 0 --max 100 20 45 80    # a PNG file, fixed ends
+```
+
+The numbers come from the command line or standard input, separated by blanks, commas or
+newlines. The width is one column for every two values (4 to 40; as text, a character for each, up
+to 80) unless `--width` says; more values
+than there is room for are averaged. `--follow` (`-f`) reads numbers as they come, skips words that
+are not numbers (a header line), and keeps the last 60 (`--points`). `--color` sets the colour.
+
 ### Markdown
 
 ![A Markdown document shown by stmd](docs/screenshots/m9-stmd-markdown.png)

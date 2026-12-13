@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/st-core", "crates/st-pty", "crates/st-settings", "crates/st-proto", "crates/st-gtk", "crates/st-app", "crates/stctl", "crates/st-rich", "crates/stex", "crates/stmd", "crates/st-tmux", "crates/st-session", "crates/stlocal"]
+members = ["crates/st-core", "crates/st-pty", "crates/st-settings", "crates/st-proto", "crates/st-gtk", "crates/st-app", "crates/stctl", "crates/st-rich", "crates/stex", "crates/stspark", "crates/stmd", "crates/st-tmux", "crates/st-session", "crates/stlocal"]
 # Upstream's agent orchestrator, vendored. It is its own Cargo package with its own lock file and is
 # built from its directory; see vendor/intelligent-terminal/VENDORED.md.
 exclude = ["vendor"]
@@ -39,6 +39,8 @@ ratex-types = "=0.1.16"
 # The version RaTeX itself uses, so that st-rich builds one copy of it.
 png = "0.17"
 base64 = "0.22"
+# Sparklines in st-rich (already in the tree through RaTeX's renderer). BSD-3-Clause.
+tiny-skia = "0.11"
 nix = { version = "0.29", default-features = false, features = ["poll", "process", "term"] }
 # Markdown in the terminal (st-rich, stmd). pulldown-cmark (MIT) without its HTML renderer and its
 # command-line program; unicode-width (MIT OR Apache-2.0) to count the columns a text takes.

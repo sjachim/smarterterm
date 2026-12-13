@@ -1,5 +1,5 @@
 # STATE — smarterterm (Intelligent Terminal for Ubuntu, GTK4 + Rust)
-Updated: 2026-11-30 (late morning) · by Claude Code (Fable 5.2)
+Updated: 2026-12-13 · by Claude Code (Opus 5.5)
 
 ## Goal
 A Linux (Ubuntu first) terminal emulator in Rust + GTK4 that matches Microsoft's Intelligent Terminal
@@ -434,6 +434,16 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-12-13 `stspark`, sparklines: a row of numbers as a chart the size of a word, an inline image
+  as `stex` prints formulas (`st_rich::sparkline`, drawn with tiny-skia): a line with a light area
+  and a dot on the last value, or `--bars`; `--rows`, `--width`, `--min/--max`, `--color`; `--text`
+  writes block characters for any terminal; `--follow` redraws in place as numbers come (clears its
+  cells with ECH first: images with transparent backgrounds pile up in a cell otherwise). Checked by
+  unit tests and a screenshot on a private Xvfb display (`docs/screenshots/sparklines.png`). In the
+  package and `install-local.sh`. Not yet in `stmd` or the Python prompt. Also: the open questions of
+  2026-11-29/30 that Szymon answered are in `DECISIONS.md`; "Search the web" defaults to Google
+  (the smoke test's check was changed to match but the smoke test was not rerun); `serde_json`
+  1.0.157 and `pin-project-lite` 0.2.19 for new advisories.
 - 2026-11-30 (late morning, unattended) About thirty more Windows Terminal settings read (global:
   copyOnSelect, wordDelimiters, trimPaste, warning.multiLinePaste/largePaste/confirmCloseAllTabs,
   newTabPosition, rowsToScroll, focusFollowMouse, experimental.detectURLs, alwaysShowTabs,

@@ -2,11 +2,11 @@
 # Build a Debian package of smarterterm from the release binaries: target/deb/smarterterm_VERSION_ARCH.deb.
 # Only builds the file; installing it (`sudo apt install ./target/deb/smarterterm_*.deb`) is up to you.
 #
-# Build first:  cargo build --release -p st-app -p stctl -p stex -p stmd -p st-session -p stlocal && tools/build-wta.sh --release
+# Build first:  cargo build --release -p st-app -p stctl -p stex -p stmd -p stspark -p st-session -p stlocal && tools/build-wta.sh --release
 # and, for the session helper to fit hosts of other kinds as well, tools/build-host-helpers.sh
 # (what it has left in target/host-helpers is packed; without it the package is built all the same).
 #
-# Layout: the commands in /usr/bin (smarterterm, stctl, stex, stmd, sthost, stlocal); the agent helper,
+# Layout: the commands in /usr/bin (smarterterm, stctl, stex, stmd, stspark, sthost, stlocal); the agent helper,
 # not a command of its own, in /usr/libexec/smarterterm/wta, where smarterterm looks for it; the
 # session helpers for hosts of other kinds in /usr/libexec/smarterterm/hosts; the
 # launcher entry and icon under /usr/share; the licence and notices in /usr/share/doc/smarterterm,
@@ -14,7 +14,7 @@
 set -eu
 umask 022
 repo="$(cd "$(dirname "$0")/.." && pwd)"
-programs="smarterterm stctl stex stmd sthost stlocal"
+programs="smarterterm stctl stex stmd stspark sthost stlocal"
 id=dev.smarterterm.Smarterterm
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$repo/Cargo.toml" | head -1)
 arch=$(dpkg --print-architecture)

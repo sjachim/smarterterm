@@ -1,6 +1,6 @@
 [package]
 name = "st-rich"
-description = "Rich content for smarterterm, rendered without a display: LaTeX formulas to pixels, Markdown to terminal text"
+description = "Rich content for smarterterm, rendered without a display: LaTeX formulas and sparklines to pixels, Markdown to terminal text"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,4 +16,5 @@ ratex-layout.workspace = true
 ratex-parser.workspace = true
 ratex-render.workspace = true
 ratex-types.workspace = true
+tiny-skia.workspace = true
 unicode-width.workspace = true
