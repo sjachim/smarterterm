@@ -1089,7 +1089,7 @@ mod tests {
     fn a_scheme_is_copied_changed_and_removed() {
         let start = "// mine\n{\n    \"copyOnSelect\": true // the shell\n}\n";
         let campbell = Settings::parse("", &Machine::default()).scheme("Campbell").clone();
-        let copy = ColorScheme { name: "Campbell (mine)".into(), ..campbell.clone() };
+        let copy = ColorScheme { name: "Campbell (mine)".into(), ..campbell };
 
         let added = add_scheme(start, &copy).unwrap();
         assert!(added.starts_with("// mine\n{\n    \"schemes\": [\n        { \"name\": \"Campbell (mine)\", \"foreground\": \"#cccccc\""), "{added}");
@@ -1112,7 +1112,7 @@ mod tests {
         assert!(set_scheme_color(&changed, "Campbell (mine)", "pink", Color(0, 0, 0)).is_err());
 
         // A second scheme joins the list on a line of its own; taking both out leaves the rest.
-        let two = add_scheme(&changed, &ColorScheme { name: "Other".into(), ..campbell.clone() }).unwrap();
+        let two = add_scheme(&changed, &ColorScheme { name: "Other".into(), ..campbell }).unwrap();
         assert!(two.contains("},\n        { \"name\": \"Other\""), "{two}");
         let one = remove_scheme(&two, "Campbell (mine)").unwrap();
         assert!(!one.contains("Campbell (mine)") && one.contains("\"Other\""));

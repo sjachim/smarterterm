@@ -354,6 +354,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_agent_is_named_to_the_helper_with_its_model_the_way_it_takes_one() {
+        let agent = |model: Option<&str>| ResolvedAgent {
+            id: "claude".into(),
+            name: "Claude".into(),
+            command: "claude-code-acp".into(),
+            model: model.map(str::to_string),
+        };
+        let base = ["--agent", "claude-code-acp", "--agent-id", "claude"];
+        assert_eq!(agent_arguments(&agent(None)), base);
+        assert_eq!(agent_arguments(&agent(Some("opus"))), [&base[..], &["--acp-model", "opus"]].concat());
+        assert_eq!(
+            agent_arguments(&agent(Some("custom:mine:llama3"))),
+            [&base[..], &["--custom-model-selection", "custom:mine:llama3"]].concat(),
+            "an endpoint of one's own goes by another option"
+        );
+    }
+
+    #[test]
     fn the_helpers_list_of_sessions_is_read() {
         let listed = concat!(
             r#"{"session_id":"abc","provider_id":"claude","session_universe":null,"cwd":"/src/app","title":"fix the build","status":"Historical","last_activity_at_ms":1795914015792,"origin":"AgentPane","location":"Host"}"#,

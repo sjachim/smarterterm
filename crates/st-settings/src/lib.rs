@@ -2011,13 +2011,13 @@ mod tests {
         assert_eq!(build.command(), Some((ssh.clone(), vec!["build".into()])));
         assert_eq!(build.ssh, Some(SshHost { name: "build".into(), options: Vec::new(), own_sharing: false, remote_command: false }));
         // A name a shell would trip over is quoted in the command line.
-        assert_eq!(settings.profiles[3].command(), Some((ssh.clone(), vec!["my;box".into()])));
+        assert_eq!(settings.profiles[3].command(), Some((ssh, vec!["my;box".into()])));
         assert!(settings.profiles[4].ssh.as_ref().unwrap().own_sharing);
         assert_eq!(settings.default_profile().name, "Zsh", "the default is still the login shell");
         assert!(settings.warnings.is_empty());
 
         // Without an `ssh` program there is nothing to run them with.
-        let no_program = Machine { path: Vec::new(), ..machine.clone() };
+        let no_program = Machine { path: Vec::new(), ..machine };
         assert_eq!(Settings::parse("", &no_program).profiles.len(), 2);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -2162,7 +2162,7 @@ mod tests {
             &machine,
         );
         let picture = |name: &str| settings.profiles.iter().find(|p| p.name == name).unwrap().background_image.clone();
-        let home = machine.home.clone().unwrap();
+        let home = machine.home.unwrap();
         assert_eq!(picture("Pictured"), Some(BackgroundImage { path: home.join("wall.png"), opacity: 0.25, stretch: StretchMode::Uniform, alignment: Alignment { x: 1.0, y: 1.0 } }));
         assert_eq!(picture("Loud"), Some(BackgroundImage { path: "/srv/w.jpg".into(), opacity: 1.0, stretch: StretchMode::UniformToFill, alignment: Alignment::default() }));
         assert_eq!((picture("Plain"), picture("Desk")), (None, None));

@@ -311,7 +311,7 @@ mod tests {
         };
         assert_eq!(request(&[]), plain);
         assert_eq!(request(&["-"]), plain);
-        assert_eq!(request(&["README.md"]), Request { file: Some("README.md".into()), ..plain.clone() });
+        assert_eq!(request(&["README.md"]), Request { file: Some("README.md".into()), ..plain });
         let all = Request {
             file: Some("notes.md".into()),
             width: Some(72),

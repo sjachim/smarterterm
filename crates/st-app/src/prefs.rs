@@ -171,7 +171,7 @@ fn endpoints_group(dialog: &adw::PreferencesDialog, settings: &Settings) -> adw:
     let fill: Rc<RefCell<Option<Filler>>> = Rc::default();
     let filler = {
         let group = group.downgrade();
-        let rows = rows.clone();
+        let rows = rows;
         let fill_again = Rc::downgrade(&fill);
         let say = say.clone();
         move || {
@@ -220,7 +220,7 @@ fn endpoints_group(dialog: &adw::PreferencesDialog, settings: &Settings) -> adw:
                 remove.update_property(&[gtk::accessible::Property::Label("Remove")]);
                 let refill = refill.clone();
                 let say = say.clone();
-                let gone = id.clone();
+                let gone = id;
                 remove.connect_clicked(move |_| {
                     let left: Vec<Value> = endpoints_in_file().into_iter().filter(|p| p.get("id").and_then(Value::as_str) != Some(gone.as_str())).collect();
                     match write(&["customModelProviders"], if left.is_empty() { None } else { Some(Value::Array(left)) }) {
@@ -329,7 +329,7 @@ fn add_endpoint(row: &adw::ActionRow, refill: impl Fn() + Clone + 'static, say: 
         }
         // The keyring may ask for its password: away from the window.
         let (tx, rx) = async_channel::bounded::<Result<(), String>>(1);
-        let account = id.clone();
+        let account = id;
         std::thread::spawn(move || {
             let label = format!("smarterterm: the key of {account}");
             let _ = tx.send_blocking(crate::secrets::store(crate::secrets::PROVIDER_SERVICE, &account, &label, &secret));
@@ -1100,7 +1100,7 @@ fn profiles_filler(
             #[strong]
             taken,
             move |_| {
-                let name = free_name("New profile", &taken, |n| if n == 1 { "New profile".into() } else { format!("New profile {n}") });
+                let name = free_name(&taken, |n| if n == 1 { "New profile".into() } else { format!("New profile {n}") });
                 let mut entry = serde_json::Map::new();
                 entry.insert("name".into(), json!(name));
                 entry.insert("guid".into(), json!(st_settings::new_guid()));
@@ -1161,7 +1161,7 @@ fn profiles_filler(
                 #[strong]
                 taken,
                 move |_| {
-                    let copy = free_name(&name, &taken, |n| if n == 1 { format!("{name} (copy)") } else { format!("{name} (copy {n})") });
+                    let copy = free_name(&taken, |n| if n == 1 { format!("{name} (copy)") } else { format!("{name} (copy {n})") });
                     // The profile as it is now, should the file have changed since the page was filled.
                     let Some(from) = Settings::load().profiles.into_iter().find(|p| p.name == name) else { return };
                     let written = write_with(|text| st_settings::edit::duplicate_profile(text, &from, &copy, &st_settings::new_guid()));
@@ -1369,7 +1369,7 @@ fn scroll_to(widget: &impl IsA<gtk::Widget>) {
 }
 
 /// The first of `candidates` (1, 2, ...) not among `taken`.
-fn free_name(_base: &str, taken: &[String], candidate: impl Fn(usize) -> String) -> String {
+fn free_name(taken: &[String], candidate: impl Fn(usize) -> String) -> String {
     (1..).map(candidate).find(|name| !taken.contains(name)).expect("some number is free")
 }
 
@@ -1388,7 +1388,7 @@ fn from_rgba(rgba: &gtk::gdk::RGBA) -> Color {
 /// A few lines in the scheme's colours, as Pango markup: a prompt, a listing, and the 16 colours.
 fn preview_markup(scheme: &ColorScheme) -> String {
     // Each piece is (text, colour); a line is padded to the longest so the background is a box.
-    let swatches = |colors: &[Color]| colors.iter().flat_map(|c| [(" ███".to_string(), Some(*c))]).collect::<Vec<_>>();
+    let swatches = |colors: &[Color]| colors.iter().map(|c| (" ███".to_string(), Some(*c))).collect::<Vec<_>>();
     let ansi = &scheme.ansi;
     let lines: Vec<Vec<(String, Option<Color>)>> = vec![
         vec![],
@@ -1815,3 +1815,65 @@ fn colours_page(
     page
 }
 
+#[cfg(test)]
+mod tests {
+    use super::{bindable, copy_name, free_name, preview_markup};
+    use st_settings::{KeyChord, Machine, Settings};
+
+    #[test]
+    fn only_keys_that_are_not_typed_into_the_terminal_can_be_shortcuts() {
+        let chord = |text: &str| KeyChord::parse(text).unwrap_or_else(|| panic!("{text} parses"));
+        for text in ["ctrl+t", "alt+1", "ctrl+shift+w", "f11", "f1", "shift+insert", "shift+page_up", "shift+end"] {
+            assert!(bindable(&chord(text)), "{text}");
+        }
+        for text in ["a", "shift+a", "enter", "shift+tab", "insert", "page_up"] {
+            assert!(!bindable(&chord(text)), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_new_name_is_the_first_that_is_free() {
+        let name = |n: usize| if n == 1 { "New profile".to_string() } else { format!("New profile {n}") };
+        assert_eq!(free_name(&[], name), "New profile");
+        let taken = ["New profile".to_string(), "New profile 2".to_string(), "New profile 4".to_string()];
+        assert_eq!(free_name(&taken, name), "New profile 3");
+    }
+
+    #[test]
+    fn a_copy_of_a_scheme_is_named_after_it_and_after_the_copies_there_are() {
+        let settings = Settings::parse("", &Machine::default());
+        let mut schemes = settings.schemes.clone();
+        assert_eq!(copy_name("Campbell", &schemes), "Campbell (copy)");
+        let mut copy = settings.scheme("Campbell").clone();
+        copy.name = "Campbell (copy)".to_string();
+        schemes.push(copy);
+        assert_eq!(copy_name("Campbell", &schemes), "Campbell (copy 2)");
+    }
+
+    #[test]
+    fn the_scheme_preview_is_markup_in_its_colours_with_every_line_as_wide() {
+        let settings = Settings::parse("", &Machine::default());
+        let mut scheme = settings.scheme("Campbell").clone();
+        scheme.name = "<b>&".to_string();
+        let markup = preview_markup(&scheme);
+        assert!(markup.starts_with(&format!("<span font_family=\"monospace\" foreground=\"{}\"", scheme.foreground.hex())));
+        assert!(markup.contains(&format!("<span foreground=\"{}\"> user@host</span>", scheme.ansi[10].hex())));
+        assert_eq!(markup.matches("███").count(), 16, "a swatch for each of the 16 colours");
+        // Without the markup, every line is as long, so the background is a box.
+        let plain: String = {
+            let mut text = String::new();
+            let mut inside = false;
+            for c in markup.chars() {
+                match c {
+                    '<' => inside = true,
+                    '>' => inside = false,
+                    c if !inside => text.push(c),
+                    _ => {}
+                }
+            }
+            text
+        };
+        let widths: Vec<usize> = plain.lines().map(|line| line.chars().count()).collect();
+        assert!(widths.windows(2).all(|pair| pair[0] == pair[1]), "{widths:?}");
+    }
+}

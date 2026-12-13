@@ -214,7 +214,7 @@ mod tests {
         // For a program to talk to, there is no terminal and nothing is asked.
         assert_eq!(arguments_piped(&own, "helper list", &[]).unwrap(), ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "own", "helper list"]);
         // Options of ours for the one connection come after the user's own.
-        let ported = SshHost { options: vec!["-p".into(), "2222".into()], ..own.clone() };
+        let ported = SshHost { options: vec!["-p".into(), "2222".into()], ..own };
         assert_eq!(
             arguments_running(&ported, "tmux -CC new", &["-o", "ServerAliveInterval=15"]).unwrap(),
             ["-p", "2222", "-o", "ServerAliveInterval=15", "-t", "own", "tmux -CC new"]

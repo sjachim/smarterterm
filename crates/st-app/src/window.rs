@@ -955,8 +955,7 @@ fn adjust_colors(setting: st_settings::AdjustColors) -> st_gtk::AdjustColors {
 /// How a profile's terminals look: its font, colour scheme, history size and cursor.
 pub(crate) fn options_for(settings: &Settings, profile: &Profile) -> TerminalOptions {
     let rgb = |c: st_settings::Color| Rgb(c.0, c.1, c.2);
-    // Windows Terminal's cursor names; a program that asks for a shape of its own gets one of
-    // the three terminals have in common.
+    // Windows Terminal's six cursor shapes, each drawn as it draws it; `true`: it blinks.
     let cursor_of = |shape: st_settings::CursorShape| match shape {
         st_settings::CursorShape::Bar => (CursorShape::Bar, true),
         st_settings::CursorShape::Underscore => (CursorShape::Underline, true),
@@ -986,36 +985,35 @@ pub(crate) fn options_for(settings: &Settings, profile: &Profile) -> TerminalOpt
         },
         align: (picture.alignment.x, picture.alignment.y),
     };
+    // The emulator's options with these colours and this cursor; the rest is the profile's.
+    let emulator = |palette: Option<Palette>, cursor: st_settings::CursorShape| EmulatorOptions {
+        palette,
+        scrollback: profile.history_size,
+        cursor: cursor_of(cursor),
+        intense_bold: profile.intense_text_style.bold,
+        intense_bright: profile.intense_text_style.bright,
+        answerback: profile.answerback.clone(),
+        detect_urls: settings.interaction.detect_urls,
+        adjust_colors: adjust_colors(profile.adjust_colors),
+    };
     TerminalOptions {
         profile: profile.name.clone(),
         font: profile.font.description(),
-        emulator: EmulatorOptions {
-            palette: colours(&profile.color_scheme, profile.foreground, profile.background, profile.cursor_color),
-            scrollback: profile.history_size,
-            cursor: cursor_of(profile.cursor_shape),
-            intense_bold: profile.intense_text_style.bold,
-            intense_bright: profile.intense_text_style.bright,
-            answerback: profile.answerback.clone(),
-            detect_urls: settings.interaction.detect_urls,
-            adjust_colors: adjust_colors(profile.adjust_colors),
-        },
+        emulator: emulator(
+            colours(&profile.color_scheme, profile.foreground, profile.background, profile.cursor_color),
+            profile.cursor_shape,
+        ),
         // What is not said for a pane without the keyboard is as it is with it.
         unfocused: profile.unfocused.as_ref().map(|unfocused| st_gtk::Unfocused {
-            emulator: EmulatorOptions {
-                palette: colours(
+            emulator: emulator(
+                colours(
                     unfocused.color_scheme.as_deref().unwrap_or(&profile.color_scheme),
                     unfocused.foreground.or(profile.foreground),
                     unfocused.background.or(profile.background),
                     unfocused.cursor_color.or(profile.cursor_color),
                 ),
-                scrollback: profile.history_size,
-                cursor: cursor_of(unfocused.cursor_shape.unwrap_or(profile.cursor_shape)),
-                intense_bold: profile.intense_text_style.bold,
-                intense_bright: profile.intense_text_style.bright,
-                answerback: profile.answerback.clone(),
-                detect_urls: settings.interaction.detect_urls,
-                adjust_colors: adjust_colors(profile.adjust_colors),
-            },
+                unfocused.cursor_shape.unwrap_or(profile.cursor_shape),
+            ),
             background: unfocused.background_image.as_ref().or(profile.background_image.as_ref()).map(picture),
             opacity: f32::from(unfocused.opacity.unwrap_or(profile.opacity)) / 100.0,
         }),
@@ -2579,7 +2577,7 @@ fn start_agent_pane(tabs: &adw::TabView, toasts: &adw::ToastOverlay, page: &adw:
         }
     };
     // The session starts in the pane's folder (the home directory when that is not known).
-    let folder = cwd.clone().or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+    let folder = cwd.or_else(|| std::env::var_os("HOME").map(PathBuf::from));
     if let Some(warning) = folder.and_then(|folder| crate::agent::folder_warning(&folder)) {
         toast(toasts, &warning, 15);
     }
@@ -3873,12 +3871,12 @@ fn open_window(
         window: window.downgrade(),
         toasts: toasts.clone(),
         tabs: tabs.clone(),
-        profiles_button: profiles.clone(),
+        profiles_button: profiles,
         tab_bar: tab_bar.clone(),
         sidebar: side.clone(),
         palette: palette.clone(),
         search: search.clone(),
-        window_title: window_title.clone(),
+        window_title,
         switching: Cell::new(false),
         chord_held: Cell::new(false),
         recent: RefCell::new(Vec::new()),
@@ -4210,8 +4208,82 @@ mod tests {
         assert_eq!(path_of_file_url("https://example.com/x"), None);
     }
 
-    use super::{agent_label, path_of_file_url, usage_label};
+    use super::{agent_label, options_for, path_of_file_url, status_line, url_encoded, usage_label};
     use serde_json::json;
+    use st_gtk::{CursorShape, KeepOpen, ProgramState, ProgramStatus, Rgb};
+    use st_settings::{Machine, Settings};
+
+    #[test]
+    fn a_selection_is_written_into_a_web_address_with_only_safe_bytes_as_they_are() {
+        assert_eq!(url_encoded("rust-lang_1.0~x"), "rust-lang_1.0~x");
+        assert_eq!(url_encoded("a b&c=d/e?"), "a%20b%26c%3Dd%2Fe%3F");
+        assert_eq!(url_encoded("zażółć"), "za%C5%BC%C3%B3%C5%82%C4%87", "UTF-8, byte by byte");
+        assert_eq!(url_encoded("%s"), "%25s", "a percent sign cannot become a placeholder");
+    }
+
+    #[test]
+    fn a_programs_state_is_worded_for_the_sidebar() {
+        let status = |state, kind: Option<&str>, message: Option<&str>| ProgramStatus {
+            state,
+            kind: kind.map(str::to_string),
+            message: message.map(str::to_string),
+        };
+        let text = |s: &ProgramStatus| status_line(s).0;
+        assert_eq!(text(&status(ProgramState::Working, None, None)), "Working");
+        assert_eq!(text(&status(ProgramState::Blocked, None, None)), "Waiting for input");
+        assert_eq!(text(&status(ProgramState::Blocked, Some("question"), None)), "Waiting for input");
+        assert_eq!(text(&status(ProgramState::Blocked, Some("approval"), None)), "Waiting: approval");
+        assert_eq!(text(&status(ProgramState::Done, None, Some("3 files"))), "Completed: 3 files");
+        assert_eq!(text(&status(ProgramState::Error, None, None)), "Failed");
+    }
+
+    fn settings(json: &str) -> Settings {
+        Settings::parse(json, &Machine::default())
+    }
+
+    #[test]
+    fn a_profile_becomes_the_options_of_its_terminals() {
+        let settings = settings(
+            r##"{ "defaultProfile": "Box", "copyOnSelect": true, "rowsToScroll": 7,
+                 "profiles": { "list": [ { "name": "Box", "cursorShape": "vintage", "cursorHeight": 40,
+                    "opacity": 80, "closeOnExit": "never", "experimental.retroTerminalEffect": true,
+                    "bellStyle": ["window"], "historySize": 1234, "foreground": "#102030",
+                    "unfocusedAppearance": { "cursorShape": "emptyBox", "opacity": 50 } } ] } }"##,
+        );
+        let profile = settings.profiles.iter().find(|p| p.name == "Box").expect("the profile");
+        let options = options_for(&settings, profile);
+        assert_eq!(options.emulator.cursor, (CursorShape::Vintage(40), true));
+        assert_eq!(options.emulator.scrollback, 1234);
+        assert_eq!(options.emulator.palette.as_ref().unwrap().foreground, Rgb(0x10, 0x20, 0x30));
+        assert_eq!(options.opacity, 0.8);
+        assert_eq!(options.keep_open, KeepOpen::Always);
+        assert!(options.retro);
+        assert!(options.behaviour.copy_on_select && options.behaviour.rows_to_scroll == Some(7));
+        assert!(options.behaviour.bell_flash && !options.behaviour.bell_sound && !options.behaviour.bell_tells);
+        // Without the keyboard: what unfocusedAppearance says, and the profile's for the rest.
+        let unfocused = options.unfocused.expect("an unfocused look");
+        assert_eq!(unfocused.emulator.cursor, (CursorShape::EmptyBox, true));
+        assert_eq!(unfocused.opacity, 0.5);
+        assert_eq!(unfocused.emulator.palette.unwrap().foreground, Rgb(0x10, 0x20, 0x30));
+        assert_eq!(unfocused.emulator.scrollback, 1234);
+    }
+
+    #[test]
+    fn each_cursor_shape_of_the_settings_is_drawn_as_its_own() {
+        for (name, shape) in [
+            ("bar", CursorShape::Bar),
+            ("underscore", CursorShape::Underline),
+            ("doubleUnderscore", CursorShape::DoubleUnderline),
+            ("filledBox", CursorShape::Block),
+            ("emptyBox", CursorShape::EmptyBox),
+            ("vintage", CursorShape::Vintage(25)),
+        ] {
+            let settings = settings(&format!(r#"{{ "profiles": {{ "defaults": {{ "cursorShape": "{name}" }} }} }}"#));
+            let options = options_for(&settings, &settings.profiles[0]);
+            assert_eq!(options.emulator.cursor.0, shape, "{name}");
+            assert!(options.unfocused.is_none(), "no unfocused look unless asked for");
+        }
+    }
 
     #[test]
     fn usage_is_said_shortly_and_only_for_what_was_reported() {

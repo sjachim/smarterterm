@@ -3198,6 +3198,35 @@ mod tests {
     }
 
     #[test]
+    fn a_slice_of_text_counts_characters_and_stops_at_the_end() {
+        let text = "aé漢b";
+        assert_eq!(super::char_slice(text, 1, 3), "é漢");
+        assert_eq!(super::char_slice(text, 0, 99), "aé漢b", "an end past the end means to the end");
+        assert_eq!(super::char_slice(text, 3, 1), "", "an end before the start is empty");
+        assert_eq!(super::char_slice(text, 9, 12), "");
+    }
+
+    #[test]
+    fn the_programs_window_size_is_in_cells_and_pixels_without_overflow() {
+        let m = super::CellMetrics { width: 9.0, height: 18.0, baseline: 14.0, letter_spacing: 0 };
+        let geometry = super::pty_geometry(24, 80, m);
+        assert_eq!((geometry.rows, geometry.cols, geometry.pixel_width, geometry.pixel_height), (24, 80, 720, 432));
+        let huge = super::pty_geometry(100_000, 70_000, m);
+        assert_eq!((huge.rows, huge.cols, huge.pixel_width, huge.pixel_height), (u16::MAX, u16::MAX, u16::MAX, u16::MAX));
+        let grid = super::grid_size(24, 80, m);
+        assert_eq!((grid.rows, grid.cols, grid.cell_width_px, grid.cell_height_px), (24, 80, 9, 18));
+    }
+
+    #[test]
+    fn a_block_selection_spans_its_corners_in_either_order() {
+        use st_core::Point;
+        let (rows, cols) = super::block_of(Point { row: 5, col: 2 }, Point { row: -3, col: 7 });
+        assert_eq!((rows, cols), (-3..=5, 2..=7));
+        let (rows, cols) = super::block_of(Point { row: 1, col: 4 }, Point { row: 1, col: 4 });
+        assert_eq!((rows, cols), (1..=1, 4..=4));
+    }
+
+    #[test]
     fn an_offset_is_found_in_its_row() {
         let text = "one two\n\né漢x";
         assert_eq!(super::text_row(text, 0), (0, 0, 7));

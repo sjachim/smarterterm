@@ -232,7 +232,7 @@ fn all_panes() -> Vec<Located> {
                 found.push(Located { window: window.clone(), root: root.clone(), pane, is_agent: false });
             }
             if let Some(pane) = window::agent_pane(&page) {
-                found.push(Located { window: window.clone(), root: root.clone(), pane, is_agent: true });
+                found.push(Located { window: window.clone(), root, pane, is_agent: true });
             }
         }
     }
@@ -765,5 +765,28 @@ fn handle(method: &str, params: &Value) -> Outcome {
         }
 
         other => Err(format!("smarterterm has no method \"{other}\"")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{id_param, text_param};
+    use serde_json::json;
+
+    #[test]
+    fn an_id_comes_as_a_number_or_a_string_and_zero_or_empty_is_none() {
+        let params = json!({ "a": 7, "b": " 3f2a ", "c": 0, "d": "", "e": "0", "f": true });
+        assert_eq!(id_param(&params, "a").as_deref(), Some("7"));
+        assert_eq!(id_param(&params, "b").as_deref(), Some("3f2a"), "trimmed");
+        for key in ["c", "d", "e", "f", "missing"] {
+            assert_eq!(id_param(&params, key), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn a_text_parameter_is_a_string_that_is_not_empty() {
+        let params = json!({ "cwd": "/tmp", "empty": "", "number": 5 });
+        assert_eq!(text_param(&params, "cwd"), Some("/tmp"));
+        assert_eq!((text_param(&params, "empty"), text_param(&params, "number"), text_param(&params, "x")), (None, None, None));
     }
 }

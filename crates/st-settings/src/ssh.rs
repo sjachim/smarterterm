@@ -144,7 +144,7 @@ impl SshConfig {
     }
 
     fn read(&mut self, text: &str, scope: Scope, include: &mut dyn FnMut(&str) -> Vec<String>, depth: usize, files: &mut usize) {
-        self.sections.push(Section { scope: scope.clone(), sharing: false, remote_command: false });
+        self.sections.push(Section { scope, sharing: false, remote_command: false });
         for line in text.lines() {
             let Some((keyword, arguments)) = split_line(line) else { continue };
             match keyword.to_ascii_lowercase().as_str() {

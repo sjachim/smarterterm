@@ -149,6 +149,12 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
 - 2026-11-23 Rust installed with rustup (stable 1.100) at Szymon's approval; apt's newest is 1.89.
 
 ## Gotchas
+- `cargo fmt` reformats the existing code (there is no rustfmt.toml and the code is not in rustfmt's
+  default style): format only new files, or not at all. Checked out again after it rewrote
+  four files of st-rich on 2026-12-13.
+- The GUI smoke test's settings-window checks click at fixed places after fixed pauses: under a
+  heavy load (a load average over 10 from other programs) a different handful fails each run.
+  Look at `uptime` before reading anything into such failures.
 - A build from an empty `target/` runs the `*-sys` build scripts, which ask `pkg-config` for GTK,
   cairo and Pango: a Homebrew/Linuxbrew `pkg-config` first in `PATH` finds none of Ubuntu's `.pc`
   files. Build with `PKG_CONFIG=/usr/bin/pkg-config` then (incremental builds do not notice).
@@ -434,6 +440,16 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-12-13 Tests and tidying: unit tests for how a profile becomes its terminals' options
+  (`options_for`, every cursor shape, the unfocused look), web-address encoding, the sidebar's words
+  for a program's state, the settings window's shortcut rule, free names, scheme copies and preview
+  markup, the agent helper's options, the control socket's parameters, and st-gtk's text slices,
+  window sizes and block selections. `options_for` builds the emulator options in one place for
+  both looks; `free_name` lost an unused parameter; 18 redundant clones and 3 redundant field
+  names went. Unit tests, clippy (no warnings) and `cargo deny` pass. The GUI smoke test was run
+  twice under a load average of 14 to 18 from other work on the machine: 288 and 290 of 298, the
+  failures mostly the settings window's fixed-coordinate clicks, a different set each run, no
+  panic in the log. To be rerun on a quiet machine.
 - 2026-12-13 `stspark`, sparklines: a row of numbers as a chart the size of a word, an inline image
   as `stex` prints formulas (`st_rich::sparkline`, drawn with tiny-skia): a line with a light area
   and a dot on the last value, or `--bars`; `--rows`, `--width`, `--min/--max`, `--color`; `--text`

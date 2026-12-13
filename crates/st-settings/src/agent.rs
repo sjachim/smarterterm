@@ -581,7 +581,7 @@ mod tests {
         assert!(prompt.ends_with("$ make\nTOKEN=[hidden] failed\n") && !prompt.contains("abc123"), "{prompt}");
         assert_eq!(settings(Some("gemini")).delegate(&machine, "why?", Some(&context)).unwrap().args, ["why?"]);
         // A pane that shows nothing adds nothing.
-        let empty = TaskContext { text: " \n\n".into(), ..context.clone() };
+        let empty = TaskContext { text: " \n\n".into(), ..context };
         assert_eq!(sending.delegate(&machine, "why?", Some(&empty)).unwrap().args, ["why?"]);
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -578,7 +578,7 @@ fn lost(tabs: &adw::TabView, pane: &TerminalView, host: &SshHost, profile: &str,
         };
         eprintln!("smarterterm: {text}");
         let Some(toasts) = tabs.ancestor(adw::ToastOverlay::static_type()).and_downcast::<adw::ToastOverlay>() else { return };
-        let profile = entry.profile.clone();
+        let profile = entry.profile;
         let again = glib::clone!(
             #[weak]
             tabs,
@@ -591,7 +591,7 @@ fn lost(tabs: &adw::TabView, pane: &TerminalView, host: &SshHost, profile: &str,
         );
         let toast = window::toast_with_button(&toasts, &text, "Attach Again", again.clone());
         if let Some(program) = look {
-            crate::tmux::await_host(host.name.clone(), AWAITED_AS.to_string(), toast, program, host.clone(), again);
+            crate::tmux::await_host(host.name.clone(), AWAITED_AS.to_string(), toast, program, host, again);
         }
     });
 }
