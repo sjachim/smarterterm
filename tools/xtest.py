@@ -19,6 +19,11 @@ usage: xtest.py COMMAND [ARGS] [COMMAND [ARGS]] ...
   focus X Y           give the keyboard to the window at that place, as a window manager would on
                       a click there (a private display has none, and a window that asked for the
                       keyboard keeps it wherever the pointer goes)
+  mark                take a picture of the screen, for the next settle to compare with
+  settle [SECONDS]    wait for much of the screen to differ from the last mark (when there is
+                      one) and then to stay much the same for a moment: a window, page or dialog
+                      has opened or closed and been drawn. A blinking cursor does not count.
+                      Gives up after SECONDS (10 by default), saying so, and carries on.
   sleep SECONDS
 """
 import ctypes
@@ -41,6 +46,10 @@ x11.XKeysymToKeycode.restype = ctypes.c_ubyte
 x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
 x11.XkbKeycodeToKeysym.restype = ctypes.c_ulong
 x11.XkbKeycodeToKeysym.argtypes = [ctypes.c_void_p, ctypes.c_ubyte, ctypes.c_uint, ctypes.c_uint]
+x11.XGetImage.restype = ctypes.c_void_p
+x11.XGetImage.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_ulong, ctypes.c_int]
+x11.XDestroyImage.argtypes = [ctypes.c_void_p]
+x11.XDisplayWidth.argtypes = x11.XDisplayHeight.argtypes = [ctypes.c_void_p, ctypes.c_int]
 xtst.XTestFakeMotionEvent.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong]
 xtst.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
 xtst.XTestFakeButtonEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
@@ -139,7 +148,66 @@ def button(number, down):
     flush(0.03)
 
 
+class XImage(ctypes.Structure):
+    """The start of Xlib's XImage, as far as the size of its rows."""
+    _fields_ = [("width", ctypes.c_int), ("height", ctypes.c_int), ("xoffset", ctypes.c_int), ("format", ctypes.c_int),
+                ("data", ctypes.c_void_p), ("byte_order", ctypes.c_int), ("bitmap_unit", ctypes.c_int),
+                ("bitmap_bit_order", ctypes.c_int), ("bitmap_pad", ctypes.c_int), ("depth", ctypes.c_int),
+                ("bytes_per_line", ctypes.c_int)]
+
+
+def picture():
+    """The whole screen's pixels, and the length of a row of them in bytes."""
+    root = x11.XDefaultRootWindow(display)
+    width, height = x11.XDisplayWidth(display, 0), x11.XDisplayHeight(display, 0)
+    image = x11.XGetImage(display, root, 0, 0, width, height, 0xFFFFFFFF, 2)  # AllPlanes, ZPixmap
+    if not image:
+        return b"", 1
+    header = XImage.from_address(image)
+    pixels = ctypes.string_at(header.data, header.bytes_per_line * header.height)
+    row = header.bytes_per_line
+    x11.XDestroyImage(image)
+    return pixels, row
+
+
+def rows_changed(before, after):
+    """How many rows of pixels differ between two pictures."""
+    (a, row), (b, _) = before, after
+    if len(a) != len(b):
+        return 1 << 30
+    return sum(a[i:i + row] != b[i:i + row] for i in range(0, len(a), row))
+
+
+# A blinking cursor or a row lit up under the pointer changes fewer rows than NOISE; a dialog,
+# a page or a popover that opens or closes changes more than OPENED.
+NOISE, OPENED = 40, 80
+
+
+def settle(marked, timeout):
+    """Wait for the screen to change much from MARKED (if given), then for 0.5 s without more
+    than a little changing."""
+    deadline = time.monotonic() + timeout
+    now = picture()
+    if marked is not None:
+        while rows_changed(marked, now) < OPENED and time.monotonic() < deadline:
+            time.sleep(0.1)
+            now = picture()
+        if rows_changed(marked, now) < OPENED:
+            print(f"xtest.py: nothing opened or closed in {timeout} s", file=sys.stderr)
+            return
+    still_since = time.monotonic()
+    while time.monotonic() < deadline:
+        time.sleep(0.1)
+        then, now = now, picture()
+        if rows_changed(then, now) >= NOISE:
+            still_since = time.monotonic()
+        elif time.monotonic() - still_since >= 0.5:
+            return
+    print(f"xtest.py: the screen did not settle in {timeout} s", file=sys.stderr)
+
+
 def main(args):
+    marked = None
     args = list(args)
     take = lambda: args.pop(0)  # noqa: E731
     while args:
@@ -177,6 +245,11 @@ def main(args):
         elif command in ("hold", "release"):
             keycode, _ = keycode_of(keysym_of(take()))
             press(keycode, command == "hold")
+        elif command == "mark":
+            marked = picture()
+        elif command == "settle":
+            settle(marked, float(take()) if args and args[0].replace(".", "", 1).isdigit() else 10.0)
+            marked = None
         elif command == "sleep":
             time.sleep(float(take()))
         else:

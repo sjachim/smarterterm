@@ -1,5 +1,5 @@
 # STATE — smarterterm (Intelligent Terminal for Ubuntu, GTK4 + Rust)
-Updated: 2026-12-13 · by Claude Code (Opus 5.5)
+Updated: 2026-12-14 · by Claude Code (Opus 5.5)
 
 ## Goal
 A Linux (Ubuntu first) terminal emulator in Rust + GTK4 that matches Microsoft's Intelligent Terminal
@@ -152,9 +152,11 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
 - `cargo fmt` reformats the existing code (there is no rustfmt.toml and the code is not in rustfmt's
   default style): format only new files, or not at all. Checked out again after it rewrote
   four files of st-rich on 2026-12-13.
-- The GUI smoke test's settings-window checks click at fixed places after fixed pauses: under a
-  heavy load (a load average over 10 from other programs) a different handful fails each run.
-  Look at `uptime` before reading anything into such failures.
+- The GUI smoke test's settings-window steps wait for what they open (`xtest.py mark … settle`:
+  much of the screen changed, then still for 0.5 s; a blinking cursor or a row lit up under the
+  pointer does not count) and its file checks poll (`eventually`), since 2026-12-14. Elsewhere it
+  still pauses for fixed times: under a heavy load (a load average over 10 from other programs) a
+  check there can fail. Look at `uptime` before reading anything into such failures.
 - A build from an empty `target/` runs the `*-sys` build scripts, which ask `pkg-config` for GTK,
   cairo and Pango: a Homebrew/Linuxbrew `pkg-config` first in `PATH` finds none of Ubuntu's `.pc`
   files. Build with `PKG_CONFIG=/usr/bin/pkg-config` then (incremental builds do not notice).
@@ -172,8 +174,10 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
 - The smoke test finds rows of the settings window by scrolling to the end of a page and clicking
   where a row then is. A group added to that page moves them, and one step of the wheel is not a
   fixed number of pixels (it follows the height of what scrolls, which a row of tabs changes): find
-  the new place from a picture taken in the same state. The window's own search did not find the
-  "Model" row. After a row with the focus is removed, Escape goes nowhere: close with the button.
+  the new place from a picture taken in the same state. Better, as the Model row is now found: the
+  window's own search (Ctrl+F, type, click the one result at 450,132), which goes to the row and
+  gives it the keyboard (Space opens a combo row's list). After a row with the focus is removed,
+  Escape goes nowhere: close with the button.
 - On Xvfb there is no window manager to give the keyboard back to a window when another closes:
   after a test closes a second window, `x focus X Y` gives it to the first, or keys go nowhere
   useful (here they went to the agent pane, and two agent checks much later failed for it).
@@ -245,8 +249,6 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
   presented: GTK then sets the X focus on it, and it stays there wherever the pointer goes
   (`stctl focus-pane` does not move it either). `tools/xtest.py focus X Y` gives the keyboard to
   the window at a place, as a window manager would on a click.
-- A row added to a settings page moves the rows above it when the page is scrolled to its end: the
-  smoke test clicks the Model row by position (`x click 640 141`).
 - Tests with private directories deep under a scratch folder hit socket-path limits (about 107
   bytes): the control socket ("path must be shorter than SUN_LEN"), ssh's `ControlPath`, and tmux,
   which resolves a symlinked `TMUX_TMPDIR` to its long real path. Use a short real directory.
@@ -440,6 +442,12 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-12-14 The smoke test's settings-window checks no longer depend on timing: `tools/xtest.py`
+  has `mark` and `settle` (wait for a dialog or page to open or close and be drawn), the file
+  checks poll, the Model row is found through the window's search instead of by scrolling, and the
+  check for a host without the session helper waits for its notice. Runs under a load average of
+  17 to 23: 296 and 297 of 298 (the failures outside the settings window, the second one fixed);
+  then 298 of 298. This also confirms the 2026-12-13 tests and tidying round.
 - 2026-12-13 Tests and tidying: unit tests for how a profile becomes its terminals' options
   (`options_for`, every cursor shape, the unfocused look), web-address encoding, the sidebar's words
   for a program's state, the settings window's shortcut rule, free names, scheme copies and preview

@@ -86,6 +86,16 @@ check() { # check NAME COMMAND...: passes if the command succeeds
     # A comparison that failed says what it found.
     if [ "$1" = is ]; then echo "      found:    $2"; echo "      expected: $3"; fi
 }
+eventually() { # eventually COMMAND...: the command succeeds within ten seconds
+    local i
+    for i in $(seq 100); do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; done
+    return 1
+}
+# In the settings window, each step that opens or closes a page or dialog waits for it to be
+# drawn (xtest.py's mark and settle) rather than for a fixed time, and each change to the file is
+# waited for (eventually): on a busy machine a dialog can take seconds to open, and a click or a
+# key before then goes elsewhere. Keys and clicks after that arrive in order and need no wait.
+scroll_to_end() { x mark $(for i in $(seq 20); do echo click 450 400 5; done) settle; }
 count() { # count KIND: number of panes or tabs
     st --json "list-$1" | python3 -I -c "import sys,json; d=json.load(sys.stdin); print(len(d['$1'] if isinstance(d,dict) else d))"
 }
@@ -631,19 +641,21 @@ x focus 300 200 sleep 0.4   # the keyboard back to the first window, as a window
 # ---- endpoints of one's own, in the settings window ----
 sfile="$home/.config/smarterterm/settings.json"
 endpoints() { python3 -I -c "import json,sys; print(' '.join(p['id'] + ('+key' if p.get('apiKeyCredential') else '') + ':' + ','.join(m['id'] for m in p['models']) for p in json.load(open(sys.argv[1])).get('customModelProviders', [])))" "$sfile"; }
+endpoints_are() { [ "$(endpoints)" = "$1" ]; }
 settings '"customModelProviders": [ { "id": "smokeai", "apiContract": "openai-compatible", "baseUrl": "https://ai.example.invalid/v1", "models": [ { "id": "tiny-1" } ], "apiKeyCredential": "smokeai" } ],'
 sleep 1.5
-x key ctrl+comma sleep 1.5 move 450 400
-for i in $(seq 20); do x click 450 400 5; done
-sleep 0.8
-x click 630 297 sleep 1.2
-check "the settings window lists an endpoint of one's own, and Use makes its model the agent's" grep -q '"acpModel": "custom:smokeai:tiny-1"' "$sfile"
-check "and says that only Copilot and OpenCode can use one" events_have 'Choose Copilot or OpenCode'
-x click 450 356 sleep 1 type "second" click 450 274 sleep 0.3 type "http://127.0.0.1:9/v1" click 450 329 sleep 0.3 type "m1, m2" click 566 456 sleep 1.5
+x mark key ctrl+comma settle move 450 400
+scroll_to_end
+x click 630 297
+check "the settings window lists an endpoint of one's own, and Use makes its model the agent's" eventually grep -q '"acpModel": "custom:smokeai:tiny-1"' "$sfile"
+check "and says that only Copilot and OpenCode can use one" eventually events_have 'Choose Copilot or OpenCode'
+x mark click 450 356 settle type "second" click 450 274 sleep 0.3 type "http://127.0.0.1:9/v1" click 450 329 sleep 0.3 type "m1, m2" mark click 566 456 settle
+eventually endpoints_are "smokeai+key:tiny-1 second:m1,m2"
 check "Add writes a new one to the file, with its models (no key given, none asked of the keyring)" is "$(endpoints)" "smokeai+key:tiny-1 second:m1,m2"
-x click 684 297 sleep 1.2
+x click 684 297
+eventually endpoints_are "second:m1,m2"
 check "the bin removes one" is "$(endpoints)" "second:m1,m2"
-x click 746 57 sleep 0.8   # (Escape would go nowhere: the focus went with the removed row)
+x mark click 746 57 settle   # (Escape would go nowhere: the focus went with the removed row)
 settings
 sleep 1.5
 
@@ -755,34 +767,34 @@ settings
 
 # ---- a key chosen in the settings window: Keys page, the first row (New tab) ----
 sleep 1.5
-x key ctrl+comma sleep 1.5 click 634 52 sleep 1 click 450 209 sleep 1
+x mark key ctrl+comma settle mark click 634 52 settle mark click 450 209 settle
 tabs_then=$(count tabs)
-x key ctrl+shift+y sleep 0.6
+x key ctrl+shift+y sleep 0.3
 check "a key pressed in the key dialog is taken by it, not by the window" is "$(count tabs)" "$tabs_then"
-x key Return sleep 1
-check "a key chosen in the settings window is written to the file" grep -qF '{ "id": "Terminal.OpenNewTab", "keys": "ctrl+shift+y" }' "$home/.config/smarterterm/settings.json"
-x key Escape sleep 1.5
+x key Return
+check "a key chosen in the settings window is written to the file" eventually grep -qF '{ "id": "Terminal.OpenNewTab", "keys": "ctrl+shift+y" }' "$home/.config/smarterterm/settings.json"
+x mark key Escape settle sleep 1
 x key ctrl+shift+t sleep 1.2
 check "and the old key no longer opens a tab" is "$(count tabs)" "$tabs_then"
 x key ctrl+shift+y sleep 1.5
 check "the new one does" is "$(count tabs)" $((tabs_then + 1))
 x key ctrl+shift+w sleep 1
 # "Default" in the same dialog.
-x key ctrl+comma sleep 1.5 click 634 52 sleep 1 click 450 209 sleep 1 click 497 377 sleep 1 key Escape sleep 1
-check "Default gives the key back and the file no longer mentions it" sh -c "! grep -q 'ctrl+shift+[ty]' '$home/.config/smarterterm/settings.json'"
+x mark key ctrl+comma settle mark click 634 52 settle mark click 450 209 settle mark click 497 377 settle mark key Escape settle
+check "Default gives the key back and the file no longer mentions it" eventually sh -c "! grep -q 'ctrl+shift+[ty]' '$home/.config/smarterterm/settings.json'"
 settings
 
 # ---- the Colours page: the default scheme duplicated, the copy renamed, then deleted ----
 sleep 1.5
-x key ctrl+comma sleep 1.5 click 510 52 sleep 1 click 474 222 sleep 1 key Return sleep 1.2
-check "Duplicate writes a full copy of a built-in scheme to the file" grep -qF '{ "name": "Monokai (copy)", "foreground": "#f8f8f2"' "$home/.config/smarterterm/settings.json"
-x click 573 228 sleep 1 key ctrl+a type "Renamed copy" key Return sleep 1.2
-check "Rename gives the copy its new name in the file" sh -c "grep -qF '\"name\": \"Renamed copy\"' '$home/.config/smarterterm/settings.json' && ! grep -q 'Monokai (copy)' '$home/.config/smarterterm/settings.json'"
-x click 662 228 sleep 1 click 524 346 sleep 1.2
-check "Delete takes the copy out of the file" sh -c "! grep -q 'Renamed copy' '$home/.config/smarterterm/settings.json'"
+x mark key ctrl+comma settle mark click 510 52 settle mark click 474 222 settle mark key Return settle
+check "Duplicate writes a full copy of a built-in scheme to the file" eventually grep -qF '{ "name": "Monokai (copy)", "foreground": "#f8f8f2"' "$home/.config/smarterterm/settings.json"
+x mark click 573 228 settle key ctrl+a type "Renamed copy" mark key Return settle
+check "Rename gives the copy its new name in the file" eventually sh -c "grep -qF '\"name\": \"Renamed copy\"' '$home/.config/smarterterm/settings.json' && ! grep -q 'Monokai (copy)' '$home/.config/smarterterm/settings.json'"
+x mark click 662 228 settle mark click 524 346 settle
+check "Delete takes the copy out of the file" eventually sh -c "! grep -q 'Renamed copy' '$home/.config/smarterterm/settings.json'"
 # The keyboard is still in the settings window: Escape closes it, and the window's keys work again.
 tabs_then=$(count tabs)
-x key Escape sleep 1 key ctrl+shift+t sleep 1.2
+x mark key Escape settle key ctrl+shift+t sleep 1.2
 check "after Delete, Escape still closes the settings window" is "$(count tabs)" $((tabs_then + 1))
 x key ctrl+shift+w sleep 1
 settings
@@ -790,23 +802,23 @@ settings
 # ---- the Profiles page: a profile added, renamed and deleted; one copied; a hidden one shown ----
 sleep 1.5
 file="$home/.config/smarterterm/settings.json"
-x key ctrl+comma sleep 1.5 click 388 52 sleep 1 click 672 127 sleep 1.2
-check "Add writes a new profile to the file (profiles)" grep -qE '"name": "New profile", "guid": "\{[-0-9a-f]{36}\}"' "$file"
+x mark key ctrl+comma settle mark click 388 52 settle mark click 672 127 settle
+check "Add writes a new profile to the file (profiles)" eventually grep -qE '"name": "New profile", "guid": "\{[-0-9a-f]{36}\}"' "$file"
 # The keyboard is in the new profile's name.
-x key ctrl+a type "Smoke" key Return sleep 1.5
-check "and its name is changed where it was typed" grep -qE '"name": "Smoke", "guid"' "$file"
-check "the new profile is in the new-tab menu" sh -c "'$bin/stctl' list-profiles | grep -q Smoke"
-x click 676 120 sleep 1 click 528 332 sleep 1.5
-check "Delete takes it out of the file" sh -c "! grep -q Smoke '$file'"
+x key ctrl+a type "Smoke" key Return
+check "and its name is changed where it was typed" eventually grep -qE '"name": "Smoke", "guid"' "$file"
+check "the new profile is in the new-tab menu" eventually sh -c "'$bin/stctl' list-profiles | grep -q Smoke"
+x mark click 676 120 settle mark click 528 332 settle
+check "Delete takes it out of the file" eventually sh -c "! grep -q Smoke '$file'"
 tabs_then=$(count tabs)
-x key Escape sleep 1 key ctrl+shift+t sleep 1.2
+x mark key Escape settle key ctrl+shift+t sleep 1.2
 check "after deleting a profile, Escape still closes the settings window" is "$(count tabs)" $((tabs_then + 1))
 x key ctrl+shift+w sleep 1
-x key ctrl+comma sleep 1.5 click 388 52 sleep 1 click 596 401 sleep 1.2
-check "Duplicate copies a found profile with its command line" grep -qE '"name": "Bash \(copy\)", "guid": "\{[-0-9a-f]{36}\}", "commandline": "[^"]*bash"' "$file"
-x key Escape sleep 1 key ctrl+comma sleep 1.5 click 388 52 sleep 1 click 667 263 sleep 1.5
-check "Show puts a hidden profile back in the new-tab menu" sh -c "! grep -q '\"Python\", \"hidden\"' '$file' && '$bin/stctl' list-profiles | grep -qx '.*Python.*'"
-x key Escape sleep 1
+x mark key ctrl+comma settle mark click 388 52 settle click 596 401
+check "Duplicate copies a found profile with its command line" eventually grep -qE '"name": "Bash \(copy\)", "guid": "\{[-0-9a-f]{36}\}", "commandline": "[^"]*bash"' "$file"
+x mark key Escape settle mark key ctrl+comma settle mark click 388 52 settle click 667 263
+check "Show puts a hidden profile back in the new-tab menu" eventually sh -c "! grep -q '\"Python\", \"hidden\"' '$file' && '$bin/stctl' list-profiles | grep -qx '.*Python.*'"
+x mark key Escape settle
 settings
 
 # ---- rename a tab through the command palette ----
@@ -1161,9 +1173,9 @@ x key ctrl+shift+w sleep 0.8 key ctrl+shift+w sleep 0.8 key ctrl+shift+w sleep 0
 check "closing them leaves the tabs there were" is "$(count tabs)/$(wc -l < "$work/ssh.log")" "$tabs_before/$ssh_runs"
 # Shells kept on a host by smarterterm's own helper ("hostSessions"), for hosts without tmux.
 tabs_now=$(count tabs)
-x key ctrl+shift+p sleep 0.5 type "kept box" sleep 0.4 key Return sleep 3
+x key ctrl+shift+p sleep 0.5 type "kept box" sleep 0.4 key Return sleep 1
 check "a host that lacks the session helper is said to, and nothing is copied there unasked" \
-    sh -c "grep -F 'me@keptbox has no session helper' '$work/events.jsonl' | grep -q 'Install It' && [ ! -e '$work/rh/.local/share/smarterterm' ] && [ $(count tabs) = $tabs_now ]"
+    eventually sh -c "grep -F 'me@keptbox has no session helper' '$work/events.jsonl' | grep -q 'Install It' && [ ! -e '$work/rh/.local/share/smarterterm' ] && [ $(count tabs) = $tabs_now ]"
 st press-button "has no session helper" >/dev/null; sleep 5
 check "Install It copies the helper to the host, and a shell it keeps there opens in a tab" \
     is "$(count tabs)/$(ls "$work/rh/.local/share/smarterterm" 2>/dev/null | grep -c '^sthost-[0-9a-f]*$')/$(kept list | wc -l)" "$((tabs_now + 1))/1/1"
@@ -1278,15 +1290,14 @@ check "with the conversation shown again" screen_has "It printed ran-it." "$(pan
 x type "say hello" key Return sleep 3
 check "and the model carries on from it" screen_has "Hello again" "$(pane_id agent 1)"
 x key ctrl+shift+period sleep 0.5
-# The settings window offers the models Ollama has (General page, scrolled to the end and back
-# four steps, where the Agent group's Model row is; a step's length follows the window's height).
-x key ctrl+comma sleep 2
-for i in $(seq 20); do x click 450 400 5; done
-x click 450 400 4 click 450 400 4 click 450 400 4 click 450 400 4 sleep 0.5
-x click 640 137 sleep 1 key Down sleep 0.3 key Return sleep 1
-check "the settings window asks Ollama for its models" grep -qF '"/api/tags"' "$work/ollama.log"
-check "and one chosen there is written to the file" grep -qF '"acpModel": "other-model"' "$home/.config/smarterterm/settings.json"
-x key Escape sleep 1
+# The settings window offers the models Ollama has (its Model row, found with the window's own
+# search: a click on the result goes to the row and gives it the keyboard, wherever it scrolls to).
+x mark key ctrl+comma settle
+check "the settings window asks Ollama for its models" eventually grep -qF '"/api/tags"' "$work/ollama.log"
+sleep 0.5   # for its answer to fill the row
+x key ctrl+f sleep 0.3 mark type "model" settle mark click 450 132 settle mark key space settle 3 key Down sleep 0.3 key Return
+check "and one chosen there is written to the file" eventually grep -qF '"acpModel": "other-model"' "$home/.config/smarterterm/settings.json"
+x mark key Escape settle
 
 # ---- programs that outlive the window (experimental) ----
 settings '"keepSessionsRunning": true,'
@@ -1372,10 +1383,10 @@ sleep 1.5
 # portal here, leaves the display's keyboard focus on a stray window when it closes) ----
 settings
 sleep 1.5
-x key ctrl+comma sleep 1.5 click 510 52 sleep 1 click 474 222 sleep 1 key Return sleep 1.2
+x mark key ctrl+comma settle mark click 510 52 settle mark click 474 222 settle mark key Return settle
 # The chooser opens at the top left: its first yellow, then Select.
-x click 680 465 sleep 1.5 click 138 25 sleep 0.3 click 440 287 sleep 1.2
-check "a colour chosen for a scheme is written to it" grep -qF '"foreground": "#f9f06b"' "$home/.config/smarterterm/settings.json"
+x mark click 680 465 settle click 138 25 sleep 0.3 click 440 287
+check "a colour chosen for a scheme is written to it" eventually grep -qF '"foreground": "#f9f06b"' "$home/.config/smarterterm/settings.json"
 
 # ---- how a window opens: its size in cells and its mode (asked through stctl only: the
 # colour chooser above has left the display's keyboard focus astray) ----
