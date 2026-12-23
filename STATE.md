@@ -1,5 +1,5 @@
 # STATE — smarterterm (Intelligent Terminal for Ubuntu, GTK4 + Rust)
-Updated: 2026-12-14 · by Claude Code (Opus 5.5)
+Updated: 2026-12-24 · by Claude Code (Opus 5.5)
 
 ## Goal
 A Linux (Ubuntu first) terminal emulator in Rust + GTK4 that matches Microsoft's Intelligent Terminal
@@ -30,7 +30,8 @@ itself, hosts without tmux can keep shells through our own helper, `?task` takes
 there is a quake window, and a round of parity features went in (image paste, the sidebar's agent
 filter and recent sessions, scrollback restore, focus mode, pane zoom, broadcast input, snippets,
 mark mode, pane and tab moves, launch size, HTML copy, background images, tab colours).
-503 tests, the 289 checks of `tools/gui-smoke.sh`, the 23 of `tools/ssh-trial.sh`, the 18 of `tools/a11y-check.sh` and the 15 of `tools/wayland-check.sh` pass, lints and `cargo deny` clean. Szymon ran the
+531 unit tests, the 298 checks of `tools/gui-smoke.sh`, the 23 of `tools/ssh-trial.sh`, the 20 of `tools/a11y-check.sh` and the 18 of `tools/wayland-check.sh` pass, lints and `cargo deny` clean (counts of 2026-12-24).
+Szymon has 0.1.11 installed (with `stspark`, sparklines in the terminal, added 2026-12-13). Szymon ran the
 builds on the real desktop (GNOME 46, Wayland) on 2026-11-23 and 24: tabs (including dragging them into a
 new order), panes, profiles, the palette, `stctl`, the event stream and shell integration with his own
 bash all worked for him, and on 2026-11-24 so did the agent pane with Claude (a suggested command ran in his shell); the status bar has only been verified on Xvfb. Upstream's agent orchestrator
@@ -45,8 +46,6 @@ with the choices made for Szymon in `docs/OPEN-QUESTIONS.md`.
 
 ## Next
 What is left after the night of 2026-11-29 (done items are under "Done (recent)"):
-0. Szymon: install `dist/smarterterm_0.1.11_amd64.deb` (adds `stspark`; GUI smoke test 297 passed,
-   0 failed on its release build, 2026-12-13).
 1. Szymon: try on the real desktop what the night added (list in `docs/NIGHT-REPORT.md`, newest
    entry): a `tmuxSession` profile for a real host coming back by itself, quake mode with a key bound
    to `stctl quake`, Alt+V in the agent pane with a real agent, the sidebar's agent sessions,
@@ -70,7 +69,6 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
 - Should the Linux layer of the WTA port be offered upstream?
 - Baseline Ubuntu 24.04 (GTK 4.14, libadwaita 1.5) or newer? Assumed 24.04 until told otherwise.
 - Name and icon; the application id `dev.smarterterm.Smarterterm` is a placeholder.
-- LaTeX: may the KaTeX fonts (SIL OFL 1.1) be bundled in the binary? RaTeX needs them (spike C).
 - Is 15-25 MB/s parsing acceptable long-term, or should a faster engine be evaluated behind `st_core::Emulator`?
 
 ## Decisions
@@ -136,7 +134,8 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
   changes as later commits.
 - 2026-11-23 LaTeX engine: RaTeX (`ratex-*` 0.1.16, MIT), per spike C; system LaTeX as an opt-in back end.
   (rejected: `mitex`+`typst`, broken as published and with two GPL traps; `mathjax_svg`, embeds V8 and
-  downloads 151 MB at build time). Not yet a dependency.
+  downloads 151 MB at build time). In `st-rich` since 2026-11-24, with the KaTeX fonts (SIL OFL 1.1)
+  bundled, as Szymon allowed.
 - 2026-11-24 Control plane: a JSON-lines Unix socket per process (`st-proto`), served from the app for now
   (the daemon comes later), with `stctl` mirroring `wtcli`'s commands and JSON so the vendored WTA needs
   only its helper path changed. (alternative kept open: a native `SocketChannel` inside WTA, one
@@ -419,7 +418,7 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
 - `crates/st-app/src/agent.rs` — finding and starting `wta` (master and helpers) and their environment;
   `crates/st-settings/src/agent.rs` — the agent settings and the known agents.
 - `tools/build-wta.sh [--release]` — builds the vendored helper with our product name.
-- `tools/gui-smoke.sh [display]` — the whole app on Xvfb, 28 checks; `tools/xtest.py` — its synthetic keyboard
+- `tools/gui-smoke.sh [display]` — the whole app on Xvfb, 298 checks; `tools/xtest.py` — its synthetic keyboard
   and mouse (use it for new GUI checks instead of ad-hoc scripts).
 - `crates/st-tmux/` — tmux control mode: `Parser`, `Layout`, `Session`, `Snapshot`/`PaneState::replay`;
   `crates/st-app/src/tmux.rs` — the session as tabs and panes (worker thread, layouts to `GtkPaned`s).
