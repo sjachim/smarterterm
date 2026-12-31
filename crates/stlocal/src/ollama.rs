@@ -13,10 +13,10 @@ use crate::http::{self, Url};
 pub fn endpoint(value: Option<&str>) -> Result<Url, String> {
     let value = value.map(str::trim).filter(|v| !v.is_empty()).unwrap_or("127.0.0.1:11434");
     if value.starts_with("https://") {
-        return Err(format!("OLLAMA_HOST is {value}: only plain http is supported"));
+        return Err(format!("the Ollama address is {value}: only plain http is supported"));
     }
     let url = if value.starts_with("http://") { value.to_string() } else { format!("http://{value}") };
-    let mut url = Url::parse(url.trim_end_matches('/'), 11434).map_err(|err| format!("OLLAMA_HOST: {err}"))?;
+    let mut url = Url::parse(url.trim_end_matches('/'), 11434).map_err(|err| format!("the Ollama address: {err}"))?;
     url.host = match url.host.as_str() {
         "" | "0.0.0.0" => "127.0.0.1".into(),
         "::" => "::1".into(),
@@ -86,6 +86,63 @@ pub fn models(chat: &Url) -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// A model Ollama has in memory (`GET /api/ps`): the context it was loaded with, and how many
+/// seconds it stays loaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Loaded {
+    pub context: Option<u64>,
+    pub seconds_left: Option<u64>,
+}
+
+/// The model `model` as Ollama has it loaded, if it does (`gemma4` is `gemma4:latest`).
+/// Another client (another program on this machine) may have loaded it: asking for it with
+/// another context size would make Ollama load it again, which it may not have room for.
+pub fn loaded(chat: &Url, model: &str, now_unix: i64) -> Result<Option<Loaded>, String> {
+    let url = Url { path: "/api/ps".into(), ..chat.clone() };
+    let stream = connect(&url)?;
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).ok();
+    let response = http::get(stream, &url).map_err(|err| format!("Ollama: {err}"))?;
+    if response.status != 200 {
+        return Err(format!("Ollama answered {}", response.status));
+    }
+    let value: Value = serde_json::from_str(&response.text()).map_err(|err| format!("Ollama sent something that is not JSON: {err}"))?;
+    let full = |name: &str| if name.contains(':') { name.to_string() } else { format!("{name}:latest") };
+    let wanted = full(model);
+    Ok(value["models"].as_array().into_iter().flatten().find(|m| m["name"].as_str().or_else(|| m["model"].as_str()).map(full).as_deref() == Some(wanted.as_str())).map(|m| {
+        Loaded {
+            context: m["context_length"].as_u64().filter(|&n| n > 0),
+            seconds_left: m["expires_at"].as_str().and_then(unix_seconds).map(|at| at.saturating_sub(now_unix).max(0) as u64),
+        }
+    }))
+}
+
+/// Seconds since 1970 of an RFC 3339 time (`2026-12-31T02:19:22.19+01:00`, `…Z`).
+fn unix_seconds(text: &str) -> Option<i64> {
+    let number = |s: &str| s.parse::<i64>().ok();
+    let (date, rest) = text.split_once('T')?;
+    let mut ymd = date.splitn(3, '-').map(number);
+    let (y, m, d) = (ymd.next()??, ymd.next()??, ymd.next()??);
+    let (time, offset) = rest.split_at(rest.find(['Z', 'z', '+', '-'])?);
+    let mut hms = time.splitn(3, ':');
+    let (h, min) = (number(hms.next()?)?, number(hms.next()?)?);
+    let s = number(hms.next()?.split('.').next()?)?;
+    let offset = match offset.chars().next()? {
+        'Z' | 'z' => 0,
+        sign => {
+            let (oh, om) = offset[1..].split_once(':')?;
+            let minutes = number(oh)? * 60 + number(om)?;
+            if sign == '-' { -minutes } else { minutes }
+        }
+    };
+    // Days from the civil date (H. Hinnant's algorithm).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    Some(days * 86_400 + h * 3600 + min * 60 + s - offset * 60)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,6 +190,26 @@ mod tests {
         let (url, server) = serve(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()));
         assert_eq!(models(&url).unwrap(), ["gemma4:26b", "qwen3:8b"]);
         assert!(server.join().unwrap().starts_with("GET /api/tags HTTP/1.1\r\n"));
+    }
+
+    #[test]
+    fn times_are_read_with_their_offset() {
+        assert_eq!(unix_seconds("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(unix_seconds("2026-12-31T02:19:22.197247607+01:00"), Some(1_798_679_962));
+        assert_eq!(unix_seconds("2026-12-31T01:19:22Z"), Some(1_798_679_962));
+        assert_eq!(unix_seconds("2000-02-29T12:00:00-05:30"), Some(951_845_400));
+        assert_eq!(unix_seconds("yesterday"), None);
+    }
+
+    #[test]
+    fn a_loaded_model_is_found_with_its_context_and_time_left() {
+        let body = r#"{"models":[{"name":"embed:latest","context_length":2048},{"name":"gemma4:latest","context_length":65536,"expires_at":"1970-01-01T00:30:00Z"}]}"#;
+        let answer = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        let (url, server) = serve(answer.clone());
+        assert_eq!(loaded(&url, "gemma4", 600).unwrap(), Some(Loaded { context: Some(65536), seconds_left: Some(1200) }));
+        assert!(server.join().unwrap().starts_with("GET /api/ps HTTP/1.1\r\n"));
+        let (url, _server) = serve(answer);
+        assert_eq!(loaded(&url, "qwen4:35b", 0).unwrap(), None);
     }
 
     #[test]

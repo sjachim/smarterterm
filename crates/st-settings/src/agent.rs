@@ -188,6 +188,10 @@ pub struct AgentSettings {
     pub custom_command: Option<String>,
     /// `acpModel`: a model name passed to the agent, if it takes one.
     pub model: Option<String>,
+    /// `acpOllamaHost` (our own setting): where the Ollama of the local model listens
+    /// (`host:port`, as `OLLAMA_HOST` is written); `None` leaves it to `OLLAMA_HOST`, else
+    /// 127.0.0.1:11434.
+    pub ollama_host: Option<String>,
     /// `agentPanePosition`.
     pub pane_position: PanePosition,
     /// `autoErrorDetectionEnabled`: notice failed commands. On by default.
@@ -255,7 +259,10 @@ impl AgentSettings {
                     let model = model.ok_or_else(|| {
                         format!("{} needs \"acpModel\" in the settings: an Ollama model that can call tools, such as gemma4:26b (`ollama list` shows yours)", agent.name)
                     })?;
-                    let command = format!("{} --model {}", agent.acp_command, shell_words::quote(model));
+                    let mut command = format!("{} --model {}", agent.acp_command, shell_words::quote(model));
+                    if let Some(host) = self.ollama_host.as_deref().map(str::trim).filter(|host| !host.is_empty()) {
+                        command.push_str(&format!(" --host {}", shell_words::quote(host)));
+                    }
                     return Ok(ResolvedAgent { id: agent.helper_id(), name: format!("{model} (Ollama)"), command, model: None });
                 }
                 Ok(known(agent))
@@ -456,9 +463,11 @@ mod tests {
         assert_eq!(AgentSettings::default().resolve(&machine).unwrap().id, "claude");
         let local = AgentSettings { agent: Some("ollama".into()), ..Default::default() };
         assert!(local.resolve(&machine).unwrap_err().contains("acpModel"));
-        let agent = AgentSettings { model: Some("gemma4:26b".into()), ..local }.resolve(&machine).unwrap();
+        let agent = AgentSettings { model: Some("gemma4:26b".into()), ..local.clone() }.resolve(&machine).unwrap();
         assert_eq!((agent.id.as_str(), agent.name.as_str()), ("custom:ollama", "gemma4:26b (Ollama)"));
         assert_eq!(agent.command, "stlocal --model gemma4:26b");
+        let elsewhere = AgentSettings { ollama_host: Some("127.0.0.1:11435".into()), model: Some("qwen4:35b-a3b".into()), ..local.clone() };
+        assert_eq!(elsewhere.resolve(&machine).unwrap().command, "stlocal --model qwen4:35b-a3b --host 127.0.0.1:11435");
         // Its sessions are not resumed in a terminal: there is no program to resume them with.
         assert!(KnownAgent::by_helper_id("custom:ollama").is_none());
         std::fs::remove_dir_all(dir).unwrap();

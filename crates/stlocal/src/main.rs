@@ -7,9 +7,14 @@
 //! searching files, and, once the user allows it on the pane's permission card, running a command
 //! for its output or changing a file. Few and plain, so that a local model can follow them.
 //!
-//! Usage: `stlocal --model NAME [--num-ctx N] [--think] [--read-only]`; `OLLAMA_HOST` says where
-//! Ollama is. `--read-only` leaves out the tools that run commands or change files.
-//! `stlocal --list-models` prints the models Ollama has, one a line (for the settings window).
+//! Usage: `stlocal --model NAME [--host ADDRESS] [--num-ctx N] [--think] [--read-only]`.
+//! `--host` says where Ollama is (as `OLLAMA_HOST` does, which it overrides; by default
+//! 127.0.0.1:11434). `--read-only` leaves out the tools that run commands or change files.
+//! Without `--num-ctx`, a model Ollama already has loaded (for another program, say) is asked
+//! with the context it was loaded with, so that Ollama does not load it again, and is not let go
+//! of sooner than it would have been. Thinking is off unless `--think` turns it on.
+//! `stlocal --list-models [--host ADDRESS]` prints the models Ollama has, one a line (for the
+//! settings window).
 
 mod http;
 mod mcp;
@@ -56,6 +61,7 @@ impl Options {
         let mut num_ctx = None;
         let mut think = false;
         let mut read_only = false;
+        let mut host = ollama_host.map(str::to_string);
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -63,13 +69,34 @@ impl Options {
                 "--num-ctx" => num_ctx = Some(args.next().and_then(|n| n.parse().ok()).ok_or("--num-ctx takes a number")?),
                 "--think" => think = true,
                 "--read-only" => read_only = true,
-                other => return Err(format!("unknown argument {other:?}; usage: stlocal --model NAME [--num-ctx N] [--think] [--read-only]")),
+                "--host" => host = Some(args.next().cloned().ok_or("--host takes an address, such as 127.0.0.1:11434")?),
+                other => return Err(format!("unknown argument {other:?}; usage: {USAGE}")),
             }
         }
         let model = model.filter(|m| !m.trim().is_empty()).ok_or("stlocal needs --model NAME (an Ollama model, see `ollama list`)")?;
-        Ok(Options { model, num_ctx, think, read_only, endpoint: ollama::endpoint(ollama_host)? })
+        Ok(Options { model, num_ctx, think, read_only, endpoint: ollama::endpoint(host.as_deref())? })
     }
 }
+
+const USAGE: &str = "stlocal --model NAME [--host ADDRESS] [--num-ctx N] [--think] [--read-only]";
+
+/// The Ollama address of `--list-models [--host ADDRESS]`: `--host`, else `OLLAMA_HOST`.
+fn list_host(args: &[String], ollama_host: Option<String>) -> Result<Option<String>, String> {
+    match args {
+        [] => Ok(ollama_host),
+        [flag, host] if flag == "--host" => Ok(Some(host.clone())),
+        _ => Err("usage: stlocal --list-models [--host ADDRESS]".into()),
+    }
+}
+
+/// Seconds since 1970, now.
+fn now_unix() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// How long Ollama keeps a model after a request that names no `keep_alive`, unless the server
+/// was started with another `OLLAMA_KEEP_ALIVE`.
+const OLLAMA_KEEP_ALIVE: u64 = 300;
 
 /// Writes messages to the helper, one JSON object per line, from any thread.
 #[derive(Clone)]
@@ -172,7 +199,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--list-models") {
         // For the settings window: the models Ollama has, one name a line.
-        let listed = ollama::endpoint(std::env::var("OLLAMA_HOST").ok().as_deref()).and_then(|url| ollama::models(&url));
+        let listed = list_host(&args[1..], std::env::var("OLLAMA_HOST").ok()).and_then(|host| ollama::endpoint(host.as_deref())).and_then(|url| ollama::models(&url));
         match listed {
             Ok(models) => models.iter().for_each(|model| println!("{model}")),
             Err(message) => {
@@ -380,6 +407,10 @@ impl Agent {
     /// Ask the model until it answers without calling a tool. Returns the token counts.
     fn turn(&self, session_id: &str, session: &mut Session, control: &TurnControl) -> Result<Value, String> {
         let (mut input, mut output) = (0u64, 0u64);
+        // A model already loaded is asked for as it is loaded (see the top of this file).
+        let loaded = ollama::loaded(&self.options.endpoint, &self.options.model, now_unix()).ok().flatten();
+        let num_ctx = self.options.num_ctx.or_else(|| loaded.as_ref().and_then(|l| l.context));
+        let keep_alive = loaded.and_then(|l| l.seconds_left).filter(|&left| left > OLLAMA_KEEP_ALIVE);
         for _ in 0..MAX_ROUNDS {
             let mut body = json!({
                 "model": self.options.model,
@@ -389,12 +420,14 @@ impl Agent {
             if !session.tool_specs.is_empty() {
                 body["tools"] = Value::Array(session.tool_specs.clone());
             }
-            if let Some(num_ctx) = self.options.num_ctx {
+            if let Some(num_ctx) = num_ctx {
                 body["options"] = json!({ "num_ctx": num_ctx });
             }
-            if self.options.think {
-                body["think"] = json!(true);
+            if let Some(seconds) = keep_alive {
+                body["keep_alive"] = json!(seconds);
             }
+            // Explicitly off: a model that can think does so unless told not to.
+            body["think"] = json!(self.options.think);
             let stream = ollama::connect(&self.options.endpoint)?;
             *control.stream.lock().unwrap_or_else(|e| e.into_inner()) = stream.try_clone().ok();
             let (mut content, mut calls) = (String::new(), Vec::new());
@@ -662,14 +695,21 @@ mod tests {
         }
     }
 
-    /// An Ollama that gives `answers` in turn, one per request, and returns the requests' bodies.
+    /// An Ollama that gives `answers` in turn, one per chat request, and returns the requests' bodies.
+    /// It has no model loaded (`GET /api/ps`).
     fn scripted_ollama(answers: Vec<Vec<Value>>) -> (http::Url, std::thread::JoinHandle<Vec<Value>>) {
+        scripted_ollama_with(json!({ "models": [] }), answers)
+    }
+
+    /// The same, with `running` as its answer to `GET /api/ps`.
+    fn scripted_ollama_with(running: Value, answers: Vec<Vec<Value>>) -> (http::Url, std::thread::JoinHandle<Vec<Value>>) {
         use std::io::Read;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let handle = std::thread::spawn(move || {
             let mut bodies = Vec::new();
-            for lines in answers {
+            let mut answers = answers.into_iter().peekable();
+            while answers.peek().is_some() {
                 let (mut socket, _) = listener.accept().unwrap();
                 let mut request = Vec::new();
                 let mut buf = [0; 8192];
@@ -684,6 +724,12 @@ mod tests {
                         }
                     }
                 };
+                if request.starts_with(b"GET /api/ps ") {
+                    let data = running.to_string();
+                    write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{data}", data.len()).unwrap();
+                    continue;
+                }
+                let lines = answers.next().unwrap();
                 bodies.push(serde_json::from_str(&body).unwrap());
                 let data: String = lines.iter().map(|line| format!("{line}\n")).collect();
                 write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\n\r\n{data}", data.len()).unwrap();
@@ -765,6 +811,38 @@ mod tests {
         agent.handle(json!({ "jsonrpc": "2.0", "id": 4, "method": "session/load", "params": { "sessionId": "nope" } }));
         assert!(until_answer(&rx, 4).last().unwrap()["error"]["message"].as_str().unwrap().contains("no session"));
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_model_another_program_loaded_is_asked_for_as_it_is_loaded() {
+        let dir = std::env::temp_dir().join(format!("stlocal-agent-loaded-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Loaded with a 64k context for another half an hour.
+        let expires = now_unix() + 1800;
+        let running = json!({ "models": [{ "name": "m:latest", "context_length": 65536, "expires_at": store::rfc3339(expires as u64) }] });
+        let answer = vec![json!({ "message": { "role": "assistant", "content": "Hi." }, "done": true })];
+        let (endpoint, ollama) = scripted_ollama_with(running, vec![answer]);
+        let (agent, rx) = test_agent(endpoint, &dir.join(".sessions"));
+        agent.handle(json!({ "jsonrpc": "2.0", "id": 1, "method": "session/new", "params": { "cwd": dir, "mcpServers": [] } }));
+        let id = until_answer(&rx, 1).pop().unwrap()["result"]["sessionId"].as_str().unwrap().to_string();
+        agent.handle(json!({ "jsonrpc": "2.0", "id": 2, "method": "session/prompt", "params": { "sessionId": id, "prompt": [{ "type": "text", "text": "Hello" }] } }));
+        until_answer(&rx, 2);
+        let body = &ollama.join().unwrap()[0];
+        assert_eq!(body["options"]["num_ctx"], 65536);
+        let kept = body["keep_alive"].as_u64().unwrap();
+        assert!((1790..=1800).contains(&kept), "keep_alive {kept}");
+        assert_eq!(body["think"], false);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn the_address_can_be_given_on_the_command_line() {
+        let options = Options::parse(&["--model".into(), "m".into(), "--host".into(), "127.0.0.1:11435".into()], Some("box:1234")).unwrap();
+        assert_eq!((options.endpoint.host.as_str(), options.endpoint.port), ("127.0.0.1", 11435));
+        assert_eq!(list_host(&["--host".into(), "a:1".into()], Some("b:2".into())).unwrap().as_deref(), Some("a:1"));
+        assert_eq!(list_host(&[], Some("b:2".into())).unwrap().as_deref(), Some("b:2"));
+        assert!(list_host(&["--nope".into()], None).is_err());
     }
 
     /// One prompt through the agent, with the model asking to run `command` and the user giving

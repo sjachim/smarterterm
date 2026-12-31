@@ -119,6 +119,7 @@ Protocol and to smarterterm through `stctl`.
 | `"acpAgent"` | `"claude"`, `"codex"`, `"gemini"`, `"grok"`, `"copilot"`, `"opencode"`, `"ollama"` (a model on this machine, below), or `"custom:<name>"`. Without it, the first of these found installed, never `"ollama"`. Claude and Codex run through their ACP adapters with `npx`; the others speak ACP themselves. |
 | `"acpCustomCommand"` | The command line of a custom agent that speaks ACP on its standard input and output. |
 | `"acpModel"` | The model the agent uses. Gemini and Copilot get it as `--model` on their command line; Claude, Codex, Grok and OpenCode get it over ACP once the session is open, as upstream does (OpenCode names models `provider/model`, such as `ollama/gemma4:26b`). With `"ollama"` it is needed: the Ollama model to run (`ollama list`), also chosen in the settings window from the models Ollama has. |
+| `"acpOllamaHost"` | Where the Ollama of `"ollama"` listens, `host:port` (such as `"127.0.0.1:11435"` for a second Ollama service). Without it, `OLLAMA_HOST`, else 127.0.0.1:11434. Also in the settings window, under the Model row. |
 | `"agentPanePosition"` | `"bottom"` (default), `"top"`, `"left"` or `"right"`: the side of the tab the pane docks on. |
 | `"autoErrorDetectionEnabled"` | `true` (default): a failed command shows a warning in the status bar. |
 | `"autoFixEnabled"` | `false` (default): the agent is asked about a failure only when you press Ctrl+Alt+. or click the warning. `true`: it is asked about every failed command by itself. |
@@ -191,7 +192,7 @@ account and nothing sent off the machine:
 ```
 
 The model needs to be able to call tools (`ollama show MODEL` lists `tools`). smarterterm's own
-small agent, `stlocal`, talks to Ollama (`OLLAMA_HOST`, by default 127.0.0.1:11434) and gives the
+small agent, `stlocal`, talks to Ollama (`"acpOllamaHost"`, else `OLLAMA_HOST`, else 127.0.0.1:11434) and gives the
 model a few plain tools: the agent pane's own (putting a command into the terminal, opening a tab,
 asking you a question) and its own for looking around — reading a file, listing a folder,
 searching files (`grep -E`), all without asking. To run a command for its output
@@ -201,8 +202,16 @@ in the session's folder for at most a minute, out of sight of your shell.
 With `gemma4:26b` on an RTX 3090 a short answer takes a second or two, a question about the code
 that needs a file read or a search a few seconds, and the failed-command loop works as with the
 cloud agents: Ctrl+Alt+., the card, Enter, the command runs.
+A model that another program already has loaded (a voice assistant, an editor) is shared, not
+loaded a second time: `stlocal` asks Ollama which models it has in memory and asks for the model
+with the context it was loaded with, and never makes Ollama let go of it sooner than it would have.
+A second model of that size would not fit next to the first on most GPUs.
+Thinking is off: it makes a short answer take many times longer.
+With a 35B mixture-of-experts model (`qwen4:35b-a3b`, 3-bit, fully on an RTX 3090) a question
+that needs a folder listed takes about a second and a half.
 `--num-ctx N`, `--think` and `--read-only` (no commands, no changes to files) can be added through
-`"acpAgent": "custom:local"` with `"acpCustomCommand": "stlocal --model gemma4:26b --num-ctx 16384"`.
+`"acpAgent": "custom:local"` with `"acpCustomCommand": "stlocal --model gemma4:26b --num-ctx 16384"`;
+`--host ADDRESS` is the same as `"acpOllamaHost"`.
 
 ![Gemma on the local GPU suggesting the fix for a mistyped command](docs/screenshots/local-model-fix.png)
 
