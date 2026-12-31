@@ -1,5 +1,5 @@
 # STATE — smarterterm (Intelligent Terminal for Ubuntu, GTK4 + Rust)
-Updated: 2026-12-24 · by Claude Code (Opus 5.5)
+Updated: 2026-12-31 · by Claude Code (Opus 5.5)
 
 ## Goal
 A Linux (Ubuntu first) terminal emulator in Rust + GTK4 that matches Microsoft's Intelligent Terminal
@@ -56,9 +56,12 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
    carries the helper for it. The helper was built and the choice by `uname -sm` is tested with a
    stand-in, but the ARM program itself has not run anywhere yet (no ARM machine or emulator was
    used from here).
-3. The README's "Still missing" list, shorter since the evening of 2026-11-29: an agent's own
-   endpoint and key (the helper's credential store, `oo7`/Secret Service), always on top, the
-   blur of `useAcrylic`, shaders.
+3. The README's "Still missing" list: always on top, the blur of `useAcrylic`, pixel shaders of
+   one's own (custom GLSL is the one that can be done fully; the other two depend on the compositor).
+3a. Look into: with a real model (Qwen4 through `stlocal`, 2026-12-31, scripted keys on Xvfb) the
+   failed-command loop's proposed command came back "Terminal action request unavailable: proposal
+   transport is unavailable" (the helper's, tool `run_command_in_current_shell`). The smoke test's
+   stand-in passes the same step; the difference may be Ctrl+Alt+. pressed while the pane was hidden.
 4. Copilot signed in (no Copilot account here; the sign-in screen and its device code work).
 5. M10: text extents for screen readers once the baseline is GTK 4.16; a maintainer for the package.
 6. M7: a built-in agent's cloud back ends (needs API keys: not for an unattended run).
@@ -441,6 +444,13 @@ What is left after the night of 2026-11-29 (done items are under "Done (recent)"
 - Upstream: https://github.com/microsoft/intelligent-terminal (MIT, v0.3.3213 on 2026-11-19).
 
 ## Done (recent)
+- 2026-12-31: the local model can be a model another program already has loaded, on another
+  Ollama: `"acpOllamaHost"` (and an "Ollama address" row in the settings window, which lists that
+  Ollama's models; `stlocal --host`). Without `--num-ctx`, `stlocal` asks `/api/ps` and uses the
+  loaded context and never shortens `keep_alive`, so Ollama does not load the model a second time;
+  `think` is sent as false unless `--think`. Tried with Qwen4 35B-A3B (3-bit) on a second Ollama
+  service: 1.4 s for a question that lists a folder, the same copy kept loaded. 535 unit tests,
+  298/298 GUI smoke checks, clippy clean.
 - 2026-12-14 The smoke test's settings-window checks no longer depend on timing: `tools/xtest.py`
   has `mark` and `settle` (wait for a dialog or page to open or close and be drawn), the file
   checks poll, the Model row is found through the window's search instead of by scrolling, and the
